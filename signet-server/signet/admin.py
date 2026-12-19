@@ -6,6 +6,8 @@
     signet clear-otp <이름>        OTP 를 끈다
     signet remove-account <이름>   계정을 지운다
     signet list-accounts           계정 목록
+    signet setup-edge --check      도메인 연결에 쓸 Caddy 가 있는지 살펴본다
+    signet setup-edge <도메인>     Caddy 를 띄우고 도메인 연결을 준비한다
 
 같은 일을 관리 화면(직접 만든 웹 앱)에 맡길 수도 있다. 그 화면은 요청을
 /var/lib/signet/accounts/requests/ 에 내려놓고, 목록은 /var/lib/signet/accounts/list.json 에서 읽는다.
@@ -178,6 +180,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     cmds = {"add-account": add_account, "passwd": passwd, "set-otp": set_otp,
             "clear-otp": clear_otp, "remove-account": remove_account}
+    if argv[:1] == ["setup-edge"]:
+        from . import setup_edge
+        return setup_edge.main(argv[1:])
     if argv == ["list-accounts"]:
         print(list_accounts())
         return 0

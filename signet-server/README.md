@@ -338,6 +338,8 @@ handle @ops {
 
 조회만 쓸 거라면 `GET`·`HEAD` 가 아닌 요청을 프록시에서 끊어 두어도 됩니다(`@write not method GET HEAD` / `respond @write 405`). [앱에서 등록·스택 관리](#앱에서-등록하고-스택-관리하기-선택)를 쓰려면 `POST`도 창구까지 가야 합니다.
 
+`signet setup-edge`로 Caddy를 띄웠다면 아래 설정은 이미 돼 있으니 이 부분은 건너뛰어도 됩니다([도메인 연결](#도메인-연결-선택)).
+
 프록시가 컨테이너 안에 있으면 `127.0.0.1`로는 붙을 수 없습니다. 이럴 때는 창구가 그 docker 네트워크의 게이트웨이 주소에서 듣게 하고, 그 대역을 허용해 줍니다. 아래 주소는 docker 기본 브리지의 값입니다. 자기 네트워크의 값으로 바꿔서 쓰세요(`docker network inspect <네트워크>`로 볼 수 있습니다).
 
 ```toml
@@ -583,45 +585,200 @@ after = []
 
 ## 도메인 연결 (선택)
 
-스택이 하위 도메인을 열게 할 수 있습니다. 프로젝트 저장소의 `signet.config.toml`에 이렇게 적습니다.
+프로젝트를 배포할 때 `https://blog.example.com` 같은 주소까지 자동으로 열어 주는 기능입니다. 쓰지 않아도 배포는 그대로 됩니다. 주소를 직접 관리하고 싶다면 이 절은 건너뛰어도 됩니다.
+
+### signet은 Caddy를 씁니다
+
+주소 연결과 HTTPS는 signet이 직접 하지 않고 [Caddy](https://caddyserver.com)라는 웹 서버에 맡깁니다.
+
+- **Caddy가 하는 일**: 80·443 포트에서 방문자의 요청을 받아 프로젝트 컨테이너로 넘겨줍니다. HTTPS 인증서도 Let's Encrypt에서 알아서 받아 오고 갱신합니다.
+- **signet이 하는 일**: 프로젝트마다 Caddy 설정 파일을 하나씩 써 주고, Caddy에게 다시 읽으라고 알립니다. 잘못된 설정이면 반영하지 않고, 반영한 뒤 사이트가 죽으면 되돌립니다.
+
+Caddy는 docker 컨테이너로 돌아야 합니다. signet이 프로젝트 컨테이너를 docker 네트워크 안의 이름으로 연결하기 때문입니다. nginx 같은 다른 웹 서버는 지원하지 않습니다.
+
+### 먼저 서버 상태를 살펴봅니다
+
+어떤 경우에 해당하는지 모르겠다면 이 명령부터 실행하세요. 아무것도 바꾸지 않고 살펴보기만 합니다.
+
+```bash
+signet setup-edge --check
+```
+
+```
+서버를 살펴봤습니다.
+  docker                   있음
+  Caddy 컨테이너           없음
+  서버에 직접 설치된 Caddy 없음
+  80번 포트                비어 있음
+  443번 포트               비어 있음
+  signet 의 도메인 연결    아직 없음
+
+Caddy 를 새로 띄울 수 있는 상태입니다. 진행하려면:  sudo signet setup-edge <도메인>
+```
+
+결과에 따라 아래 네 경우 가운데 하나를 따라가면 됩니다. 명령이 어느 경우인지 판단해서 할 일을 알려 줍니다.
+
+| 살펴본 결과 | 해당하는 경우 |
+|---|---|
+| Caddy가 어디에도 없고 80·443 포트가 비어 있다 | [경우 1](#경우-1-caddy가-없는-서버) |
+| Caddy 컨테이너가 "웹 서버로 사용 중"이다 | [경우 2](#경우-2-이미-caddy-컨테이너를-쓰고-있는-서버) |
+| 서버에 직접 설치된 Caddy가 "실행 중"이다 | [경우 3](#경우-3-서버에-직접-설치한-caddy가-있는-서버) |
+| 80·443 포트를 다른 프로그램(nginx, apache 등)이 쓰고 있다 | [경우 4](#경우-4-다른-웹-서버가-있는-서버) |
+
+### 경우 1: Caddy가 없는 서버
+
+명령 하나로 끝납니다. 도메인은 `https://` 없이 이름만 적습니다.
+
+```bash
+sudo signet setup-edge example.com
+```
+
+무엇을 할지 먼저 보여 주고 진행할지 묻습니다. `y`를 누르면 이 순서로 진행합니다.
+
+| 단계 | 하는 일 |
+|---|---|
+| 1 | docker 네트워크 `signet-edge`를 만듭니다. Caddy와 프로젝트 컨테이너가 여기서 만납니다 |
+| 2 | `/etc/signet/edge/`에 Caddy 설정(`Caddyfile`)과 `docker-compose.yml`을 만듭니다 |
+| 3 | Caddy 컨테이너 `signet-edge`를 띄웁니다. 처음에는 이미지를 내려받느라 1~2분 걸립니다 |
+| 4 | `/etc/signet/projects.toml`에 `[edge]`를 더하고, 창구가 Caddy의 요청을 받도록 `[ops] listen`을 바꿉니다. 바꾸기 전 내용은 `projects.toml.before-edge`로 남깁니다 |
+| 5 | 창구가 Caddy를 거쳐 응답하는지 확인합니다 |
+
+이미 돌고 있는 프로젝트 컨테이너와 서버 방화벽은 건드리지 않습니다.
+
+끝나면 **직접 해야 할 일 세 가지**를 화면에 알려 줍니다.
+
+1. **DNS에 주소 등록하기.** 도메인을 산 곳이나 Cloudflare 같은 DNS 서비스에서 합니다. signet은 DNS를 건드리지 않습니다.
+
+   | 이름 | 가리킬 곳 | 쓰임 |
+   |---|---|---|
+   | `signet.example.com` | 이 서버의 공인 IP | Signet 앱이 접속하는 주소 |
+   | `*.example.com` 또는 프로젝트마다 쓸 이름 | 이 서버의 공인 IP | 프로젝트 주소 |
+
+2. **밖에서 80·443 포트로 서버에 닿게 하기.** 집이나 사무실이면 공유기의 포트 포워딩에 두 포트를 넣습니다. 서버 방화벽을 쓰고 있으면 두 포트를 엽니다(ufw라면 `sudo ufw allow 80,443/tcp`). 이 두 가지가 돼 있어야 Caddy가 인증서를 받아 올 수 있습니다.
+
+3. **Signet 앱에 서버 주소 넣기.** `https://signet.example.com/ops/v1`입니다. 계정이 아직 없으면 `sudo signet add-account <아이디>`로 먼저 만듭니다.
+
+**서버 방화벽을 쓰고 있을 때.** Caddy 컨테이너에서 창구로 가는 연결을 방화벽이 막으면, 5단계에서 실패하고 넣어야 할 명령을 그대로 알려 줍니다. 예를 들면 이렇습니다.
+
+```
+Caddy 는 떴습니다. 다만 서버 방화벽(ufw)이 Caddy 컨테이너에서 창구로 가는 길을 막고 있습니다.
+아래 명령으로 그 길 하나만 열어 주세요. 밖으로 여는 것이 아니라 서버 안의 컨테이너에서 오는 연결만 허용합니다.
+
+     sudo ufw allow from 172.22.0.0/16 to 172.22.0.1 port 3300 proto tcp comment 'signet-edge'
+```
+
+이 명령을 넣으면 바로 연결됩니다. `setup-edge`를 다시 실행할 필요는 없습니다. signet이 방화벽을 직접 바꾸지 않는 것은, 방화벽 규칙은 서버 주인이 알고 넣어야 한다고 보기 때문입니다.
+
+쓸 수 있는 옵션입니다.
+
+| 옵션 | 뜻 |
+|---|---|
+| `--ops-host signet.example.com` | 창구를 열 주소. 적지 않으면 `signet.<도메인>`입니다 |
+| `--email me@example.com` | 인증서에 문제가 생겼을 때 Let's Encrypt가 알려 줄 메일 주소 |
+| `--local-certs` | 공인 인증서 대신 Caddy가 직접 만든 인증서를 씁니다. 인터넷에 열지 않는 내부망이나 시험용입니다. 브라우저와 앱에 인증서 경고가 뜹니다 |
+| `--http-port`, `--https-port` | 바깥에 여는 포트. 80·443이 아니면 공인 인증서를 받을 수 없으니 `--local-certs`와 함께 씁니다 |
+| `--yes` | 묻지 않고 진행합니다 |
+
+### 경우 2: 이미 Caddy 컨테이너를 쓰고 있는 서버
+
+signet이 Caddy를 하나 더 띄우면 80·443 포트가 겹칩니다. 그래서 새로 띄우지 않고 **지금 쓰는 Caddy에 연결**합니다. 지금 설정에서 지우는 것은 없고 몇 줄을 더합니다. `sudo signet setup-edge example.com`을 실행하면 컨테이너 이름을 채워서 아래 내용을 그대로 보여 줍니다.
+
+1. **Caddyfile 맨 위 전역 블록에 한 줄 더하기.** signet이 사이트를 끊지 않고 설정을 다시 읽히는 통로입니다. 컨테이너 안에서만 열리고 네트워크로는 열리지 않습니다.
+
+   ```
+   {
+       admin unix//config/admin.sock
+   }
+   ```
+
+   `admin off`라고 적혀 있었다면 그 줄을 이것으로 바꿉니다.
+
+2. **Caddyfile 맨 끝에 한 줄 더하기.** signet이 프로젝트마다 써 주는 설정을 읽어 들입니다.
+
+   ```
+   import sites/*.caddy
+   ```
+
+3. **Caddy 컨테이너에 폴더 하나 연결하기.** compose 파일의 `volumes`에 더하고 `docker compose up -d`로 컨테이너를 다시 만듭니다. 이때 사이트가 몇 초 끊깁니다.
+
+   ```yaml
+   - /var/lib/signet/edge/sites:/etc/caddy/sites:ro
+   ```
+
+4. **`/etc/signet/projects.toml` 끝에 `[edge]` 붙여 넣기.** `<컨테이너>`는 Caddy 컨테이너 이름, `network`는 그 컨테이너가 붙어 있는 docker 네트워크 이름입니다(`docker inspect <컨테이너> --format '{{json .NetworkSettings.Networks}}'`로 볼 수 있습니다).
+
+   ```toml
+   [edge]
+   domain    = "example.com"
+   network   = "여기에-네트워크-이름"
+   sites_dir = "/var/lib/signet/edge/sites"
+   validate  = ["docker", "exec", "<컨테이너>", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+   reload    = ["docker", "exec", "<컨테이너>", "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", "--address", "unix//config/admin.sock"]
+   adapt     = ["docker", "exec", "<컨테이너>", "caddy", "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+   check_urls = ["https://example.com/"]
+   ```
+
+다 했으면 `signet setup-edge --check`를 실행해서 "signet 의 도메인 연결: 설정됨"이 나오는지 봅니다.
+
+두 가지를 더 챙기면 좋습니다.
+
+- **Caddyfile과 그 폴더는 root만 고칠 수 있게 둡니다.** signet이 root로 그 설정을 검사하고 반영하기 때문에, 다른 계정이 그 파일을 고칠 수 있으면 그 계정이 사이트 전체를 바꿀 수 있게 됩니다.
+- **이미 운영 중인 사이트**를 signet에 맡기려면, 지금 Caddyfile에 있는 그 사이트의 블록을 `/etc/signet/edge-base/<스택>.caddy`로 옮겨 둡니다. 저장소에 설정이 들어오기 전까지 signet이 그 블록을 그대로 써서, 옮기는 동안 사이트가 끊기지 않습니다.
+
+창구(`/ops/*`)를 밖에서 보게 하는 방법은 [조회 창구 열기](#조회-창구-열기)에 있습니다.
+
+### 경우 3: 서버에 직접 설치한 Caddy가 있는 서버
+
+`apt install caddy`처럼 서버에 직접 설치해서 systemd로 돌리는 Caddy입니다. **이 Caddy는 signet과 연결할 수 없습니다.** signet은 프로젝트 컨테이너를 docker 네트워크 안의 이름(`blog-web` 같은)으로 연결하는데, 컨테이너 밖에서 도는 Caddy는 그 이름을 알 수 없습니다.
+
+둘 중 하나를 고릅니다.
+
+**가) signet이 띄우는 Caddy로 옮기기**
+
+```bash
+sudo cp /etc/caddy/Caddyfile ~/Caddyfile.backup     # 1. 지금 설정을 보관합니다
+sudo systemctl disable --now caddy                  # 2. 지금 Caddy 를 끕니다
+sudo signet setup-edge example.com                  # 3. 경우 1 과 같습니다
+```
+
+그다음 보관해 둔 설정의 사이트들을 `/etc/signet/edge/Caddyfile`에 옮겨 적고 반영합니다. 2번과 3번 사이에는 사이트가 열리지 않으니 한가한 시간에 하세요.
+
+```bash
+docker exec signet-edge caddy reload --config /etc/caddy/Caddyfile --address unix//config/admin.sock
+```
+
+옮겨 적을 때 하나만 주의하면 됩니다. 예전 설정에서 `reverse_proxy localhost:8000`처럼 서버 자신을 가리키던 곳은, 컨테이너 안에서는 `localhost`가 컨테이너 자신이라 통하지 않습니다. 그 프로그램을 docker 네트워크 `signet-edge`에 붙이고 그 이름으로 적어야 합니다.
+
+**나) 지금 Caddy를 그대로 쓰기**
+
+도메인 연결 기능 없이 signet을 씁니다. 배포는 그대로 되고, 주소 연결만 지금처럼 직접 관리합니다. 더 할 일은 없습니다.
+
+설치만 돼 있고 꺼져 있는 Caddy는 문제가 되지 않습니다. `setup-edge`가 그대로 두고 진행합니다. 다만 나중에 그 Caddy를 켜면 포트가 겹칩니다.
+
+### 경우 4: 다른 웹 서버가 있는 서버
+
+nginx나 apache가 80·443 포트를 쓰고 있으면 Caddy를 띄울 수 없습니다. 웹 서버는 한 포트에 하나만 열 수 있습니다. 무엇이 쓰고 있는지는 `sudo ss -ltnp | grep -E ':(80|443) '`로 볼 수 있습니다.
+
+- **그 웹 서버를 끄고 Caddy로 옮긴다.** 끈 뒤 `sudo signet setup-edge example.com`을 실행하고, 그 웹 서버가 내보내던 사이트를 `/etc/signet/edge/Caddyfile`에 Caddy 문법으로 다시 적습니다.
+- **그대로 쓴다.** 도메인 연결 없이 signet을 씁니다. 배포는 그대로 됩니다. 창구를 밖에서 보려면 그 웹 서버에서 `/ops/`를 창구로 넘기도록 직접 설정합니다.
+
+### 프로젝트에서 주소 열기
+
+서버 준비가 끝났으면, 프로젝트 저장소의 `signet.config.toml`에 이렇게 적고 서명한 커밋을 올립니다. 배포가 끝날 때 `https://blog.example.com`이 열립니다.
 
 ```toml
-[expose]                # 간단 방식. 경로 규칙이 필요하면 [edge] file = "…" 의 직접 방식을 씁니다
-subdomain = "myapp"     # 하위 도메인만 적습니다. 도메인은 서버의 [edge] domain 입니다
-service   = "web"
-port      = 8000
+[expose]
+subdomain = "blog"      # 하위 도메인만 적습니다. 뒤의 example.com 은 서버 설정에서 붙습니다
+service   = "web"       # compose 파일의 서비스 이름
+port      = 8000        # 그 서비스가 듣는 포트
 
 [check]
-path = "/healthz"       # 선택. 배포 뒤 실제 주소로 확인합니다
+path = "/healthz"       # 선택. 배포 뒤 실제 주소로 접속해서 확인합니다
 ```
 
-서버 쪽에는 `projects.toml`에 `[edge]`를 적습니다. `[edge]`가 없으면 저장소의 도메인 설정을 무시합니다. 리버스 프록시가 무엇이든 검증과 반영에 쓸 명령만 적어 주면 됩니다. 아래는 Caddy의 예입니다.
+경로마다 규칙이 다르거나 주소가 여러 개인 프로젝트는 Caddy 블록을 저장소에 직접 두는 방식을 씁니다. 형식은 [명세](../docs/ops-api-spec.md) 6.7절에 있습니다.
 
-```toml
-[edge]
-domain      = "example.com"
-network     = "edge-net"                       # 엣지 컨테이너가 붙어 있는 docker 네트워크(이미 있어야 합니다)
-sites_dir   = "/var/lib/signet/edge/sites"     # 스택마다 <스택>.caddy 를 씁니다. 엣지에 읽기 전용으로 물립니다
-validate    = ["docker", "exec", "edge", "caddy", "validate", "--config", "/etc/caddy/Caddyfile"]
-reload      = ["docker", "exec", "edge", "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--address", "unix//config/admin.sock"]
-adapt       = ["docker", "exec", "edge", "caddy", "adapt", "--config", "/etc/caddy/Caddyfile"]   # 선택
-check_urls  = ["https://example.com/"]         # 반영 뒤에도 응답해야 하는 기존 주소
-check_resolve = "127.0.0.1"                    # 선택. 확인할 때 이 주소로 직접 붙습니다
-site_template = "/etc/signet/edge-site.tmpl"   # 선택. 간단 방식의 틀: {host} {upstream} {stack}
-base_dir    = "/etc/signet/edge-base"          # 선택(기본값). 스택별 기본 블록 <스택>.caddy
-reserved    = ["www"]                          # 선택. 스택이 쓸 수 없는 이름
-lan         = "10.0.0.0/24"                    # 선택. 블록의 {signet.lan} 에 들어갈 내부망 대역
-```
-
-엣지 쪽에서 준비할 것은 세 가지입니다.
-
-- `sites_dir`을 엣지 컨테이너에 물리고, 엣지 설정 끝에서 그 폴더를 읽어 들이게 합니다(Caddy라면 `import sites/*.caddy`).
-- 엣지 설정 파일은 **root 소유**로 둡니다. signet이 root로 검증하고 반영하기 때문에, 다른 계정이 그 파일을 쓸 수 있으면 그 계정이 엣지를 바꿀 수 있게 됩니다.
-- 끊김 없이 반영하려면 Caddy의 관리 기능을 컨테이너 안 유닉스 소켓으로만 엽니다(`admin unix//config/admin.sock`). 네트워크로는 열지 않습니다.
-
-스택의 블록은 이런 순서로 정해집니다. 저장소 설정이 있으면 그것으로 만든 블록을 쓰고, 없으면 `base_dir`의 기본 블록을 쓰고, 그것도 없으면 블록이 없습니다. 이미 운영 중인 사이트라면 지금 쓰는 블록을 기본 블록으로 옮겨 두세요. 저장소에 설정이 들어오는 배포에서 자연스럽게 교체됩니다.
-
-배포 때 일어나는 일입니다.
+### 배포 때 일어나는 일
 
 1. 커밋의 `signet.config.toml`을 읽고 값을 검사합니다. 다른 스택이 쓰는 이름과 `reserved`의 이름은 거부합니다. 직접 방식의 블록은 최상위 구조, 지시어, 넘길 곳을 검사합니다.
 2. 서비스를 `network`에 `<스택>-<서비스>`라는 이름으로 붙입니다. 이미 그렇게 붙어 있으면 넘어가고, 아니면 배포 폴더에 compose override를 만듭니다. 서버에 직접 쓴 override가 있는 스택은 거기에 별칭을 적어 줘야 합니다. 없으면 무엇을 추가해야 하는지 알려 주면서 실패합니다.
@@ -630,9 +787,48 @@ lan         = "10.0.0.0/24"                    # 선택. 블록의 {signet.lan} 
 5. 새 이름이 DNS에서 조회되지 않으면 `dns_missing` 사건을 냅니다.
 6. `[check]`가 있으면 그 주소를 인증서까지 확인합니다(첫 주소는 최대 90초).
 
-설정에서 빠진(제외된) 스택이 저장소 설정으로 열어 둔 블록은 다음 배포 주기에 걷어 냅니다.
+스택의 블록은 이런 순서로 정해집니다. 저장소 설정이 있으면 그것으로 만든 블록을 쓰고, 없으면 `base_dir`의 기본 블록을 쓰고, 그것도 없으면 블록이 없습니다. 설정에서 빠진(제외된) 스택이 저장소 설정으로 열어 둔 블록은 다음 배포 주기에 걷어 냅니다.
 
-DNS 레코드는 signet이 만들어 주지 않습니다. 그 이름이 서버를 가리키도록 직접 등록해 두어야 합니다.
+### `[edge]` 설정 항목
+
+`setup-edge`가 써 주는 내용이고, 경우 2에서는 직접 적습니다. `[edge]`가 없으면 signet은 저장소의 도메인 설정을 무시합니다.
+
+| 항목 | 필수 | 뜻 |
+|---|---|---|
+| `domain` | ○ | 하위 도메인 뒤에 붙는 도메인 |
+| `network` | ○ | Caddy 컨테이너가 붙어 있는 docker 네트워크. 이미 있어야 합니다 |
+| `sites_dir` | ○ | 스택마다 `<스택>.caddy`를 쓰는 폴더. Caddy에 읽기 전용으로 연결합니다 |
+| `validate`, `reload` | ○ | 설정을 검사하고 다시 읽히는 명령 |
+| `adapt` | | 바꾸기 전후를 비교하는 데 쓰는 명령. 있으면 한 스택이 다른 사이트를 건드리는 것을 막습니다 |
+| `check_urls` | | 설정을 바꾼 뒤에도 응답해야 하는 주소들 |
+| `check_resolve` | | 확인할 때 DNS 대신 이 주소로 직접 붙습니다. 보통 `127.0.0.1` |
+| `site_template` | | 간단 방식 블록의 틀. `{host}` `{upstream}` `{stack}`을 씁니다 |
+| `base_dir` | | 스택별 기본 블록 폴더. 기본값은 `/etc/signet/edge-base` |
+| `reserved` | | 프로젝트가 쓸 수 없는 하위 도메인 |
+| `lan` | | 직접 방식 블록의 `{signet.lan}`에 들어갈 내부망 대역 |
+
+### 되돌리기
+
+`setup-edge`로 만든 것을 걷어 내려면 이렇게 합니다. 프로젝트 컨테이너는 그대로 남습니다.
+
+```bash
+docker compose -f /etc/signet/edge/docker-compose.yml down
+sudo cp /etc/signet/projects.toml.before-edge /etc/signet/projects.toml
+sudo rm /etc/systemd/system/signet-ops.service.d/edge.conf
+sudo systemctl daemon-reload && sudo systemctl restart signet-ops
+```
+
+방화벽에 규칙을 넣었다면 그것도 지웁니다. 발급받은 인증서까지 지우려면 첫 줄 끝에 `-v`를 붙입니다.
+
+### 잘 안 될 때
+
+| 증상 | 볼 곳 |
+|---|---|
+| 주소로 접속이 안 된다 | DNS가 서버를 가리키는지(`dig +short blog.example.com`), 80·443 포트가 밖에서 열려 있는지 |
+| 인증서 경고가 뜬다 | `docker logs signet-edge`에 발급 실패 이유가 나옵니다. 대개 DNS나 포트 문제입니다 |
+| 앱이 서버에 접속하지 못한다 | `curl -i https://signet.example.com/ops/v1/status`가 401이면 정상입니다. 502면 방화벽이 Caddy에서 창구로 가는 길을 막고 있습니다 |
+| 배포가 "도메인 연결"에서 실패한다 | 배포 기록에 Caddy가 알려 준 이유가 그대로 남습니다. 사이트는 이전 설정으로 되돌려져 있습니다 |
+| 지금 상태를 모르겠다 | `signet setup-edge --check` |
 
 ## 앱에서 등록하고 스택 관리하기 (선택)
 
@@ -751,7 +947,7 @@ sudo ./token.sh revoke <기기>
 | `rejected` · `이력` · "현재 배포 커밋 확인 불가" | 손으로 한 번 배포합니다 ([배포 켜기 3](#3-손으로-한-번-배포)) |
 | `failed` · `설정` | `deploy_dir`, `require`, 배포 스크립트의 소유와 권한 |
 | CI 상태가 `unknown` | `/etc/signet/gh-token`이 만료됐거나 권한이 모자랍니다 |
-| 창구가 응답하지 않는다 | `systemctl status signet-ops`, `[ops] listen`, `IPAddressAllow` |
+| 창구가 응답하지 않는다 | `systemctl status signet-ops`, `[ops] listen`, `IPAddressAllow`, 서버 방화벽 |
 
 ### 갱신
 

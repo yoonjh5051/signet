@@ -247,6 +247,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `account_added` | critical | `account` | 서버에서 명령으로 계정을 만듦 |
 | `account_changed` | warning | `account` | 비밀번호 변경, OTP 등록·해제 (제목에 무엇인지 나온다) |
 | `account_removed` | warning | `account` | 계정 삭제 |
+| `edge_setup` | warning | — | 서버에서 `signet setup-edge` 로 Caddy 를 띄우고 도메인을 연결함 |
 | `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |

@@ -422,9 +422,11 @@ def probe(url, resolve=None, insecure=True):
     cmd = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8"]
     if insecure:
         cmd.append("-k")
-    m = re.match(r"^https?://([A-Za-z0-9.-]+)", url)
+    m = re.match(r"^https?://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?", url)
     if resolve and m:
         cmd += ["--resolve", f"{m.group(1)}:443:{resolve}", "--resolve", f"{m.group(1)}:80:{resolve}"]
+        if m.group(2):
+            cmd += ["--resolve", f"{m.group(1)}:{m.group(2)}:{resolve}"]
     rc, out, _ = c.run(cmd + [url], env=ENV, timeout=15)
     try:
         return int(out.strip() or 0)
