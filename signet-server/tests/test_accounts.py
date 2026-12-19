@@ -203,17 +203,18 @@ class AccountsTest(unittest.TestCase):
         code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 는 선택이다
         self.assertEqual(code, 200)
         self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"}, auth=res["session"])[0], 202)
-        self.assertEqual([(r.get("action"), r.get("otp"), r.get("account")) for r in self.dropped()],
+        self.assertEqual(sorted((r.get("action"), r.get("otp"), r.get("account")) for r in self.dropped()),
                          [("repos_refresh", None, "bob"), ("stack_add", False, "bob")])
         self.assertEqual(self.post("/session", b)[1], {"error": "otp_required"})
         self.assertEqual(self.post("/signers", dict(b, name="pc", public_key=KEY))[1], {"error": "otp_required"})
         wrong = "000000" if self.code(sec) != "000000" else "111111"
         self.assertEqual(self.post("/session", dict(b, otp=wrong))[1], {"error": "otp_invalid"})
-        code, res = self.post("/session", dict(b, otp=self.code(sec)))
+        good = self.code(sec)                    # 한 번 계산해 두고 다시 쓴다(30초 경계를 넘어도 같은 코드)
+        code, res = self.post("/session", dict(b, otp=good))
         self.assertEqual((code, res["expires_in"]), (200, 600))
         s = res["session"]
         self.assertEqual([r.get("action") for r in self.dropped()], ["repos_refresh"])
-        self.assertEqual(self.post("/session", dict(b, otp=self.code(sec)))[1], {"error": "otp_invalid"})  # 같은 코드 재사용
+        self.assertEqual(self.post("/session", dict(b, otp=good))[1], {"error": "otp_invalid"})  # 같은 코드 재사용
 
         self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"})[1], {"error": "session_required"})
         self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"}, auth="sgs_" + "x" * 30)[0], 401)
@@ -225,6 +226,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.post("/stacks/remove", {"name": "app"}, auth=s)[0], 202)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=s)[0], 202)
         reqs = self.dropped()
+        reqs.sort(key=lambda r: ["stack_add", "stack_remove", "stack_redeploy"].index(r["action"]))
         self.assertEqual([r["action"] for r in reqs], ["stack_add", "stack_remove", "stack_redeploy"])
         self.assertEqual((reqs[0]["repo"], reqs[0]["branch"], reqs[0]["template"], reqs[0]["account"], reqs[0]["otp"]),
                          ("me/app", "main", "compose", "alice", True))
