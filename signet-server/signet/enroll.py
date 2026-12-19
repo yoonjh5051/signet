@@ -116,7 +116,7 @@ def account_requests():
         try:
             req = read_request(path)
             if not isinstance(req, dict) or req.get("action") not in admin.REQUEST_ACTIONS:
-                raise ValueError("알 수 없는 요청")
+                raise ValueError("처리할 수 없는 요청입니다.")
             res["action"] = req["action"]
             res["name"] = req.get("name") if isinstance(req.get("name"), str) else None
             admin.apply_request(req)
@@ -127,7 +127,7 @@ def account_requests():
             res["error"] = str(e)[:200]
             res["name"] = res["name"][:32] if res["name"] else None
             print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
-            c.emit("account_rejected", "warning", "계정 요청 거부", str(e)[:200])
+            c.emit("account_rejected", "warning", "계정 요청을 처리하지 못했습니다", str(e)[:200])
         finally:
             try:
                 os.unlink(path)

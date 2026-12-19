@@ -418,7 +418,7 @@ def tick(name, st, cfg):
         # 배포 도중 꺼졌다(재부팅 등). 같은 커밋을 저절로 다시 돌리지 않는다.
         r_tip = d.get("attempt")
         c.emit("deploy_failed", "critical", f"{name} 배포 중단",
-               "수동 재배포 필요", stack=name, commit=r_tip)
+               "배포가 중간에 멈췄습니다. 직접 다시 배포해야 합니다.", stack=name, commit=r_tip)
         c.write_json(dstate_path(name), d)
     old = current_deployed(st, d)
     retry = f"{c.STATE}/deploy/{name}.retry"

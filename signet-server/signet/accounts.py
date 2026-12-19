@@ -80,7 +80,7 @@ def _derive(password, rec):
 
 def hash_password(password):
     if not isinstance(password, str) or not PW_MIN <= len(password) <= PW_MAX:
-        raise ValueError(f"비밀번호는 {PW_MIN}자 이상 {PW_MAX}자 이하")
+        raise ValueError(f"비밀번호는 {PW_MIN}자 이상이어야 합니다.")
     rec = {"salt": os.urandom(16).hex(), **SCRYPT}
     rec["hash"] = _derive(password, rec).hex()
     return rec

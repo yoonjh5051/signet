@@ -81,7 +81,7 @@ class AccountsTest(unittest.TestCase):
                 a.hash_password(bad)
 
     def test_admin_commands(self):
-        self.assertIn("계정이 없다", admin.list_accounts())
+        self.assertIn("계정이 없습니다", admin.list_accounts())
         admin.add_account("alice", PW)
         admin.add_account("bob", PW + "2")
         self.assertEqual(oct(os.stat(a.FILE).st_mode & 0o777), "0o640")

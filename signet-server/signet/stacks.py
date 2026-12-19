@@ -122,7 +122,7 @@ def remove(req):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"{c.now()} {_ip(req)}\n")
     c.emit("stack_removed", "critical", f"{name} 스택 제외",
-           f"{st['repo']}@{st['branch']} · 자동 배포 중지 · {_ip(req)}", stack=name,
+           f"{st['repo']}@{st['branch']} 의 자동 배포를 멈췄습니다. 폴더와 컨테이너는 그대로입니다 · {_ip(req)}", stack=name,
            repo=st["repo"], ip=_ip(req))
 
 
@@ -136,4 +136,4 @@ def redeploy(req):
     os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
     fd = os.open(f"{c.STATE}/deploy/{name}.retry", os.O_WRONLY | os.O_CREAT, 0o640)
     os.close(fd)
-    c.emit("deploy_retry", "info", f"{name} 재배포 요청", f"요청 {req.get('ip') or '?'}", stack=name)
+    c.emit("deploy_retry", "info", f"{name} 재배포 요청", f"앱에서 다시 배포를 요청했습니다 · {req.get('ip') or '?'}", stack=name)

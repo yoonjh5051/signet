@@ -38,17 +38,18 @@ def _password():
         return sys.stdin.readline().rstrip("\r\n")
     p1 = getpass.getpass("비밀번호: ")
     if p1 != getpass.getpass("비밀번호 확인: "):
-        raise ValueError("두 번 입력한 비밀번호가 다르다")
+        raise ValueError("두 번 입력한 비밀번호가 서로 다릅니다.")
     return p1
 
 
 def _need(acc, name):
     if name not in acc:
-        raise ValueError(f"그런 계정이 없다: {name}")
+        raise ValueError(f"{name} 계정이 없습니다.")
 
 
 LIST = f"{c.VAR}/accounts/list.json"        # 관리 화면이 읽는 목록(비밀 값 없음). root 가 쓴다
-CLI = "서버에서 명령으로"
+CLI = "서버에서 명령으로"         # 누가 했는지: 사건 설명의 주어
+WEB = "관리자가"
 
 
 def write_list(result=None, path=None):
@@ -73,18 +74,18 @@ def _commit(acc, path):
 
 def add_account(name, password=None, path=None, pw=None, by=CLI):
     if not isinstance(name, str) or not a.NAME_RE.match(name):
-        raise ValueError("이름은 소문자로 시작하고 소문자·숫자·._- 만, 32자까지")
+        raise ValueError("아이디는 영문 소문자로 시작하고, 소문자·숫자·마침표·밑줄·하이픈만 쓸 수 있습니다(32자까지).")
     acc = a.load(path)
     if name in acc:
-        raise ValueError(f"이미 있는 계정: {name}")
+        raise ValueError(f"{name} 계정이 이미 있습니다.")
     if len(acc) >= a.MAX_ACCOUNTS:
-        raise ValueError(f"계정이 이미 {a.MAX_ACCOUNTS}개다")
+        raise ValueError(f"계정은 {a.MAX_ACCOUNTS}개까지 만들 수 있습니다.")
     if pw is None:
         pw = a.hash_password(_password() if password is None else password)
     acc[name] = {"pw": pw, "otp": None, "created_at": c.now()}
     _commit(acc, path)
-    c.emit("account_added", "critical", f"계정 추가: {name}", f"{by} 만듦", account=name)
-    return f"계정을 만들었다: {name}\nOTP 를 켜려면: signet set-otp {name}"
+    c.emit("account_added", "critical", f"계정 추가: {name}", f"{by} 계정을 추가했습니다.", account=name)
+    return f"{name} 계정을 만들었습니다.\nOTP 를 켜려면: signet set-otp {name}"
 
 
 def passwd(name, password=None, path=None, pw=None, by=CLI):
@@ -92,8 +93,8 @@ def passwd(name, password=None, path=None, pw=None, by=CLI):
     _need(acc, name)
     acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} 바꿈", account=name)
-    return f"비밀번호를 바꿨다: {name}"
+    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} 비밀번호를 바꿨습니다.", account=name)
+    return f"{name} 계정의 비밀번호를 바꿨습니다."
 
 
 def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=False, by=CLI):
@@ -102,20 +103,20 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
     _need(acc, name)
     secret = secret or a.new_secret()
     if not a.SECRET_RE.match(secret):
-        raise ValueError("OTP 키가 올바르지 않다")
+        raise ValueError("OTP 키 형식이 맞지 않습니다.")
     if not verified:
         if code is None:
             uri = a.otp_uri(name, secret, issuer)
-            print(f"인증 앱에 등록할 값 (이 화면을 닫으면 다시 볼 수 없다)\n  키: {secret}\n  주소: {uri}\n")
+            print(f"인증 앱에 아래 값을 등록해 주세요. 이 화면을 닫으면 다시 볼 수 없습니다.\n  키: {secret}\n  주소: {uri}\n")
             if shutil.which("qrencode"):
                 subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
-            code = input("인증 앱에 나온 6자리 코드: ").strip()
+            code = input("인증 앱에 표시된 6자리 숫자: ").strip()
         if not a.totp_match(secret, code):
-            raise ValueError("코드가 맞지 않다. 저장하지 않았다 (서버 시각이 맞는지 확인)")
+            raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 등록: {name}", f"{by} 켬", account=name)
-    return f"OTP 를 켰다: {name}"
+    c.emit("account_changed", "warning", f"OTP 등록: {name}", f"{by} OTP 를 등록했습니다.", account=name)
+    return f"{name} 계정의 OTP 를 켰습니다."
 
 
 def clear_otp(name, path=None, by=CLI):
@@ -123,8 +124,8 @@ def clear_otp(name, path=None, by=CLI):
     _need(acc, name)
     acc[name]["otp"] = None
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 해제: {name}", f"{by} 끔", account=name)
-    return f"OTP 를 껐다: {name} (이 계정으로는 스택을 관리할 수 없다)"
+    c.emit("account_changed", "warning", f"OTP 해제: {name}", f"{by} OTP 를 껐습니다.", account=name)
+    return f"{name} 계정의 OTP 를 껐습니다. 다시 켤 때까지 이 계정으로는 배포 대상을 바꿀 수 없습니다."
 
 
 def remove_account(name, path=None, by=CLI):
@@ -132,14 +133,14 @@ def remove_account(name, path=None, by=CLI):
     _need(acc, name)
     del acc[name]
     _commit(acc, path)
-    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{by} 지움", account=name)
-    return f"계정을 지웠다: {name}" + ("" if acc else "\n계정이 없으므로 창구는 조회만 받는다.")
+    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{by} 계정을 지웠습니다.", account=name)
+    return f"{name} 계정을 지웠습니다." + ("" if acc else "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다.")
 
 
 def list_accounts(path=None):
     acc = a.load(path)
     if not acc:
-        return "계정이 없다. 만들려면: signet add-account <이름>"
+        return "계정이 없습니다. 만들려면: signet add-account <이름>"
     return "\n".join(f"{n:<20} OTP {'켜짐' if (v.get('otp') or {}).get('secret') else '꺼짐'}"
                      f"   만든 날 {str(v.get('created_at', ''))[:10]}" for n, v in sorted(acc.items()))
 
@@ -155,22 +156,22 @@ def apply_request(req):
     """
     action, name = req.get("action"), req.get("name")
     if not isinstance(name, str) or not a.NAME_RE.match(name):
-        raise ValueError("이름이 올바르지 않다")
-    by = "관리 화면에서"
+        raise ValueError("아이디 형식이 맞지 않습니다.")
+    by = WEB
     if action in ("account_add", "account_passwd"):
         if not a.valid_pw_record(req.get("pw")):
-            raise ValueError("비밀번호 해시가 올바르지 않다")
+            raise ValueError("비밀번호를 받지 못했습니다. 다시 시도해 주세요.")
         pw = {k: req["pw"][k] for k in ("salt", "hash", "n", "r", "p")}
         return (add_account if action == "account_add" else passwd)(name, pw=pw, by=by)
     if action == "account_set_otp":
         if not isinstance(req.get("secret"), str):
-            raise ValueError("OTP 키가 올바르지 않다")
+            raise ValueError("OTP 키 형식이 맞지 않습니다.")
         return set_otp(name, secret=req["secret"], verified=True, by=by)
     if action == "account_clear_otp":
         return clear_otp(name, by=by)
     if action == "account_remove":
         return remove_account(name, by=by)
-    raise ValueError("알 수 없는 요청")
+    raise ValueError("처리할 수 없는 요청입니다.")
 
 
 def main(argv=None):
@@ -184,12 +185,12 @@ def main(argv=None):
         print("사용법:\n" + USAGE, file=sys.stderr)
         return 2
     if os.geteuid() != 0:
-        print("root 로 실행해야 한다", file=sys.stderr)
+        print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
         return 1
     try:
         print(cmds[argv[0]](argv[1]))
     except (ValueError, OSError, EOFError, KeyboardInterrupt) as e:
-        print(f"실패: {e}" if str(e) else "\n취소", file=sys.stderr)
+        print(str(e) if str(e) else "\n취소했습니다.", file=sys.stderr)
         return 1
     return 0
 

@@ -540,7 +540,7 @@ def apply(ecfg, name, content, log, wait=45, hosts=None):
         if still:
             log.w("되돌린 뒤에도 응답 없음: " + ", ".join(still))
             c.emit("edge_down", "critical", "엣지 복구 실패",
-                   f"{name} 도메인 연결 되돌림 뒤에도 응답 없음: {', '.join(still)[:200]}", stack=name)
+                   f"{name} 의 도메인 연결을 되돌렸지만 사이트가 응답하지 않습니다: {', '.join(still)[:200]}", stack=name)
             return False, True, "엣지 적용 실패 · 되돌렸으나 응답 없음"
         return False, True, "엣지 적용 뒤 기존 사이트 응답 없음 · 되돌림"
 
