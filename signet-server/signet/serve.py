@@ -1,7 +1,13 @@
-"""조회 창구: 기록 파일을 읽어 응답한다. 읽기 전용, signet-ops 계정으로 상주.
+"""창구: 기록 파일을 읽어 응답한다. signet-ops 계정으로 상주.
 
-여기에는 서버에 무언가를 시키는 길이 없다. GET 만 받는다.
+계정이 없으면(/etc/signet/accounts.json) 조회만 받는다. 서버에 무언가를 시키는 길이 없다.
+
+계정이 있으면 앱의 등록·로그인 요청(POST)도 받는다. 아이디·비밀번호·OTP 를 확인한 뒤
+요청을 파일로 내려놓을 뿐이고, 무엇을 허락할지는 root 부품(enroll)이 다시 판단한다.
+이 프로세스는 허용 키 목록에도 설정에도 쓰지 못한다.
 """
+import base64
+import secrets
 import hashlib
 import hmac
 import json
@@ -13,12 +19,58 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
+from . import accounts
+
 STATE = "/var/lib/signet/state"
+ENROLL = "/var/lib/signet/enroll"
 TOKENS = "/etc/signet/ops-tokens"
 PREFIX = "/ops/v1"
 MAX_WAIT = 25
 MAX_STREAMS = 16
 _waiting = threading.BoundedSemaphore(MAX_STREAMS)
+
+
+SESSION_TTL, SESSION_MAX = 600, 8
+FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
+KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})$")
+SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
+IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}$")
+_lock = threading.Lock()
+_sessions = {}        # sha256(세션) → (만료 시각, 계정). 메모리에만 둔다 — 다시 뜨면 사라진다
+_fails = {}           # "ip:…" / "acct:…" → [실패 시각]
+_otp_used = {}        # 계정 → 마지막으로 받은 시간 칸 (같은 코드를 두 번 받지 않는다)
+
+
+def throttled(*keys):
+    now = time.time()
+    with _lock:
+        for k in list(_fails):
+            _fails[k] = [t for t in _fails[k] if now - t < FAIL_WINDOW]
+            if not _fails[k]:
+                del _fails[k]
+        return any(len(_fails.get(k, [])) >= (FAIL_IP if k.startswith("ip:") else FAIL_ACCOUNT)
+                   for k in keys)
+
+
+def note_fail(*keys):
+    with _lock:
+        if len(_fails) < 4096:
+            for k in keys:
+                _fails.setdefault(k, []).append(time.time())
+
+
+def drop(obj):
+    """요청을 root 부품이 읽는 곳에 내려놓는다. 점으로 시작하는 이름에 다 쓴 뒤 옮긴다."""
+    rid = f"{int(time.time() * 1000)}-{secrets.token_hex(6)}"
+    tmp = f"{ENROLL}/.{rid}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    os.rename(tmp, f"{ENROLL}/{rid}.json")
 
 
 def tokens():
@@ -117,6 +169,165 @@ class H(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         self.do_GET()
+
+    # ── 계정이 필요한 요청 ──
+
+    def peer(self):
+        """요청한 쪽 주소. 앞에 프록시가 있으면 그 프록시가 붙인 마지막 값."""
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+        ip = xff or self.client_address[0]
+        return ip if IP_RE.match(ip) else "?"
+
+    def body(self):
+        try:
+            n = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return None
+        if not 0 < n <= 4096:
+            return None
+        try:
+            obj = json.loads(self.rfile.read(n).decode("utf-8"))
+        except (ValueError, OSError):
+            return None
+        return obj if isinstance(obj, dict) else None
+
+    def login(self, acc, b, need_otp):
+        """계정 확인. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
+        ip = self.peer()
+        name = b.get("username") if isinstance(b.get("username"), str) else ""
+        keys = (f"ip:{ip}", f"acct:{name[:32]}")
+        if throttled(*keys):
+            self.send_response(429)
+            self.send_header("Retry-After", str(FAIL_WINDOW))
+            body = b'{"error": "rate_limited"}'
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return None
+        if not accounts.check_password(acc, name, b.get("password")):
+            note_fail(*keys)
+            self.send(401, {"error": "invalid_credentials"})
+            return None
+        otp = (acc[name].get("otp") or {}).get("secret")
+        if not otp:
+            if need_otp:
+                self.send(403, {"error": "otp_setup_required"})
+                return None
+            return name, False
+        code = b.get("otp")
+        if not (isinstance(code, str) and code):       # 아직 안 보낸 것은 틀린 시도로 세지 않는다
+            self.send(401, {"error": "otp_required"})
+            return None
+        with _lock:
+            step = accounts.totp_match(otp, code, _otp_used.get(name, 0))
+            if step:
+                _otp_used[name] = step
+        if not step:
+            note_fail(*keys)
+            self.send(401, {"error": "otp_invalid"})
+            return None
+        return name, True
+
+    def session(self):
+        m = SESSION_RE.match(self.headers.get("Authorization", ""))
+        if not m:
+            return None
+        now = time.time()
+        with _lock:
+            for k in [k for k, (exp, _) in _sessions.items() if exp <= now]:
+                del _sessions[k]
+            hit = _sessions.get(hashlib.sha256(m.group(1).encode()).hexdigest())
+        return hit[1] if hit else None
+
+    def do_POST(self):
+        u = urlsplit(self.path)
+        path = u.path[len(PREFIX):] if u.path.startswith(PREFIX + "/") else ""
+        acc = accounts.load()
+        if not acc or path not in ("/signers", "/session", "/session/end", "/stacks",
+                                   "/stacks/remove", "/stacks/redeploy"):
+            self.close_connection = True          # 본문을 읽지 않고 끊는다
+            return self.send(404, {"error": "not_found"})
+
+        if path == "/session/end":
+            m = SESSION_RE.match(self.headers.get("Authorization", ""))
+            if m:
+                with _lock:
+                    _sessions.pop(hashlib.sha256(m.group(1).encode()).hexdigest(), None)
+            self.close_connection = True
+            return self.send(200, {"status": "ok"})
+
+        if path.startswith("/stacks"):
+            who = self.session()
+            if not who:
+                self.close_connection = True
+                return self.send(401, {"error": "session_required"})
+        b = self.body()
+        if b is None:
+            self.close_connection = True
+            return self.send(400, {"error": "bad_request"})
+        ip, at = self.peer(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
+
+        if path == "/signers":
+            got = self.login(acc, b, need_otp=False)
+            if not got:
+                return
+            if not SIGNER_RE.match(text("name")):
+                return self.send(400, {"error": "invalid_name"})
+            m = KEY_RE.match(" ".join(text("public_key").split()[:2]))
+            if not m:
+                return self.send(400, {"error": "invalid_key"})
+            try:
+                blob = base64.b64decode(m.group(2), validate=True)
+            except ValueError:
+                return self.send(400, {"error": "invalid_key"})
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+            token = "sgt_" + secrets.token_urlsafe(32)
+            try:
+                drop({"principal": text("name"), "key_type": m.group(1), "key": m.group(2),
+                      "fingerprint": fp, "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                      "ip": ip, "otp": got[1], "account": got[0], "at": at})
+            except OSError:
+                return self.send(500, {"error": "unavailable"})
+            return self.send(202, {"status": "accepted", "principal": text("name"),
+                                   "fingerprint": fp, "token": token})
+
+        if path == "/session":
+            got = self.login(acc, b, need_otp=True)
+            if not got:
+                return
+            token = "sgs_" + secrets.token_urlsafe(32)
+            now = time.time()
+            with _lock:
+                for k in [k for k, (exp, _) in _sessions.items() if exp <= now]:
+                    del _sessions[k]
+                while len(_sessions) >= SESSION_MAX:
+                    del _sessions[next(iter(_sessions))]
+                _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0])
+            try:                                   # 저장소 목록을 새로 받아 두게 한다(실패해도 로그인은 된다)
+                drop({"action": "repos_refresh", "ip": ip, "account": got[0], "at": at})
+            except OSError:
+                pass
+            return self.send(200, {"status": "ok", "session": token, "expires_in": SESSION_TTL})
+
+        action = {"/stacks": "stack_add", "/stacks/remove": "stack_remove",
+                  "/stacks/redeploy": "stack_redeploy"}[path]
+        if not STACK_RE.match(text("name")):
+            return self.send(400, {"error": "invalid_name"})
+        req = {"action": action, "name": text("name"), "ip": ip, "otp": True, "account": who, "at": at}
+        if action == "stack_add":
+            repo, branch = text("repo"), text("branch") or "main"
+            if not REPO_RE.match(repo) or ".." in repo:
+                return self.send(400, {"error": "invalid_repo"})
+            if not BRANCH_RE.match(branch) or ".." in branch:
+                return self.send(400, {"error": "invalid_branch"})
+            req.update(repo=repo, branch=branch, template="compose")
+        try:
+            drop(req)
+        except OSError:
+            return self.send(500, {"error": "unavailable"})
+        return self.send(202, {"status": "accepted", "action": action, "name": text("name")})
 
     def do_GET(self):
         u = urlsplit(self.path)

@@ -35,13 +35,17 @@ install -d -o root   -g root       -m 755  $ETC/stacks.d $LIB/templates
 install -d -o root   -g root       -m 755  $VAR/edge $VAR/edge/sites
 install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
 [[ -e $ETC/gh-owner ]] || install -o root -g root -m 644 /dev/null $ETC/gh-owner
-# 계정 확인을 맡은 앞단이 등록 요청을 내려놓는 곳. 없을 때만 만들고, 주인은 그 앞단의 uid 로 직접 바꾼다.
-[[ -d $VAR/enroll ]] || install -d -o root -g root -m 700 $VAR/enroll
+# 등록 요청을 내려놓는 곳. 없을 때만 만든다. 기본 주인은 창구(signet 에 만든 계정을 쓸 때)이고,
+# 계정 확인을 따로 둔 앞단에 맡긴다면 주인을 그 앞단의 uid 로 직접 바꾼다. 이미 있으면 건드리지 않는다.
+[[ -d $VAR/enroll ]] || install -d -o signet-ops -g signet-ops -m 700 $VAR/enroll
 
 rm -rf $LIB/signet.new
 install -d -m 755 $LIB/signet.new
 install -o root -g root -m 644 "$SRC"/signet/*.py $LIB/signet.new/
 install -o root -g root -m 644 "$SRC/run.py" $LIB/run.py
+# 관리 명령: signet add-account <이름>, signet set-otp <이름> …
+printf '#!/bin/sh\nexec /usr/bin/python3 -I -B %s/run.py admin "$@"\n' "$LIB" > /usr/local/bin/signet.new
+chown root:root /usr/local/bin/signet.new; chmod 755 /usr/local/bin/signet.new; mv /usr/local/bin/signet.new /usr/local/bin/signet
 rm -rf $LIB/signet.old; [[ -d $LIB/signet ]] && mv $LIB/signet $LIB/signet.old
 mv $LIB/signet.new $LIB/signet; rm -rf $LIB/signet.old
 
@@ -55,6 +59,7 @@ printf '{"commit": "%s", "dirty": %s, "installed_at": "%s"}\n' "$COMMIT" "$DIRTY
 # 그 사본은 저장소에 올리지 않는다. 두려면 local/ 아래에 둔다(.signet.env 의 SIGNET_SITE_DIR).
 [[ -e $ETC/gh-token ]] && chown root:root $ETC/gh-token && chmod 600 $ETC/gh-token
 [[ -e $ETC/ops-tokens      ]] || install -o root -g signet-ops -m 640 /dev/null $ETC/ops-tokens
+[[ -e $ETC/accounts.json   ]] && chown root:signet-ops $ETC/accounts.json && chmod 640 $ETC/accounts.json
 
 install -o root -g root -m 644 "$SRC"/systemd/* /etc/systemd/system/
 systemctl daemon-reload

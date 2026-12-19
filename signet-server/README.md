@@ -50,7 +50,7 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없고, sy
 | 검증 `verify` | 감시가 넘기면 | root | 묶음을 root 보관소로 옮기고 서명을 판정해 사건으로 기록합니다 |
 | 배포 `deploy` | 30초 타이머 | root | `enforce` 스택에서 조건을 확인하고, 파일을 반영하고, 배포 절차를 실행합니다 |
 | 수집 `collect` | 1분 타이머 | root | 컨테이너·디스크·UPS·백업·인증서 상태를 모읍니다. 달라진 것은 사건으로 남깁니다 |
-| 조회 창구 `serve` | 상주 | `signet-ops` | 기록 파일을 읽어 HTTP로 응답합니다 (GET만) |
+| 창구 `serve` | 상주 | `signet-ops` | 기록 파일을 읽어 HTTP로 응답합니다. 계정을 만들어 두면 앱의 등록·로그인 요청도 받아 요청 파일로 넘깁니다 |
 | 등록 `enroll` | 요청 파일이 놓이면 | root | 서명 키 등록, 스택 추가·제외 요청을 다시 검사해서 반영합니다 (선택 기능) |
 | 저장소 목록 `repos` | 요청이 있을 때 | root | 토큰 주인의 저장소와 브랜치를 조회합니다 (선택 기능) |
 
@@ -636,11 +636,55 @@ DNS 레코드는 signet이 만들어 주지 않습니다. 그 이름이 서버�
 
 ## 앱에서 등록하고 스택 관리하기 (선택)
 
-[signet-client](../signet-client/)에서 계정으로 서명 키를 등록하고 스택을 추가·제외·재배포하려면, **계정을 확인해 주는 앞단**이 따로 있어야 합니다. 이 저장소에는 그 앞단이 들어 있지 않습니다. signet-server가 하는 일은 앞단이 내려놓은 요청 파일을 다시 검사해서 반영하는 데까지입니다.
+[signet-client](../signet-client/)에서 서명 키를 등록하고 스택을 추가·제외·재배포하려면, 요청한 사람이 누구인지 확인할 **계정**이 있어야 합니다. 방법은 둘입니다.
 
-앞단이 없어도 서버는 잘 동작합니다. 그때는 서명 키를 `allowed_signers`에 직접 넣고, 창구는 `token.sh`로 낸 토큰으로 보면 됩니다. 다만 앱은 서명 도구로만 쓰게 됩니다. 앱이 조회 토큰을 받는 길이 계정 등록뿐이기 때문입니다.
+| 방법 | 맞는 경우 |
+|---|---|
+| **signet 에 계정을 만든다** (아래) | 대부분. 명령 두 개로 끝나고 따로 만들 것이 없습니다 |
+| 계정 확인을 직접 만든 앞단에 맡긴다 | 이미 로그인 기능이 있는 자기 웹 앱이 있고, 그 계정을 그대로 쓰고 싶을 때 |
 
-앞단을 직접 만든다면 이렇게 맞추면 됩니다. 앞단은 계정(과 OTP)을 확인한 뒤 요청을 `/var/lib/signet/enroll/<임의 이름>.json`으로 내려놓습니다. 이 폴더의 주인은 앞단의 uid로 바꿔 둡니다. 앱에 돌려줄 응답 형식은 [명세](../docs/ops-api-spec.md) 5·6절에 있습니다.
+계정이 없어도 서버는 잘 동작합니다. 그때는 서명 키를 `allowed_signers`에 직접 넣고, 창구는 `token.sh`로 낸 토큰으로 보면 됩니다. 다만 앱은 서명 도구로만 쓰게 됩니다. 앱이 조회 토큰을 받는 길이 계정 등록뿐이기 때문입니다.
+
+### signet 에 계정 만들기
+
+서버에서 root로 실행합니다. 계정은 여러 개 만들 수 있습니다.
+
+```sh
+sudo signet add-account alice      # 비밀번호를 두 번 묻습니다 (10자 이상)
+sudo signet set-otp alice          # 인증 앱에 넣을 키와 주소를 보여 주고, 6자리 코드를 한 번 확인한 뒤 저장합니다
+sudo signet list-accounts
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `signet add-account <이름>` | 계정을 만듭니다. 이름은 소문자로 시작, 소문자·숫자·`._-`, 32자까지 |
+| `signet passwd <이름>` | 비밀번호를 바꿉니다 |
+| `signet set-otp <이름>` | OTP를 켭니다. 다시 실행하면 새 키로 바뀝니다 (폰을 바꿨을 때) |
+| `signet clear-otp <이름>` | OTP를 끕니다 |
+| `signet remove-account <이름>` | 계정을 지웁니다 |
+| `signet list-accounts` | 계정과 OTP 상태를 보여 줍니다 |
+
+- **계정이 하나라도 있으면** 창구가 앱의 요청(`POST /ops/v1/signers`, `/session`, `/stacks` …)을 직접 받습니다. 하나도 없으면 창구는 조회(GET)만 받고 나머지에는 404로 답합니다. 창구를 다시 시작할 필요는 없습니다.
+- **서명 키 등록**은 비밀번호만으로 됩니다(OTP를 켠 계정은 코드도 확인). **스택 추가·제외·재배포는 OTP를 켠 계정만** 할 수 있습니다.
+- `set-otp`가 보여 주는 키는 그 화면에서만 볼 수 있습니다. `qrencode`가 설치돼 있으면 QR도 함께 그립니다. 코드가 맞지 않으면 저장하지 않으므로, 잘못 등록해 잠기는 일은 없습니다.
+- 비밀번호를 스크립트로 넣으려면 표준 입력으로 한 줄을 줍니다: `echo '…' | sudo signet add-account alice`
+- 계정을 만들거나 바꾸면 사건(`account_added` 등)으로 남아 앱에 알림이 갑니다.
+- 웹 화면은 없습니다. 계정 관리는 서버의 명령으로만 합니다. 그래서 인터넷 쪽에서 계정을 만들거나 비밀번호·OTP를 바꾸는 길이 없습니다.
+
+창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 프록시가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다).
+
+지키는 것은 이렇습니다.
+
+- 비밀번호는 scrypt 해시로, OTP 키는 그대로 `/etc/signet/accounts.json`에 둡니다(root 소유, `signet-ops` 읽기). 창구 프로세스는 이 파일을 읽기만 합니다.
+- 틀린 시도는 10분 동안 주소당 5번, 계정당 20번까지입니다. 넘으면 429로 답합니다.
+- 한 번 받은 OTP 코드는 다시 받지 않습니다. 관리 세션은 10분이고 메모리에만 있습니다.
+- 창구가 하는 일은 계정을 확인하고 **요청 파일을 내려놓는 데까지**입니다. 허용 키 목록과 설정은 root 부품(`enroll`)이 요청을 다시 검사해서 고칩니다. 창구 프로세스가 뚫려도 정해진 범위(토큰 주인의 저장소, 정해진 배포 폴더·절차) 밖의 일은 시킬 수 없고, 서명 없는 커밋은 여전히 배포되지 않습니다. 다만 공격자가 자기 키를 등록할 수 있다는 점은 남습니다. 그래서 키 등록은 `critical` 사건으로 알립니다.
+
+### 계정 확인을 다른 앞단에 맡기기
+
+signet 에 계정을 만들지 않고, 자기 웹 앱이 계정을 확인하게 할 수도 있습니다. 이 저장소에는 그런 앞단이 들어 있지 않습니다.
+
+앞단은 계정(과 OTP)을 확인한 뒤 요청을 `/var/lib/signet/enroll/<임의 이름>.json`으로 내려놓습니다. 이 폴더의 주인을 앞단의 uid로 바꿔 둡니다(기본 주인은 `signet-ops`). 프록시는 `POST` 요청만 앞단으로, 조회는 창구로 보냅니다. 두 방법을 함께 쓰지는 않습니다. 앱에 돌려줄 응답 형식은 [명세](../docs/ops-api-spec.md) 5·6절에 있습니다.
 
 ### 서명 키 등록
 
@@ -719,6 +763,8 @@ cd signet-server && sudo ./install.sh
 | `/etc/signet/deploy/<스택>.sh` | 서버 스크립트 방식의 배포 절차 | root 700 |
 | `/etc/signet/watch/` | 저장소별 읽기 전용 배포 키, `known_hosts` | `signet` |
 | `/etc/signet/ops-tokens` | 조회 토큰의 해시 | root, `signet-ops` 읽기 |
+| `/etc/signet/accounts.json` | 계정(비밀번호 해시, OTP 키). `signet add-account` 가 만듭니다 | root, `signet-ops` 읽기 |
+| `/usr/local/bin/signet` | 관리 명령 | root |
 | `/etc/signet/gh-token`, `gh-owner` | GitHub 토큰(선택)과 그 주인의 계정 이름 | root 600 / 644 |
 | `/etc/signet/edge-base/` | 스택별 기본 블록 (서버 관리자가 씁니다) | root |
 | `/etc/signet/stacks.d/` | 원격으로 추가한 스택, 제외 표시 | root |
@@ -726,7 +772,7 @@ cd signet-server && sudo ./install.sh
 | `/var/lib/signet/mirror`, `pending` | 감시가 받은 원본과 넘기는 묶음. 신뢰하지 않는 영역입니다 | `signet` |
 | `/var/lib/signet/intake` | 검증이 쓰는 저장소 보관소 | root |
 | `/var/lib/signet/stage` | 배포할 커밋을 잠깐 풀어 두는 곳 | root |
-| `/var/lib/signet/enroll` | 등록 요청이 놓이는 곳. 신뢰하지 않는 영역입니다 | 앞단의 uid |
+| `/var/lib/signet/enroll` | 등록 요청이 놓이는 곳. 신뢰하지 않는 영역입니다 | `signet-ops` (앞단을 따로 두면 그 uid) |
 | `/var/lib/signet/state` | `status.json`, `events.jsonl`, `deploys.jsonl`, `signers.json`, `stacks/`, `deploy/`, `deploy-logs/` | root 쓰기, `signet-ops` 읽기 |
 
 서버마다 다른 것은 `/etc/signet`과 `signet-ops.service.d/local.conf`뿐입니다. 이 설정의 사본은 저장소에 올리지 않습니다. PC에도 두고 싶으면 `local/`(올라가지 않는 폴더) 아래에 두세요. 위치는 `.signet.env`의 `SIGNET_SITE_DIR`로 정합니다.

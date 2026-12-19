@@ -1,6 +1,7 @@
-"""등록: 계정 확인을 맡은 앞단이 넘긴 요청(서명 키 등록, 스택 추가·제외)을 처리한다. root.
+"""등록: 계정을 확인한 쪽이 넘긴 요청(서명 키 등록, 스택 추가·제외)을 처리한다. root.
 
-요청 파일은 인터넷에 열린 앱(컨테이너)이 쓴 것이라 신뢰하지 않는다 — 모든 값을
+계정을 확인하는 쪽은 창구(계정을 signet 에 만들었을 때)이거나 따로 둔 앞단이다.
+요청 파일은 인터넷에 열린 프로세스가 쓴 것이라 신뢰하지 않는다 — 모든 값을
 다시 검사하고, 지문은 ssh-keygen 으로 직접 계산한다. 이 앱이 뚫리면 공격자가
 자기 키를 등록할 수 있다는 점은 남는다(그래서 등록마다 경보를 낸다).
 """
@@ -86,6 +87,9 @@ def apply(req):
 
     c.write_json(f"{c.STATE}/signers.json", collect.signers())
     otp = "OTP 확인됨" if req.get("otp") is True else "OTP 없이"
+    who = req.get("account")
+    if isinstance(who, str) and NAME_RE.match(who):
+        otp += f" · 계정 {who}"
     if known:
         c.emit("signer_token_renewed", "warning", f"조회 토큰 재발급: {name}",
                f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)

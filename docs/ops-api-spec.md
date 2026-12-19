@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.5, 2026-12-19)
+# signet 운영 창구 — 인터페이스 (v0.6, 2026-12-20)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -244,6 +244,9 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `cert_expiring` | warning | — | 인증서 만료 14일 이내 (하루 1번) |
 | `daily_summary` | info | — | 매일 07:00 KST 이후 첫 수집 때 |
 | `signer_added` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 등록됨 |
+| `account_added` | critical | `account` | 서버에서 명령으로 계정을 만듦 |
+| `account_changed` | warning | `account` | 비밀번호 변경, OTP 등록·해제 (제목에 무엇인지 나온다) |
+| `account_removed` | warning | `account` | 계정 삭제 |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
@@ -254,7 +257,9 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 
 ## 5. 서명 키 등록 — `POST /signers`
 
-PC 의 앱이 **example.com 계정**으로 자기 공개 키를 등록하고, 조회 토큰을 받는다. Bearer 토큰 없이 부른다.
+PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조회 토큰을 받는다. Bearer 토큰 없이 부른다.
+
+계정은 서버 관리자가 `signet add-account <이름>` 으로 만든 것이다(OTP 는 `signet set-otp <이름>`). 계정 확인을 다른 앞단에 맡긴 서버에서는 그 앞단의 계정이다. 앱이 보는 요청·응답은 어느 쪽이든 같다. 서버에 계정이 하나도 없으면 이 절과 6절의 `POST` 는 모두 `404 not_found` 다.
 
 요청 (`Content-Type: application/json`, 본문 4KB 이하):
 
@@ -544,3 +549,5 @@ v0.2 (v0.1 초안 대비):
 - `/events`: `wait`·`limit` 파라미터 추가, 처음 연결 때는 과거를 건너뜀, `id` 는 6자리 숫자 문자열
 - 사건 종류: `commit_seen`, `deploy_observed`, `container_recovered`, `backup_ok`, `test` 추가. `security_updates` 는 없앰(`/status` 의 `host.updates` 와 `daily_summary` 로 대신). `deploy_started/succeeded/failed` 는 아직 발생하지 않음
 - `/status`: `mode`, `server_version`, `stacks[].signature`(객체), `stacks[].ci`(객체), `in_sync` 추가
+
+v0.6: 계정을 signet 에 둘 수 있다(`signet add-account`, `signet set-otp`). 그러면 5·6절의 `POST` 를 창구가 직접 받는다. 요청·응답 형식은 그대로다. 사건 `account_added`·`account_changed`·`account_removed` 추가. 요청 파일과 키 등록 사건의 설명에 계정 이름이 붙는다.

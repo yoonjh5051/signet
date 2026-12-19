@@ -1,5 +1,5 @@
 [Unit]
-Description=signet 조회 창구 (읽기 전용)
+Description=signet 창구 (조회, 계정이 있으면 등록 요청 접수)
 After=docker.service
 Wants=docker.service
 
@@ -14,6 +14,8 @@ RestartSec=10
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
+# 계정을 signet 에 만들었을 때 요청을 내려놓는 곳. 폴더 주인이 signet-ops 일 때만 실제로 쓸 수 있다.
+ReadWritePaths=-/var/lib/signet/enroll
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
