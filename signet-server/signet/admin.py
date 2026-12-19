@@ -84,7 +84,7 @@ def add_account(name, password=None, path=None, pw=None, by=CLI):
         pw = a.hash_password(_password() if password is None else password)
     acc[name] = {"pw": pw, "otp": None, "created_at": c.now()}
     _commit(acc, path)
-    c.emit("account_added", "critical", f"계정 추가: {name}", f"{by} 계정을 추가했습니다.", account=name)
+    c.emit("account_added", "critical", f"새 계정: {name}", f"{by} {name} 계정을 만들었습니다.", account=name)
     return f"{name} 계정을 만들었습니다.\nOTP 를 켜려면: signet set-otp {name}"
 
 
@@ -93,7 +93,7 @@ def passwd(name, password=None, path=None, pw=None, by=CLI):
     _need(acc, name)
     acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} 비밀번호를 바꿨습니다.", account=name)
+    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} {name} 계정의 비밀번호를 바꿨습니다.", account=name)
     return f"{name} 계정의 비밀번호를 바꿨습니다."
 
 
@@ -115,7 +115,7 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
             raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 등록: {name}", f"{by} OTP 를 등록했습니다.", account=name)
+    c.emit("account_changed", "warning", f"OTP 켜짐: {name}", f"{by} {name} 계정의 OTP 를 켰습니다.", account=name)
     return f"{name} 계정의 OTP 를 켰습니다."
 
 
@@ -124,8 +124,8 @@ def clear_otp(name, path=None, by=CLI):
     _need(acc, name)
     acc[name]["otp"] = None
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 해제: {name}", f"{by} OTP 를 껐습니다.", account=name)
-    return f"{name} 계정의 OTP 를 껐습니다. 다시 켤 때까지 이 계정으로는 배포 대상을 바꿀 수 없습니다."
+    c.emit("account_changed", "warning", f"OTP 꺼짐: {name}", f"{by} {name} 계정의 OTP 를 껐습니다.", account=name)
+    return f"{name} 계정의 OTP 를 껐습니다. 이제 비밀번호만으로 로그인됩니다."
 
 
 def remove_account(name, path=None, by=CLI):
@@ -133,8 +133,8 @@ def remove_account(name, path=None, by=CLI):
     _need(acc, name)
     del acc[name]
     _commit(acc, path)
-    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{by} 계정을 지웠습니다.", account=name)
-    return f"{name} 계정을 지웠습니다." + ("" if acc else "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다.")
+    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{by} {name} 계정을 삭제했습니다.", account=name)
+    return f"{name} 계정을 삭제했습니다." + ("" if acc else "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다.")
 
 
 def list_accounts(path=None):
