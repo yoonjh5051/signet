@@ -67,6 +67,7 @@ printf '{"commit": "%s", "dirty": %s, "installed_at": "%s"}\n' "$COMMIT" "$DIRTY
 install -o root -g root -m 644 "$SRC"/systemd/* /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable -q --now signet-watch.timer signet-collect.timer signet-deploy.timer signet-verify.path signet-enroll.path signet-repos.path
+systemctl try-restart signet-verify.path signet-enroll.path signet-repos.path    # 바뀐 감시 경로를 다시 읽힌다
 systemctl enable -q signet-ops.service
 systemctl restart signet-ops.service
 echo "설치 완료: $COMMIT (dirty=$DIRTY)"
