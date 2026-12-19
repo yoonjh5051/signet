@@ -52,8 +52,6 @@ def ensure_watch_key(repo):
 
 
 def add(req):
-    if req.get("otp") is not True:
-        raise Rejected("OTP 확인 없는 요청")
     name, repo, branch = req.get("name"), req.get("repo"), req.get("branch") or "main"
     template = req.get("template") or "compose"
     if not (isinstance(name, str) and NAME_RE.match(name)):
@@ -108,8 +106,6 @@ def add(req):
 
 
 def remove(req):
-    if req.get("otp") is not True:
-        raise Rejected("OTP 확인 없는 요청")
     name = req.get("name")
     if not (isinstance(name, str) and c.NAME_RE.match(name)):
         raise Rejected("스택 이름 형식 오류")
@@ -128,8 +124,6 @@ def remove(req):
 
 def redeploy(req):
     """실패하거나 건너뛴 끝 커밋을 한 번 더 시도하게 한다. 배포 부품이 조건을 다시 확인한다."""
-    if req.get("otp") is not True:
-        raise Rejected("OTP 확인 없는 요청")
     name = req.get("name")
     if not (isinstance(name, str) and c.NAME_RE.match(name)) or name not in c.load_config()["stacks"]:
         raise Rejected(f"없는 스택: {str(name)[:40]}")

@@ -200,7 +200,11 @@ class AccountsTest(unittest.TestCase):
         sec = a.new_secret()
         admin.set_otp("alice", code=self.code(sec, -1), secret=sec)
         b = {"username": "alice", "password": PW}
-        self.assertEqual(self.post("/session", {"username": "bob", "password": PW}), (403, {"error": "otp_setup_required"}))
+        code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 는 선택이다
+        self.assertEqual(code, 200)
+        self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"}, auth=res["session"])[0], 202)
+        self.assertEqual([(r.get("action"), r.get("otp"), r.get("account")) for r in self.dropped()],
+                         [("repos_refresh", None, "bob"), ("stack_add", False, "bob")])
         self.assertEqual(self.post("/session", b)[1], {"error": "otp_required"})
         self.assertEqual(self.post("/signers", dict(b, name="pc", public_key=KEY))[1], {"error": "otp_required"})
         wrong = "000000" if self.code(sec) != "000000" else "111111"
@@ -226,7 +230,7 @@ class AccountsTest(unittest.TestCase):
                          ("me/app", "main", "compose", "alice", True))
         self.assertEqual(self.post("/session/end", auth=s)[0], 200)
         self.assertEqual(self.post("/stacks/remove", {"name": "app"}, auth=s)[1], {"error": "session_required"})
-        serve._sessions["k"] = (time.time() - 1, "alice")           # 만료된 세션은 지워진다
+        serve._sessions["k"] = (time.time() - 1, "alice", True)           # 만료된 세션은 지워진다
         self.post("/stacks", {"name": "app", "repo": "me/app"}, auth="sgs_" + "y" * 30)
         self.assertNotIn("k", serve._sessions)
 

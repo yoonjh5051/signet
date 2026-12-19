@@ -51,7 +51,6 @@ class StacksTest(unittest.TestCase):
 
     def test_rejects(self):
         bad = [
-            {"otp": False}, {"otp": None},
             {"repo": "attacker/evil"}, {"repo": "me/../x"}, {"repo": "me/a b"}, {"repo": "me"},
             {"name": "App"}, {"name": "../x"}, {"name": "old"},
             {"branch": "a..b"}, {"branch": "-x"},
@@ -66,8 +65,6 @@ class StacksTest(unittest.TestCase):
             stacks.add(self.req)
         with self.assertRaises(stacks.Rejected):
             stacks.remove({"name": "nope", "otp": True})
-        with self.assertRaises(stacks.Rejected):
-            stacks.remove({"name": "old", "otp": False})
 
     def test_disabled_without_root(self):
         with open(f"{self.d}/etc/projects.toml", "w") as f:
@@ -86,8 +83,6 @@ class StacksTest(unittest.TestCase):
 
 
     def test_redeploy_request(self):
-        with self.assertRaises(stacks.Rejected):
-            stacks.redeploy({"name": "old", "otp": False})
         with self.assertRaises(stacks.Rejected):
             stacks.redeploy({"name": "nope", "otp": True})
         stacks.redeploy({"name": "old", "otp": True, "ip": "1.2.3.4"})

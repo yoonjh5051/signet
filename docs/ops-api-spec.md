@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.6, 2026-12-20)
+# signet 운영 창구 — 인터페이스 (v0.7, 2026-12-20)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -316,7 +316,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 
 ### 6.1 `POST /session` — 로그인
 
-Bearer 토큰 없이 부른다. **OTP 를 켠 계정만** 쓸 수 있다.
+Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 있을 때만 코드를 묻는다(`otp_required`).
 
 ```json
 {"username": "아이디", "password": "비밀번호", "otp": "123456"}
@@ -327,7 +327,6 @@ Bearer 토큰 없이 부른다. **OTP 를 켠 계정만** 쓸 수 있다.
 | 200 | `{"status": "ok", "session": "sgs_…", "expires_in": 600}` | 세션을 **메모리에만** 둔다(저장하지 않는다). 10분 뒤 만료 |
 | 401 | `otp_required` | OTP 입력 칸을 띄워 다시 보낸다. 처음에는 `otp` 없이 보내도 된다 |
 | 401 | `otp_invalid` / `invalid_credentials` | 5절과 같다 |
-| 403 | `otp_setup_required` | 계정에 OTP 가 꺼져 있다 → `https://example.com/account` 를 열어 켜게 한다 |
 | 429, 404, 500 | 5절과 같다 | |
 
 로그인하면 서버가 저장소 목록을 새로 받아 온다(몇 초). `POST /session/end` (`Authorization: Bearer sgs_…`) 로 세션을 바로 끝낼 수 있다. 창을 닫을 때 부른다.
@@ -552,3 +551,5 @@ v0.2 (v0.1 초안 대비):
 - `/status`: `mode`, `server_version`, `stacks[].signature`(객체), `stacks[].ci`(객체), `in_sync` 추가
 
 v0.6: 계정을 signet 에 둘 수 있다(`signet add-account`, `signet set-otp`, 또는 직접 만든 관리 화면). 그러면 5·6절의 `POST` 를 창구가 직접 받는다. 요청·응답 형식은 그대로다. 사건 `account_added`·`account_changed`·`account_removed` 추가. 요청 파일과 키 등록 사건의 설명에 계정 이름이 붙는다.
+
+v0.7: OTP 는 선택이다. OTP 를 켜지 않은 계정도 로그인해서 스택을 관리할 수 있다. `otp_setup_required`(403)는 더 이상 나오지 않는다. OTP 를 켠 계정은 지금처럼 코드를 확인한다.

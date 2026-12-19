@@ -40,7 +40,7 @@ BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}$")
 _lock = threading.Lock()
-_sessions = {}        # sha256(세션) → (만료 시각, 계정). 메모리에만 둔다 — 다시 뜨면 사라진다
+_sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지). 메모리에만 둔다 — 다시 뜨면 사라진다
 _fails = {}           # "ip:…" / "acct:…" → [실패 시각]
 _otp_used = {}        # 계정 → 마지막으로 받은 시간 칸 (같은 코드를 두 번 받지 않는다)
 
@@ -191,8 +191,8 @@ class H(BaseHTTPRequestHandler):
             return None
         return obj if isinstance(obj, dict) else None
 
-    def login(self, acc, b, need_otp):
-        """계정 확인. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
+    def login(self, acc, b):
+        """계정 확인. OTP 는 켠 계정에만 묻는다. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
         ip = self.peer()
         name = b.get("username") if isinstance(b.get("username"), str) else ""
         keys = (f"ip:{ip}", f"acct:{name[:32]}")
@@ -211,9 +211,6 @@ class H(BaseHTTPRequestHandler):
             return None
         otp = (acc[name].get("otp") or {}).get("secret")
         if not otp:
-            if need_otp:
-                self.send(403, {"error": "otp_setup_required"})
-                return None
             return name, False
         code = b.get("otp")
         if not (isinstance(code, str) and code):       # 아직 안 보낸 것은 틀린 시도로 세지 않는다
@@ -235,10 +232,10 @@ class H(BaseHTTPRequestHandler):
             return None
         now = time.time()
         with _lock:
-            for k in [k for k, (exp, _) in _sessions.items() if exp <= now]:
+            for k in [k for k, v in _sessions.items() if v[0] <= now]:
                 del _sessions[k]
             hit = _sessions.get(hashlib.sha256(m.group(1).encode()).hexdigest())
-        return hit[1] if hit else None
+        return (hit[1], hit[2]) if hit else None
 
     def do_POST(self):
         u = urlsplit(self.path)
@@ -270,7 +267,7 @@ class H(BaseHTTPRequestHandler):
         text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
 
         if path == "/signers":
-            got = self.login(acc, b, need_otp=False)
+            got = self.login(acc, b)
             if not got:
                 return
             if not SIGNER_RE.match(text("name")):
@@ -294,17 +291,17 @@ class H(BaseHTTPRequestHandler):
                                    "fingerprint": fp, "token": token})
 
         if path == "/session":
-            got = self.login(acc, b, need_otp=True)
+            got = self.login(acc, b)
             if not got:
                 return
             token = "sgs_" + secrets.token_urlsafe(32)
             now = time.time()
             with _lock:
-                for k in [k for k, (exp, _) in _sessions.items() if exp <= now]:
+                for k in [k for k, v in _sessions.items() if v[0] <= now]:
                     del _sessions[k]
                 while len(_sessions) >= SESSION_MAX:
                     del _sessions[next(iter(_sessions))]
-                _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0])
+                _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0], got[1])
             try:                                   # 저장소 목록을 새로 받아 두게 한다(실패해도 로그인은 된다)
                 drop({"action": "repos_refresh", "ip": ip, "account": got[0], "at": at})
             except OSError:
@@ -315,7 +312,7 @@ class H(BaseHTTPRequestHandler):
                   "/stacks/redeploy": "stack_redeploy"}[path]
         if not STACK_RE.match(text("name")):
             return self.send(400, {"error": "invalid_name"})
-        req = {"action": action, "name": text("name"), "ip": ip, "otp": True, "account": who, "at": at}
+        req = {"action": action, "name": text("name"), "ip": ip, "otp": who[1], "account": who[0], "at": at}
         if action == "stack_add":
             repo, branch = text("repo"), text("branch") or "main"
             if not REPO_RE.match(repo) or ".." in repo:
