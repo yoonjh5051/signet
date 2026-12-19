@@ -7,6 +7,9 @@
     signet remove-account <이름>   계정을 지운다
     signet list-accounts           계정 목록
 
+같은 일을 관리 화면(직접 만든 웹 앱)에 맡길 수도 있다. 그 화면은 요청을
+/var/lib/signet/accounts/requests/ 에 내려놓고, 목록은 /var/lib/signet/accounts/list.json 에서 읽는다.
+
 비밀번호를 표준 입력으로 주면(터미널이 아니면) 한 줄을 읽어 쓴다:  echo '…' | signet add-account alice
 계정이 하나라도 있으면 창구가 앱의 등록·로그인 요청을 직접 받는다. 스택 관리는 OTP 를 켠 계정만 할 수 있다.
 """
@@ -44,61 +47,92 @@ def _need(acc, name):
         raise ValueError(f"그런 계정이 없다: {name}")
 
 
-def add_account(name, password=None, path=None):
-    if not a.NAME_RE.match(name):
+LIST = f"{c.VAR}/accounts/list.json"        # 관리 화면이 읽는 목록(비밀 값 없음). root 가 쓴다
+CLI = "서버에서 명령으로"
+
+
+def write_list(result=None, path=None):
+    """계정 이름과 OTP 상태, 최근 요청의 결과를 적어 둔다. 폴더가 없으면 하지 않는다."""
+    if not os.path.isdir(os.path.dirname(LIST)):
+        return
+    old = c.read_json(LIST, {}) or {}
+    recent = [r for r in old.get("recent", []) if isinstance(r, dict)][-19:]
+    if result:
+        recent.append(result)
+    acc = a.load(path)
+    c.write_json(LIST, {"updated_at": c.now(), "max": a.MAX_ACCOUNTS, "accounts": [
+        {"name": n, "otp": bool((v.get("otp") or {}).get("secret")),
+         "otp_enabled_at": (v.get("otp") or {}).get("enabled_at"), "created_at": v.get("created_at")}
+        for n, v in sorted(acc.items())], "recent": recent}, mode=0o644)
+
+
+def _commit(acc, path):
+    a.save(acc, path, _gid())
+    write_list(path=path)
+
+
+def add_account(name, password=None, path=None, pw=None, by=CLI):
+    if not isinstance(name, str) or not a.NAME_RE.match(name):
         raise ValueError("이름은 소문자로 시작하고 소문자·숫자·._- 만, 32자까지")
     acc = a.load(path)
     if name in acc:
-        raise ValueError(f"이미 있는 계정: {name} (비밀번호는 signet passwd {name})")
-    acc[name] = {"pw": a.hash_password(_password() if password is None else password),
-                 "otp": None, "created_at": c.now()}
-    a.save(acc, path, _gid())
-    c.emit("account_added", "critical", f"계정 추가: {name}", "서버에서 명령으로 만듦", account=name)
+        raise ValueError(f"이미 있는 계정: {name}")
+    if len(acc) >= a.MAX_ACCOUNTS:
+        raise ValueError(f"계정이 이미 {a.MAX_ACCOUNTS}개다")
+    if pw is None:
+        pw = a.hash_password(_password() if password is None else password)
+    acc[name] = {"pw": pw, "otp": None, "created_at": c.now()}
+    _commit(acc, path)
+    c.emit("account_added", "critical", f"계정 추가: {name}", f"{by} 만듦", account=name)
     return f"계정을 만들었다: {name}\nOTP 를 켜려면: signet set-otp {name}"
 
 
-def passwd(name, password=None, path=None):
+def passwd(name, password=None, path=None, pw=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
-    acc[name]["pw"] = a.hash_password(_password() if password is None else password)
-    a.save(acc, path, _gid())
-    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", "서버에서 명령으로 바꿈", account=name)
+    acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
+    _commit(acc, path)
+    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} 바꿈", account=name)
     return f"비밀번호를 바꿨다: {name}"
 
 
-def set_otp(name, issuer="signet", code=None, secret=None, path=None):
+def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=False, by=CLI):
+    """verified: 코드 확인을 이미 한 쪽(관리 화면)이 넘긴 키."""
     acc = a.load(path)
     _need(acc, name)
     secret = secret or a.new_secret()
-    if code is None:
-        uri = a.otp_uri(name, secret, issuer)
-        print(f"인증 앱에 등록할 값 (이 화면을 닫으면 다시 볼 수 없다)\n  키: {secret}\n  주소: {uri}\n")
-        if shutil.which("qrencode"):
-            subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
-        code = input("인증 앱에 나온 6자리 코드: ").strip()
-    if not a.totp_match(secret, code):
-        raise ValueError("코드가 맞지 않다. 저장하지 않았다 (서버 시각이 맞는지 확인)")
+    if not a.SECRET_RE.match(secret):
+        raise ValueError("OTP 키가 올바르지 않다")
+    if not verified:
+        if code is None:
+            uri = a.otp_uri(name, secret, issuer)
+            print(f"인증 앱에 등록할 값 (이 화면을 닫으면 다시 볼 수 없다)\n  키: {secret}\n  주소: {uri}\n")
+            if shutil.which("qrencode"):
+                subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
+            code = input("인증 앱에 나온 6자리 코드: ").strip()
+        if not a.totp_match(secret, code):
+            raise ValueError("코드가 맞지 않다. 저장하지 않았다 (서버 시각이 맞는지 확인)")
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
-    a.save(acc, path, _gid())
-    c.emit("account_changed", "warning", f"OTP 등록: {name}", "서버에서 명령으로 켬", account=name)
+    _commit(acc, path)
+    c.emit("account_changed", "warning", f"OTP 등록: {name}", f"{by} 켬", account=name)
     return f"OTP 를 켰다: {name}"
 
 
-def clear_otp(name, path=None):
+def clear_otp(name, path=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
     acc[name]["otp"] = None
-    a.save(acc, path, _gid())
-    c.emit("account_changed", "warning", f"OTP 해제: {name}", "서버에서 명령으로 끔", account=name)
+    _commit(acc, path)
+    c.emit("account_changed", "warning", f"OTP 해제: {name}", f"{by} 끔", account=name)
     return f"OTP 를 껐다: {name} (이 계정으로는 스택을 관리할 수 없다)"
 
 
-def remove_account(name, path=None):
+def remove_account(name, path=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
     del acc[name]
-    a.save(acc, path, _gid())
-    c.emit("account_removed", "warning", f"계정 삭제: {name}", "서버에서 명령으로 지움", account=name)
+    _commit(acc, path)
+    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{by} 지움", account=name)
     return f"계정을 지웠다: {name}" + ("" if acc else "\n계정이 없으므로 창구는 조회만 받는다.")
 
 
@@ -108,6 +142,35 @@ def list_accounts(path=None):
         return "계정이 없다. 만들려면: signet add-account <이름>"
     return "\n".join(f"{n:<20} OTP {'켜짐' if (v.get('otp') or {}).get('secret') else '꺼짐'}"
                      f"   만든 날 {str(v.get('created_at', ''))[:10]}" for n, v in sorted(acc.items()))
+
+
+REQUEST_ACTIONS = ("account_add", "account_passwd", "account_set_otp", "account_clear_otp", "account_remove")
+
+
+def apply_request(req):
+    """관리 화면이 내려놓은 요청. 그 화면이 로그인한 사람을 확인했다고 보고, 값만 다시 검사한다.
+
+    비밀번호는 화면 쪽이 scrypt 로 계산한 해시로 받는다(원문은 이 서버의 파일에 닿지 않는다).
+    OTP 키는 화면 쪽이 코드로 확인을 마친 것을 받는다.
+    """
+    action, name = req.get("action"), req.get("name")
+    if not isinstance(name, str) or not a.NAME_RE.match(name):
+        raise ValueError("이름이 올바르지 않다")
+    by = "관리 화면에서"
+    if action in ("account_add", "account_passwd"):
+        if not a.valid_pw_record(req.get("pw")):
+            raise ValueError("비밀번호 해시가 올바르지 않다")
+        pw = {k: req["pw"][k] for k in ("salt", "hash", "n", "r", "p")}
+        return (add_account if action == "account_add" else passwd)(name, pw=pw, by=by)
+    if action == "account_set_otp":
+        if not isinstance(req.get("secret"), str):
+            raise ValueError("OTP 키가 올바르지 않다")
+        return set_otp(name, secret=req["secret"], verified=True, by=by)
+    if action == "account_clear_otp":
+        return clear_otp(name, by=by)
+    if action == "account_remove":
+        return remove_account(name, by=by)
+    raise ValueError("알 수 없는 요청")
 
 
 def main(argv=None):

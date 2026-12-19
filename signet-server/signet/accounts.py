@@ -31,6 +31,21 @@ _scrypt_lock = threading.Lock()         # 한 번에 32MB 를 쓴다 — 동시�
 _DUMMY = {"salt": "00" * 16, "hash": "00" * 32, **SCRYPT}
 
 
+MAX_ACCOUNTS = 16
+SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}$")
+
+
+def valid_pw_record(rec):
+    """남이 계산해 넘긴 비밀번호 해시(관리 화면)를 받아도 되는지. 창구가 감당할 크기만 받는다."""
+    try:
+        return (isinstance(rec, dict) and rec["n"] in (2 ** 14, 2 ** 15, 2 ** 16, 2 ** 17)
+                and rec["r"] == 8 and rec["p"] == 1
+                and isinstance(rec["salt"], str) and re.fullmatch(r"(?:[0-9a-f]{2}){16,64}", rec["salt"])
+                and isinstance(rec["hash"], str) and re.fullmatch(r"[0-9a-f]{64}", rec["hash"]) is not None)
+    except (KeyError, TypeError):
+        return False
+
+
 def load(path=None):
     try:
         with open(path or FILE, encoding="utf-8") as f:

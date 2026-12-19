@@ -3,6 +3,7 @@ Description=signet 등록 — 서명 키 등록 요청이 놓이면 시작
 
 [Path]
 PathExistsGlob=/var/lib/signet/enroll/*.json
+PathExistsGlob=/var/lib/signet/accounts/requests/*.json
 
 [Install]
 WantedBy=paths.target

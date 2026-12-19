@@ -11,7 +11,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from signet import accounts as a, admin, common as c, serve  # noqa: E402
+from signet import accounts as a, admin, common as c, enroll, serve  # noqa: E402
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPp6Ucyo9rkOXH9hDzmaT2AmgD1Xb6f2c1oG4E0b3Yq1 pc"
 PW = "correct horse battery"
@@ -21,8 +21,9 @@ class AccountsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         d = self.d = self.tmp.name
-        for p in ("state", "enroll"):
+        for p in ("state", "enroll", "accounts/requests"):
             os.makedirs(f"{d}/{p}")
+        admin.LIST, enroll.ACCOUNT_REQUESTS = f"{d}/accounts/list.json", f"{d}/accounts/requests"
         c.STATE, c.EVENTS = f"{d}/state", f"{d}/state/events.jsonl"
         a.FILE, serve.ENROLL, serve.STATE, serve.TOKENS = f"{d}/accounts.json", f"{d}/enroll", f"{d}/state", f"{d}/tok"
         serve._sessions.clear(), serve._fails.clear(), serve._otp_used.clear()
@@ -108,6 +109,65 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(types.count("account_added"), 2)
         self.assertIn("account_removed", types)
         self.assertNotIn(PW, open(a.FILE).read() + open(c.EVENTS).read())
+
+    def ask(self, rid, **req):
+        with open(f"{self.d}/accounts/requests/{rid}.json", "w") as f:
+            json.dump(req, f)
+        enroll.account_requests()
+        with open(admin.LIST) as f:
+            data = json.load(f)
+        return data, data["recent"][-1]
+
+    def test_requests_from_admin_screen(self):
+        """관리 화면이 내려놓은 요청: 해시와 확인된 OTP 키를 받는다."""
+        pw = a.hash_password(PW)
+        data, last = self.ask("r1", action="account_add", name="alice", pw=pw)
+        self.assertEqual((last["id"], last["ok"], last["action"]), ("r1", True, "account_add"))
+        self.assertEqual([(x["name"], x["otp"]) for x in data["accounts"]], [("alice", False)])
+        self.assertTrue(a.check_password(a.load(), "alice", PW))
+        self.assertNotIn(pw["hash"], open(admin.LIST).read())               # 목록에는 비밀 값이 없다
+        self.assertEqual(oct(os.stat(admin.LIST).st_mode & 0o777), "0o644")
+        sec = a.new_secret()
+        data, last = self.ask("r2", action="account_set_otp", name="alice", secret=sec)
+        self.assertTrue(last["ok"] and data["accounts"][0]["otp"])
+        self.assertNotIn(sec, open(admin.LIST).read())
+        self.assertEqual(a.load()["alice"]["otp"]["secret"], sec)
+        _, last = self.ask("r3", action="account_passwd", name="alice", pw=a.hash_password(PW + "!"))
+        self.assertTrue(last["ok"] and a.check_password(a.load(), "alice", PW + "!"))
+        bad = [dict(action="account_add", name="alice", pw=pw),                       # 이미 있음
+               dict(action="account_add", name="Bob", pw=pw),
+               dict(action="account_add", name="bob", pw=dict(pw, n=2 ** 30)),         # 창구가 감당 못 할 크기
+               dict(action="account_add", name="bob", pw=dict(pw, hash="zz")),
+               dict(action="account_add", name="bob", pw="x"),
+               dict(action="account_add", name="bob", password=PW),                    # 원문은 받지 않는다
+               dict(action="account_set_otp", name="alice", secret="short"),
+               dict(action="account_set_otp", name="nobody", secret=sec),
+               dict(action="account_remove", name="nobody"),
+               dict(action="stack_add", name="app", repo="me/app"),                    # 이 폴더에서는 계정 요청만
+               dict(name="pc", key_type="ssh-ed25519", key="AAAA")]
+        for i, req in enumerate(bad):
+            _, last = self.ask(f"b{i}", **req)
+            self.assertFalse(last["ok"], req)
+        self.assertEqual(list(a.load()), ["alice"])
+        _, last = self.ask("r4", action="account_clear_otp", name="alice")
+        self.assertIsNone(a.load()["alice"]["otp"])
+        data, last = self.ask("r5", action="account_remove", name="alice")
+        self.assertEqual((data["accounts"], a.load()), ([], {}))
+        self.assertLessEqual(len(data["recent"]), 20)
+        self.assertEqual(os.listdir(f"{self.d}/accounts/requests"), [])
+
+    def test_account_request_only_from_its_folder(self):
+        """창구가 쓰는 폴더에 계정 요청이 놓여도 받지 않는다(창구가 뚫려도 계정은 못 만든다)."""
+        enroll.ENROLL = f"{self.d}/enroll"
+        lock, c.Lock = c.Lock, type("L", (), {"__init__": lambda s, *x: None, "__enter__": lambda s: s,
+                                              "__exit__": lambda s, *x: None})
+        try:
+            with open(f"{self.d}/enroll/x.json", "w") as f:
+                json.dump({"action": "account_add", "name": "evil", "pw": a.hash_password(PW)}, f)
+            self.assertEqual(enroll.main(), 1)
+        finally:
+            c.Lock = lock
+        self.assertEqual(a.load(), {})
 
     def test_no_accounts_is_read_only(self):
         for path in ("/signers", "/session", "/stacks", "/session/end", "/nope"):

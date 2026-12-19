@@ -247,6 +247,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `account_added` | critical | `account` | 서버에서 명령으로 계정을 만듦 |
 | `account_changed` | warning | `account` | 비밀번호 변경, OTP 등록·해제 (제목에 무엇인지 나온다) |
 | `account_removed` | warning | `account` | 계정 삭제 |
+| `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
@@ -550,4 +551,4 @@ v0.2 (v0.1 초안 대비):
 - 사건 종류: `commit_seen`, `deploy_observed`, `container_recovered`, `backup_ok`, `test` 추가. `security_updates` 는 없앰(`/status` 의 `host.updates` 와 `daily_summary` 로 대신). `deploy_started/succeeded/failed` 는 아직 발생하지 않음
 - `/status`: `mode`, `server_version`, `stacks[].signature`(객체), `stacks[].ci`(객체), `in_sync` 추가
 
-v0.6: 계정을 signet 에 둘 수 있다(`signet add-account`, `signet set-otp`). 그러면 5·6절의 `POST` 를 창구가 직접 받는다. 요청·응답 형식은 그대로다. 사건 `account_added`·`account_changed`·`account_removed` 추가. 요청 파일과 키 등록 사건의 설명에 계정 이름이 붙는다.
+v0.6: 계정을 signet 에 둘 수 있다(`signet add-account`, `signet set-otp`, 또는 직접 만든 관리 화면). 그러면 5·6절의 `POST` 를 창구가 직접 받는다. 요청·응답 형식은 그대로다. 사건 `account_added`·`account_changed`·`account_removed` 추가. 요청 파일과 키 등록 사건의 설명에 계정 이름이 붙는다.

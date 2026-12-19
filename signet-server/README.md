@@ -669,7 +669,7 @@ sudo signet list-accounts
 - `set-otp`가 보여 주는 키는 그 화면에서만 볼 수 있습니다. `qrencode`가 설치돼 있으면 QR도 함께 그립니다. 코드가 맞지 않으면 저장하지 않으므로, 잘못 등록해 잠기는 일은 없습니다.
 - 비밀번호를 스크립트로 넣으려면 표준 입력으로 한 줄을 줍니다: `echo '…' | sudo signet add-account alice`
 - 계정을 만들거나 바꾸면 사건(`account_added` 등)으로 남아 앱에 알림이 갑니다.
-- 웹 화면은 없습니다. 계정 관리는 서버의 명령으로만 합니다. 그래서 인터넷 쪽에서 계정을 만들거나 비밀번호·OTP를 바꾸는 길이 없습니다.
+- signet 에는 웹 화면이 없습니다. 명령만 쓰면 인터넷 쪽에서 계정을 만들거나 비밀번호·OTP를 바꾸는 길이 없습니다. 브라우저에서 관리하고 싶으면 [아래](#계정-관리를-자기-웹-화면에-맡기기-선택)처럼 직접 만든 화면을 붙일 수 있습니다.
 
 창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 프록시가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다).
 
@@ -679,6 +679,32 @@ sudo signet list-accounts
 - 틀린 시도는 10분 동안 주소당 5번, 계정당 20번까지입니다. 넘으면 429로 답합니다.
 - 한 번 받은 OTP 코드는 다시 받지 않습니다. 관리 세션은 10분이고 메모리에만 있습니다.
 - 창구가 하는 일은 계정을 확인하고 **요청 파일을 내려놓는 데까지**입니다. 허용 키 목록과 설정은 root 부품(`enroll`)이 요청을 다시 검사해서 고칩니다. 창구 프로세스가 뚫려도 정해진 범위(토큰 주인의 저장소, 정해진 배포 폴더·절차) 밖의 일은 시킬 수 없고, 서명 없는 커밋은 여전히 배포되지 않습니다. 다만 공격자가 자기 키를 등록할 수 있다는 점은 남습니다. 그래서 키 등록은 `critical` 사건으로 알립니다.
+
+### 계정 관리를 자기 웹 화면에 맡기기 (선택)
+
+이미 로그인 기능이 있는 자기 웹 앱(관리 화면)이 있다면, 그 화면에서 signet 계정을 만들고 지우게 할 수 있습니다. 로그인·키 등록은 여전히 창구가 signet 계정으로 직접 확인합니다. 화면이 하는 일은 `signet add-account` 같은 명령을 대신 내는 것뿐입니다. 이 저장소에 그런 화면은 들어 있지 않습니다.
+
+| 경로 | 쓰임 | 주인 |
+|---|---|---|
+| `/var/lib/signet/accounts/requests/` | 화면이 요청을 내려놓는 곳 | 화면의 uid로 직접 바꿉니다 (`chown`), 700 |
+| `/var/lib/signet/accounts/list.json` | 화면이 읽는 목록. 비밀 값은 없습니다 | root, 644 |
+
+요청은 `<임의 이름>.json` 한 파일에 하나씩이고 4KB 이하입니다. 점으로 시작하는 이름에 다 쓴 뒤 이름을 바꿔 놓습니다.
+
+```json
+{"action": "account_add",       "name": "alice", "pw": {"salt": "<16진>", "hash": "<16진 64자>", "n": 32768, "r": 8, "p": 1}}
+{"action": "account_passwd",    "name": "alice", "pw": { … }}
+{"action": "account_set_otp",   "name": "alice", "secret": "<base32 16~64자>"}
+{"action": "account_clear_otp", "name": "alice"}
+{"action": "account_remove",    "name": "alice"}
+```
+
+- **비밀번호는 원문이 아니라 해시로 넘깁니다.** 화면이 scrypt로 계산합니다: 비밀번호를 NFC로 정규화한 UTF-8, 소금 16바이트 이상, `n`은 16384~131072, `r=8`, `p=1`, 결과 32바이트.
+- **OTP 키는 화면이 코드 확인을 마친 것만** 넘깁니다(RFC 6238, SHA-1, 30초, 6자리). signet은 키의 형식만 봅니다.
+- 처리 결과는 `list.json`의 `recent`에 요청 파일 이름(확장자 제외)을 `id`로 해서 남습니다: `{"id": …, "action": …, "ok": true|false, "error": …}`. 최근 20건을 둡니다.
+- `list.json`의 `accounts`는 `{"name", "otp": true|false, "otp_enabled_at", "created_at"}` 목록입니다.
+
+계정 요청은 이 폴더에서만 받습니다. 창구가 쓰는 폴더(`enroll`)에 같은 요청이 놓여도 거부합니다. 그래서 창구 프로세스가 뚫려도 계정을 만들 수는 없습니다. 반대로 **이 화면이 뚫리면 계정을 만들 수 있고, 그 계정으로 서명 키를 등록할 수 있습니다.** 화면 자체의 로그인을 그만큼 단단히 해야 합니다. 계정이 생기면 `critical` 사건으로 알립니다.
 
 ### 계정 확인을 다른 앞단에 맡기기
 
@@ -772,6 +798,7 @@ cd signet-server && sudo ./install.sh
 | `/var/lib/signet/mirror`, `pending` | 감시가 받은 원본과 넘기는 묶음. 신뢰하지 않는 영역입니다 | `signet` |
 | `/var/lib/signet/intake` | 검증이 쓰는 저장소 보관소 | root |
 | `/var/lib/signet/stage` | 배포할 커밋을 잠깐 풀어 두는 곳 | root |
+| `/var/lib/signet/accounts/` | 계정 관리 화면이 쓰는 곳(선택): `requests/` 와 `list.json` | root, `requests/` 는 화면의 uid |
 | `/var/lib/signet/enroll` | 등록 요청이 놓이는 곳. 신뢰하지 않는 영역입니다 | `signet-ops` (앞단을 따로 두면 그 uid) |
 | `/var/lib/signet/state` | `status.json`, `events.jsonl`, `deploys.jsonl`, `signers.json`, `stacks/`, `deploy/`, `deploy-logs/` | root 쓰기, `signet-ops` 읽기 |
 

@@ -11,11 +11,14 @@ import re
 import stat
 import sys
 
+from . import admin
 from . import common as c
 from . import collect
 from . import stacks
 
 ENROLL = f"{c.VAR}/enroll"
+ACCOUNT_REQUESTS = f"{c.VAR}/accounts/requests"   # 계정 관리를 맡은 화면이 내려놓는 곳(선택)
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 ALLOWED = f"{c.ETC}/allowed_signers"
 TOKENS = f"{c.ETC}/ops-tokens"
 MAX_SIGNERS = 8
@@ -98,10 +101,48 @@ def apply(req):
                f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)
 
 
+def account_requests():
+    """계정 요청은 이 폴더에서만 받는다 — 창구가 쓰는 폴더(enroll)에 놓인 것은 받지 않는다."""
+    rc_all = 0
+    try:
+        names = sorted(os.listdir(ACCOUNT_REQUESTS))
+    except OSError:
+        return 0
+    for fn in names:
+        if not fn.endswith(".json") or fn.startswith("."):
+            continue
+        path = os.path.join(ACCOUNT_REQUESTS, fn)
+        rid = fn[:-5] if ID_RE.match(fn[:-5]) else "?"
+        res = {"id": rid, "action": None, "name": None, "ok": False, "error": None, "at": c.now()}
+        try:
+            req = read_request(path)
+            if not isinstance(req, dict) or req.get("action") not in admin.REQUEST_ACTIONS:
+                raise ValueError("알 수 없는 요청")
+            res["action"] = req["action"]
+            res["name"] = req.get("name") if isinstance(req.get("name"), str) else None
+            admin.apply_request(req)
+            res["ok"] = True
+            print(f"[{fn}] 처리: {req['action']}")
+        except Exception as e:
+            rc_all = 1
+            res["error"] = str(e)[:200]
+            res["name"] = res["name"][:32] if res["name"] else None
+            print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
+            c.emit("account_rejected", "warning", "계정 요청 거부", str(e)[:200])
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        admin.write_list(res)
+    return rc_all
+
+
 def main():
     rc_all = 0
     with c.Lock("enroll"):
-        for fn in sorted(os.listdir(ENROLL)):
+        rc_all |= account_requests()
+        for fn in sorted(os.listdir(ENROLL)) if os.path.isdir(ENROLL) else []:
             if not fn.endswith(".json") or fn.startswith("."):
                 continue
             path = os.path.join(ENROLL, fn)

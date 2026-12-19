@@ -34,6 +34,9 @@ install -d -o root   -g root       -m 700  $VAR/deploy-home $ETC/deploy
 install -d -o root   -g root       -m 755  $ETC/stacks.d $LIB/templates
 install -d -o root   -g root       -m 755  $VAR/edge $VAR/edge/sites
 install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
+# 계정 관리를 맡길 화면이 있을 때 쓰는 곳(선택). 목록은 root 가 쓰고, requests 의 주인은 그 화면의 uid 로 직접 바꾼다.
+install -d -o root -g root -m 755 $VAR/accounts
+[[ -d $VAR/accounts/requests ]] || install -d -o root -g root -m 700 $VAR/accounts/requests
 [[ -e $ETC/gh-owner ]] || install -o root -g root -m 644 /dev/null $ETC/gh-owner
 # 등록 요청을 내려놓는 곳. 없을 때만 만든다. 기본 주인은 창구(signet 에 만든 계정을 쓸 때)이고,
 # 계정 확인을 따로 둔 앞단에 맡긴다면 주인을 그 앞단의 uid 로 직접 바꾼다. 이미 있으면 건드리지 않는다.
