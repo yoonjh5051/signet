@@ -1,7 +1,6 @@
 //! 암호·확인 창, 경보 창, 첫 실행 안내.
 
 use signet::api::Repo;
-use signet::settings;
 use signet::util::fmt_relative_str;
 
 use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, ScrollId, StackDialog, StackPhase};
@@ -183,7 +182,7 @@ fn card_height(ui: &mut Ui, app: &App, ob: &Onboard, w: f32) -> f32 {
         ObStep::Key => 52.0 + 72.0 + if ob.use_new { 72.0 + 128.0 } else { 72.0 },
         ObStep::Enroll => match ob.phase {
             EnrollPhase::Waiting | EnrollPhase::Done { .. } => 52.0 + 56.0 + 90.0,
-            _ => 52.0 + 56.0 + if ob.ask_server { 72.0 } else { 0.0 } + 72.0 + 72.0 + if ob.need_otp { 72.0 } else { 0.0 } + 62.0,
+            _ => 52.0 + 56.0 + if ob.ask_server { 72.0 } else { 0.0 } + 72.0 + 72.0 + if ob.need_otp { 72.0 } else { 0.0 } + 30.0,
         },
         ObStep::Git => 78.0 + 30.0 + 58.0,
     };
@@ -309,12 +308,8 @@ fn step_key(ui: &mut Ui, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
 
 fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     let t = ui.t;
-    let intro = if ob.ask_server {
-        "서버 계정으로 이 PC의 공개 키를 서버에 등록합니다. 등록하면 배포 상태와 알림을 받을 수 있습니다.".to_string()
-    } else {
-        format!("{} 계정으로 이 PC의 공개 키를 서버에 등록합니다. 등록하면 배포 상태와 알림을 받을 수 있습니다.", app.server_name())
-    };
-    y += ui.text_wrap(x, y, w, &intro, font(13.0), t.text2).max(36.0) + 14.0;
+    let intro = "signet 계정으로 이 PC의 공개 키를 서버에 등록합니다. 등록하면 배포 상태와 알림을 받을 수 있습니다.";
+    y += ui.text_wrap(x, y, w, intro, font(13.0), t.text2).max(36.0) + 14.0;
 
     // 등록할 키
     let kr = Rect::new(x, y, w, 44.0);
@@ -342,8 +337,7 @@ fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32)
             labeled_field(ui, x, y, w, "기기 이름 (영문·숫자·. _ -)", EditId::Device, false);
             y += 72.0;
             let fw = (w - 12.0) / 2.0;
-            let id_label = if ob.ask_server { "아이디".to_string() } else { format!("{} 아이디", app.server_name()) };
-            labeled_field(ui, x, y, fw, &id_label, EditId::User, false);
+            labeled_field(ui, x, y, fw, "아이디", EditId::User, false);
             labeled_field(ui, x + fw + 12.0, y, fw, "비밀번호", EditId::Password, false);
             y += 72.0;
             if ob.need_otp {
@@ -351,15 +345,8 @@ fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32)
                 ui.text_wrap(x + fw + 14.0, y + 22.0, fw - 4.0, "OTP를 사용하는 계정입니다. 코드는 한 번만 쓸 수 있습니다.", font(12.0), t.text3);
                 y += 72.0;
             }
-            // 계정 관리 주소가 없으면 여는 단추를 두지 않는다.
-            let account = settings::account_url().is_some();
-            let note_w = if account { w - 130.0 } else { w - 4.0 };
-            ui.text_wrap(x + 2.0, y, note_w, "비밀번호와 OTP는 저장하지 않습니다. OTP 등록과 비밀번호 변경은 브라우저에서 합니다.", font(12.0), t.text3);
-            if account {
-                let lw = ui.measure("계정 관리 열기", font(13.0).semibold()) + 28.0;
-                ui.button(Rect::new(x + w - lw, y + 2.0, lw, 32.0), "계정 관리 열기", Btn::Ghost, Action::OpenAccount, true);
-            }
-            y += 62.0;
+            ui.text_wrap(x + 2.0, y, w - 4.0, "비밀번호와 OTP는 저장하지 않습니다.", font(12.0), t.text3);
+            y += 30.0;
         }
     }
     y
@@ -389,9 +376,7 @@ fn step_git(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) ->
 
 const STACK_CARD_W: f32 = 620.0;
 const REPO_ROW_H: f32 = 42.0;
-fn stack_login_intro(server: &str) -> String {
-    format!("{server} 계정으로 로그인합니다. OTP를 켠 계정만 쓸 수 있고, 로그인은 10분 동안만 유지됩니다.")
-}
+const STACK_LOGIN_INTRO: &str = "signet 계정으로 로그인합니다. 로그인은 10분 동안만 유지됩니다.";
 const STACK_LOADING: &str = "저장소 목록을 불러오는 중입니다. 몇 초 걸립니다.";
 const STACK_WAITING: &str = "요청이 접수됐습니다. 서버가 확인한 결과를 기다리는 중입니다. 보통 몇 초 걸립니다.";
 const STACK_NO_RESULT: &str = "요청은 접수됐지만 결과 알림이 아직 오지 않았습니다. 알림 화면에서 확인하세요.";
@@ -550,8 +535,6 @@ pub fn stack(ui: &mut Ui, app: &App) {
     let cw = if adding { STACK_CARD_W } else { CARD_W }.min(w - 48.0);
     let inner = cw - 64.0;
     let login = matches!(d.phase, StackPhase::Login | StackPhase::LoggingIn);
-    let server = app.server_name();
-    let login_intro = stack_login_intro(&server);
     let ready = matches!(d.phase, StackPhase::Ready | StackPhase::Sending);
     let confirm_text = match d.op {
         StackOp::Remove => stack_remove_text(&d.name),
@@ -565,7 +548,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
     // 저장소 목록은 창 높이에 맞춰 늘이고 줄인다.
     let mut list_h = 0.0;
     let body = match &d.phase {
-        StackPhase::Login | StackPhase::LoggingIn => ui.wrap_height(&login_intro, font(13.0), inner).max(18.0) + 14.0 + 72.0 + if d.need_otp { 72.0 } else { 0.0 } + 26.0,
+        StackPhase::Login | StackPhase::LoggingIn => ui.wrap_height(STACK_LOGIN_INTRO, font(13.0), inner).max(18.0) + 14.0 + 72.0 + if d.need_otp { 72.0 } else { 0.0 } + 26.0,
         StackPhase::Loading => box_height(ui, STACK_LOADING, inner),
         StackPhase::Ready | StackPhase::Sending if adding => {
             let rest = picker_rest(ui, d, inner);
@@ -610,9 +593,9 @@ pub fn stack(ui: &mut Ui, app: &App) {
 
     match &d.phase {
         StackPhase::Login | StackPhase::LoggingIn => {
-            y += ui.text_wrap(x, y, inner, &login_intro, font(13.0), t.text2).max(18.0) + 14.0;
+            y += ui.text_wrap(x, y, inner, STACK_LOGIN_INTRO, font(13.0), t.text2).max(18.0) + 14.0;
             let fw = (inner - 12.0) / 2.0;
-            labeled_field(ui, x, y, fw, &format!("{server} 아이디"), EditId::User, false);
+            labeled_field(ui, x, y, fw, "아이디", EditId::User, false);
             labeled_field(ui, x + fw + 12.0, y, fw, "비밀번호", EditId::Password, false);
             y += 72.0;
             if d.need_otp {
@@ -685,10 +668,5 @@ pub fn stack(ui: &mut Ui, app: &App) {
     if close {
         let sw = ui.measure("닫기", font(13.0).semibold()) + 32.0;
         ui.button(Rect::new(right - pw - 10.0 - sw, by, sw, 36.0), "닫기", Btn::Secondary, Action::StackClose, true);
-    }
-    if login && settings::account_url().is_some() {
-        // OTP 등록과 비밀번호 변경은 브라우저에서 한다.
-        let lw = ui.measure("계정 관리 열기", font(13.0).semibold()) + 28.0;
-        ui.button(Rect::new(x - 8.0, by + 2.0, lw, 32.0), "계정 관리 열기", if d.otp_setup { Btn::Secondary } else { Btn::Ghost }, Action::OpenAccount, true);
     }
 }

@@ -1,9 +1,9 @@
-//! 서버마다 다른 값(주소·이름)을 소스에 적지 않고, 저장소 최상위의 `.signet.env` 에서 읽어 빌드에 넣는다.
+//! 서버마다 다른 값(주소)을 소스에 적지 않고, 저장소 최상위의 `.signet.env` 에서 읽어 빌드에 넣는다.
 //! 파일이나 키가 없으면 빈 문자열이다. 그때 앱은 기본 서버 없이 뜨고, 첫 실행 안내에서 주소를 묻는다.
 
 use std::path::Path;
 
-const KEYS: [&str; 3] = ["SIGNET_SERVER_URL", "SIGNET_ACCOUNT_URL", "SIGNET_SERVER_NAME"];
+const KEYS: [&str; 1] = ["SIGNET_SERVER_URL"];
 
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();

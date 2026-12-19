@@ -353,7 +353,6 @@ pub fn stack_error_text(code: &str) -> String {
         "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
         "otp_required" => "OTP 코드를 입력하세요.".into(),
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
-        "otp_setup_required" => "이 계정은 OTP가 꺼져 있습니다. 스택 관리는 OTP를 켠 계정만 할 수 있습니다. 계정 관리에서 OTP를 켠 뒤 다시 로그인하세요.".into(),
         "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),
         "invalid_name" => "스택 이름은 영문 소문자, 숫자, - 만 쓸 수 있습니다 (32자 이내, 첫 글자는 영문이나 숫자).".into(),
         "invalid_repo" => "등록할 수 없는 저장소입니다. 목록에서 다시 고르세요.".into(),

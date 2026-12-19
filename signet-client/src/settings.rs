@@ -15,34 +15,6 @@ pub const DEFAULT_SERVER: &str = match option_env!("SIGNET_SERVER_URL") {
     Some(v) => v,
     None => "",
 };
-const ACCOUNT_URL: &str = match option_env!("SIGNET_ACCOUNT_URL") {
-    Some(v) => v,
-    None => "",
-};
-const SERVER_NAME: &str = match option_env!("SIGNET_SERVER_NAME") {
-    Some(v) => v,
-    None => "",
-};
-
-/// 계정 관리 화면(비밀번호·OTP)의 주소. 없거나 https 주소가 아니면 여는 단추를 감춘다.
-pub fn account_url() -> Option<&'static str> {
-    Some(ACCOUNT_URL).filter(|u| valid_https_url(u))
-}
-
-/// 화면 문구에 넣을 서버 이름. 정해 두지 않았으면 서버 주소의 호스트를 쓴다.
-pub fn server_name(server_url: &str) -> String {
-    if !SERVER_NAME.trim().is_empty() {
-        return SERVER_NAME.trim().to_string();
-    }
-    host_of(server_url).map(str::to_string).unwrap_or_else(|| "서버".to_string())
-}
-
-/// 주소에서 호스트 이름만 꺼낸다.
-pub fn host_of(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-    let host = rest.split(['/', ':', '?', '#']).next().unwrap_or("");
-    (!host.is_empty()).then_some(host)
-}
 
 /// 입력받은 서버 주소: `https://호스트[:포트]/…/ops/v1` 만 받는다. 끝의 `/` 는 떼고 넘긴다.
 pub fn valid_server_url(url: &str) -> bool {
@@ -316,9 +288,6 @@ mod tests {
         assert!(valid_server_url("https://example.com/ops/v1") && valid_server_url("https://example.com:8443/x/ops/v1"));
         assert!(!valid_server_url("http://example.com/ops/v1") && !valid_server_url("https://example.com") && !valid_server_url("https://example.com/ops/v2"));
         assert!(!valid_server_url("https://example.com/ops/v1?x=1") && !valid_server_url("https:///ops/v1") && !valid_server_url("https://a b/ops/v1"));
-        assert_eq!(host_of("https://example.com:8443/ops/v1"), Some("example.com"));
-        assert_eq!(host_of("http://127.0.0.1:8765/ops/v1"), Some("127.0.0.1"));
-        assert_eq!(host_of("example.com"), None);
         assert!(valid_host("shop.example.com") && !valid_host("localhost") && !valid_host("a b.c") && !valid_host("-x.y"));
         assert!(valid_https_url("https://shop.example.com") && valid_https_url("https://shop.example.com/app?x=1"));
         assert!(!valid_https_url("http://shop.example.com") && !valid_https_url("file:///c:/x") && !valid_https_url("https://a b.c") && !valid_https_url("https://x.y/\"calc"));

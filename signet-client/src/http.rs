@@ -240,7 +240,7 @@ pub fn post_signer(base: &str, body: &[u8]) -> Result<EnrollOutcome, ApiError> {
 /// 로그인 요청의 결과.
 pub enum SessionOutcome {
     Accepted(crate::api::SessionAccepted),
-    /// 서버가 준 오류 코드 (`otp_required`, `otp_setup_required` …).
+    /// 서버가 준 오류 코드 (`otp_required`, `otp_invalid` …).
     Rejected(u32, String),
 }
 

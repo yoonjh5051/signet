@@ -355,7 +355,6 @@ pub struct Ui<'a> {
 pub enum Btn {
     Primary,
     Secondary,
-    Ghost,
 }
 
 impl<'a> Ui<'a> {
@@ -568,12 +567,9 @@ impl<'a> Ui<'a> {
         let (bg, fg, border) = match kind {
             Btn::Primary => (t.accent, Color::WHITE, None),
             Btn::Secondary => (t.card, t.text, Some(t.field_border)),
-            Btn::Ghost => (Color::CLEAR, t.accent, None),
         };
         let filled = kind == Btn::Primary;
-        if filled || kind == Btn::Secondary {
-            self.fill_round(r, 7.0, bg);
-        }
+        self.fill_round(r, 7.0, bg);
         if let Some(b) = border {
             self.stroke_round(r, 7.0, b, 1.0);
         }

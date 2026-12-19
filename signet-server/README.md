@@ -336,7 +336,7 @@ handle @ops {
 }
 ```
 
-조회만 쓸 거라면 `GET`·`HEAD` 가 아닌 요청을 프록시에서 끊어 두어도 됩니다(`@write not method GET HEAD` / `respond @write 405`). [앱에서 등록·스택 관리](#앱에서-등록하고-스택-관리하기-선택)를 쓰려면 `POST`도 창구까지 가야 합니다.
+조회만 쓸 거라면 `GET`·`HEAD`가 아닌 요청을 프록시에서 끊어 두어도 됩니다(`@write not method GET HEAD` / `respond @write 405`). [앱에서 등록·스택 관리](#앱에서-등록하고-스택-관리하기-선택)를 쓰려면 `POST`도 창구까지 가야 합니다.
 
 `signet setup-edge`로 Caddy를 띄웠다면 아래 설정은 이미 돼 있으니 이 부분은 건너뛰어도 됩니다([도메인 연결](#도메인-연결-선택)).
 
@@ -589,10 +589,10 @@ after = []
 
 ### signet은 Caddy를 씁니다
 
-주소 연결과 HTTPS는 signet이 직접 하지 않고 [Caddy](https://caddyserver.com)라는 웹 서버에 맡깁니다.
+주소 연결과 HTTPS는 signet이 직접 하지 않고 [Caddy](https://caddyserver.com)라는 웹 서버에 맡깁니다. 둘이 맡는 일은 이렇게 나뉩니다.
 
-- **Caddy가 하는 일**: 80·443 포트에서 방문자의 요청을 받아 프로젝트 컨테이너로 넘겨줍니다. HTTPS 인증서도 Let's Encrypt에서 알아서 받아 오고 갱신합니다.
-- **signet이 하는 일**: 프로젝트마다 Caddy 설정 파일을 하나씩 써 주고, Caddy에게 다시 읽으라고 알립니다. 잘못된 설정이면 반영하지 않고, 반영한 뒤 사이트가 죽으면 되돌립니다.
+- Caddy는 80·443 포트에서 방문자의 요청을 받아 프로젝트 컨테이너로 넘겨줍니다. HTTPS 인증서도 Let's Encrypt에서 알아서 받아 오고 갱신합니다.
+- signet은 프로젝트마다 Caddy 설정 파일을 하나씩 써 주고, Caddy에게 다시 읽으라고 알립니다. 잘못된 설정이면 반영하지 않고, 반영한 뒤 사이트가 죽으면 되돌립니다.
 
 Caddy는 docker 컨테이너로 돌아야 합니다. signet이 프로젝트 컨테이너를 docker 네트워크 안의 이름으로 연결하기 때문입니다. nginx 같은 다른 웹 서버는 지원하지 않습니다.
 
@@ -718,12 +718,12 @@ signet이 Caddy를 하나 더 띄우면 80·443 포트가 겹칩니다. 그래�
    check_urls = ["https://example.com/"]
    ```
 
-다 했으면 `signet setup-edge --check`를 실행해서 "signet 의 도메인 연결: 설정됨"이 나오는지 봅니다.
+다 했으면 `signet setup-edge --check`를 실행해서 `signet 의 도메인 연결` 줄에 "설정됨"이 나오는지 봅니다.
 
 두 가지를 더 챙기면 좋습니다.
 
-- **Caddyfile과 그 폴더는 root만 고칠 수 있게 둡니다.** signet이 root로 그 설정을 검사하고 반영하기 때문에, 다른 계정이 그 파일을 고칠 수 있으면 그 계정이 사이트 전체를 바꿀 수 있게 됩니다.
-- **이미 운영 중인 사이트**를 signet에 맡기려면, 지금 Caddyfile에 있는 그 사이트의 블록을 `/etc/signet/edge-base/<스택>.caddy`로 옮겨 둡니다. 저장소에 설정이 들어오기 전까지 signet이 그 블록을 그대로 써서, 옮기는 동안 사이트가 끊기지 않습니다.
+- Caddyfile과 그 폴더는 root만 고칠 수 있게 둡니다. signet이 root로 그 설정을 검사하고 반영하기 때문에, 다른 계정이 그 파일을 고칠 수 있으면 그 계정이 사이트 전체를 바꿀 수 있게 됩니다.
+- 이미 운영 중인 사이트를 signet에 맡기려면, 지금 Caddyfile에 있는 그 사이트의 블록을 `/etc/signet/edge-base/<스택>.caddy`로 옮겨 둡니다. 저장소에 설정이 들어오기 전까지 signet이 그 블록을 그대로 써서, 옮기는 동안 사이트가 끊기지 않습니다.
 
 창구(`/ops/*`)를 밖에서 보게 하는 방법은 [조회 창구 열기](#조회-창구-열기)에 있습니다.
 
@@ -759,8 +759,10 @@ docker exec signet-edge caddy reload --config /etc/caddy/Caddyfile --address uni
 
 nginx나 apache가 80·443 포트를 쓰고 있으면 Caddy를 띄울 수 없습니다. 웹 서버는 한 포트에 하나만 열 수 있습니다. 무엇이 쓰고 있는지는 `sudo ss -ltnp | grep -E ':(80|443) '`로 볼 수 있습니다.
 
-- **그 웹 서버를 끄고 Caddy로 옮긴다.** 끈 뒤 `sudo signet setup-edge example.com`을 실행하고, 그 웹 서버가 내보내던 사이트를 `/etc/signet/edge/Caddyfile`에 Caddy 문법으로 다시 적습니다.
-- **그대로 쓴다.** 도메인 연결 없이 signet을 씁니다. 배포는 그대로 됩니다. 창구를 밖에서 보려면 그 웹 서버에서 `/ops/`를 창구로 넘기도록 직접 설정합니다.
+이럴 때는 둘 중 하나를 고릅니다.
+
+- 그 웹 서버를 끄고 Caddy로 옮깁니다. 끈 뒤 `sudo signet setup-edge example.com`을 실행하고, 그 웹 서버가 내보내던 사이트를 `/etc/signet/edge/Caddyfile`에 Caddy 문법으로 다시 적습니다.
+- 그 웹 서버를 그대로 두고, 도메인 연결 없이 signet을 씁니다. 배포는 그대로 됩니다. 창구를 밖에서 보려면 그 웹 서버에서 `/ops/`를 창구로 넘기도록 직접 설정합니다.
 
 ### 프로젝트에서 주소 열기
 
@@ -836,7 +838,7 @@ sudo systemctl daemon-reload && sudo systemctl restart signet-ops
 
 계정이 없어도 서버는 잘 동작합니다. 그때는 서명 키를 `allowed_signers`에 직접 넣고, 창구는 `token.sh`로 낸 토큰으로 보면 됩니다. 다만 앱은 서명 도구로만 쓰게 됩니다. 앱이 조회 토큰을 받는 길이 계정 등록뿐이기 때문입니다.
 
-### signet 에 계정 만들기
+### signet에 계정 만들기
 
 서버에서 root로 실행합니다. 계정은 여러 개 만들 수 있습니다.
 
@@ -855,12 +857,12 @@ sudo signet list-accounts
 | `signet remove-account <이름>` | 계정을 지웁니다 |
 | `signet list-accounts` | 계정과 OTP 상태를 보여 줍니다 |
 
-- **계정이 하나라도 있으면** 창구가 앱의 요청(`POST /ops/v1/signers`, `/session`, `/stacks` …)을 직접 받습니다. 하나도 없으면 창구는 조회(GET)만 받고 나머지에는 404로 답합니다. 창구를 다시 시작할 필요는 없습니다.
-- **OTP는 선택입니다.** 켜지 않은 계정은 비밀번호만으로 키 등록과 스택 추가·제외·재배포를 모두 할 수 있습니다. 켠 계정은 그때마다 6자리 코드도 확인합니다. 비밀번호가 새는 것만으로 서버에 키가 등록되는 일을 막으려면 켜 두는 편이 안전합니다.
+- 계정이 하나라도 있으면 창구가 앱의 요청(`POST /ops/v1/signers`, `/session`, `/stacks` …)을 직접 받습니다. 하나도 없으면 창구는 조회(GET)만 받고 나머지에는 404로 답합니다. 창구를 다시 시작할 필요는 없습니다.
+- OTP는 선택입니다. 켜지 않은 계정은 비밀번호만으로 키 등록과 스택 추가·제외·재배포를 모두 할 수 있습니다. 켠 계정은 그때마다 6자리 코드도 확인합니다. 비밀번호가 새는 것만으로 서버에 키가 등록되는 일을 막으려면 켜 두는 편이 안전합니다.
 - `set-otp`가 보여 주는 키는 그 화면에서만 볼 수 있습니다. `qrencode`가 설치돼 있으면 QR도 함께 그립니다. 코드가 맞지 않으면 저장하지 않으므로, 잘못 등록해 잠기는 일은 없습니다.
 - 비밀번호를 스크립트로 넣으려면 표준 입력으로 한 줄을 줍니다: `echo '…' | sudo signet add-account alice`
 - 계정을 만들거나 바꾸면 사건(`account_added` 등)으로 남아 앱에 알림이 갑니다.
-- signet 에는 웹 화면이 없습니다. 명령만 쓰면 인터넷 쪽에서 계정을 만들거나 비밀번호·OTP를 바꾸는 길이 없습니다. 브라우저에서 관리하고 싶으면 [아래](#계정-관리를-자기-웹-화면에-맡기기-선택)처럼 직접 만든 화면을 붙일 수 있습니다.
+- signet에는 웹 화면이 없습니다. 명령만 쓰면 인터넷 쪽에서 계정을 만들거나 비밀번호·OTP를 바꾸는 길이 없습니다. 브라우저에서 관리하고 싶으면 [아래](#계정-관리를-자기-웹-화면에-맡기기-선택)처럼 직접 만든 화면을 붙일 수 있습니다.
 
 창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 프록시가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다).
 
@@ -890,8 +892,8 @@ sudo signet list-accounts
 {"action": "account_remove",    "name": "alice"}
 ```
 
-- **비밀번호는 원문이 아니라 해시로 넘깁니다.** 화면이 scrypt로 계산합니다: 비밀번호를 NFC로 정규화한 UTF-8, 소금 16바이트 이상, `n`은 16384~131072, `r=8`, `p=1`, 결과 32바이트.
-- **OTP 키는 화면이 코드 확인을 마친 것만** 넘깁니다(RFC 6238, SHA-1, 30초, 6자리). signet은 키의 형식만 봅니다.
+- 비밀번호는 원문이 아니라 해시로 넘깁니다. 화면이 scrypt로 계산합니다: 비밀번호를 NFC로 정규화한 UTF-8, 소금 16바이트 이상, `n`은 16384~131072, `r=8`, `p=1`, 결과 32바이트.
+- OTP 키는 화면이 코드 확인을 마친 것만 넘깁니다(RFC 6238, SHA-1, 30초, 6자리). signet은 키의 형식만 봅니다.
 - 처리 결과는 `list.json`의 `recent`에 요청 파일 이름(확장자 제외)을 `id`로 해서 남습니다: `{"id": …, "action": …, "ok": true|false, "error": …}`. 최근 20건을 둡니다.
 - `list.json`의 `accounts`는 `{"name", "otp": true|false, "otp_enabled_at", "created_at"}` 목록입니다.
 
@@ -969,7 +971,7 @@ cd signet-server && sudo ./install.sh
 | `/etc/signet/deploy/<스택>.sh` | 서버 스크립트 방식의 배포 절차 | root 700 |
 | `/etc/signet/watch/` | 저장소별 읽기 전용 배포 키, `known_hosts` | `signet` |
 | `/etc/signet/ops-tokens` | 조회 토큰의 해시 | root, `signet-ops` 읽기 |
-| `/etc/signet/accounts.json` | 계정(비밀번호 해시, OTP 키). `signet add-account` 가 만듭니다 | root, `signet-ops` 읽기 |
+| `/etc/signet/accounts.json` | 계정(비밀번호 해시, OTP 키). `signet add-account`가 만듭니다 | root, `signet-ops` 읽기 |
 | `/usr/local/bin/signet` | 관리 명령 | root |
 | `/etc/signet/gh-token`, `gh-owner` | GitHub 토큰(선택)과 그 주인의 계정 이름 | root 600 / 644 |
 | `/etc/signet/edge-base/` | 스택별 기본 블록 (서버 관리자가 씁니다) | root |
@@ -978,7 +980,7 @@ cd signet-server && sudo ./install.sh
 | `/var/lib/signet/mirror`, `pending` | 감시가 받은 원본과 넘기는 묶음. 신뢰하지 않는 영역입니다 | `signet` |
 | `/var/lib/signet/intake` | 검증이 쓰는 저장소 보관소 | root |
 | `/var/lib/signet/stage` | 배포할 커밋을 잠깐 풀어 두는 곳 | root |
-| `/var/lib/signet/accounts/` | 계정 관리 화면이 쓰는 곳(선택): `requests/` 와 `list.json` | root, `requests/` 는 화면의 uid |
+| `/var/lib/signet/accounts/` | 계정 관리 화면이 쓰는 곳(선택): `requests/`와 `list.json` | root, `requests/`는 화면의 uid |
 | `/var/lib/signet/enroll` | 창구가 확인을 마친 요청을 내려놓는 곳. 신뢰하지 않는 영역입니다 | `signet-ops` |
 | `/var/lib/signet/state` | `status.json`, `events.jsonl`, `deploys.jsonl`, `signers.json`, `stacks/`, `deploy/`, `deploy-logs/` | root 쓰기, `signet-ops` 읽기 |
 

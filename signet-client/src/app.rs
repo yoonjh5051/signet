@@ -100,7 +100,6 @@ pub enum Action {
     OpenDeployLog(String),
     CloseDeployLog,
     CopyDeployLog,
-    OpenAccount,
     OpenDataDir,
     // 설정
     AutoLock(u32),
@@ -300,8 +299,6 @@ pub struct StackDialog {
     pub error: Option<String>,
     /// 서버가 OTP 를 달라고 했다.
     pub need_otp: bool,
-    /// 서버가 OTP 를 켜라고 한 경우 — 계정 관리로 가는 길을 눈에 띄게 한다.
-    pub otp_setup: bool,
     /// 관리 세션(`sgs_…`). 이 창이 떠 있는 동안 메모리에만 있고, 닫으면 끝낸다.
     session: Option<Secret>,
     session_until: i64,
@@ -881,11 +878,6 @@ impl App {
 
     // ── 스택 등록·제외·재배포 ──
 
-    /// 화면 문구에 넣을 서버 이름.
-    pub fn server_name(&self) -> String {
-        settings::server_name(&self.settings.server_url)
-    }
-
     /// 서버가 앱에서 스택을 관리하게 해 두었으면 그 설정.
     pub fn remote_stacks(&self) -> Option<&RemoteStacks> {
         self.status.as_ref().map(|s| &s.remote_stacks).filter(|r| r.enabled)
@@ -909,7 +901,6 @@ impl App {
             phase: StackPhase::Login,
             error: None,
             need_otp: false,
-            otp_setup: false,
             session: None,
             session_until: 0,
             login_at: 0,
@@ -973,7 +964,6 @@ impl App {
         }
         if let Some(d) = &mut self.stack_dlg {
             d.error = None;
-            d.otp_setup = false;
             d.phase = StackPhase::LoggingIn;
             d.login_at = now_unix();
         }
@@ -1013,7 +1003,6 @@ impl App {
                 self.focus_edit(m, EditId::Otp);
             }
             net::SessionResult::Rejected(code) => {
-                d.otp_setup = code == "otp_setup_required";
                 self.stack_error(StackPhase::Login, net::stack_error_text(&code));
                 self.focus_edit(m, if code == "otp_invalid" { EditId::Otp } else { EditId::Password });
             }
@@ -1756,11 +1745,6 @@ impl App {
                     win::copy_to_clipboard(h, &s);
                 }
                 self.toast("복사했습니다");
-            }
-            Action::OpenAccount => {
-                if let Some(url) = settings::account_url() {
-                    self.deferred.push(Deferred::Open(url.to_string()));
-                }
             }
             Action::OpenDataDir => self.deferred.push(Deferred::Open(paths::data_dir().to_string_lossy().to_string())),
             Action::AutoLock(min) => {

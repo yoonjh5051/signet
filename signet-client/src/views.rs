@@ -1018,16 +1018,9 @@ fn local_key_detail(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
         let label = if app.conn == Conn::NoToken { "서버에 등록" } else { "토큰 다시 받기" };
         bx += ui.button_auto(bx, y, label, Btn::Primary, Action::Reenroll, true) + 10.0;
     }
-    bx += ui.button_auto(bx, y, if app.settings.key_path.is_empty() { "키 설정" } else { "키 바꾸기" }, Btn::Secondary, Action::ChangeKey, true) + 10.0;
-    let note = match settings::account_url() {
-        Some(url) => {
-            ui.button_auto(bx, y, "계정 관리 열기", Btn::Ghost, Action::OpenAccount, true);
-            format!("OTP 등록과 비밀번호 변경은 {}에서 합니다. 등록한 키는 서버에서만 지울 수 있습니다.", url.trim_start_matches("https://"))
-        }
-        None => "OTP 등록과 비밀번호 변경은 서버의 계정 관리 화면에서 합니다. 등록한 키는 서버에서만 지울 수 있습니다.".to_string(),
-    };
+    ui.button_auto(bx, y, if app.settings.key_path.is_empty() { "키 설정" } else { "키 바꾸기" }, Btn::Secondary, Action::ChangeKey, true);
     y += 48.0;
-    y + ui.text_wrap(x + 2.0, y, w - 4.0, &note, font(12.0), ui.t.text3) + 8.0
+    y + ui.text_wrap(x + 2.0, y, w - 4.0, "등록한 키는 서버에서만 지울 수 있습니다.", font(12.0), ui.t.text3) + 8.0
 }
 
 fn signer_detail(ui: &mut Ui, app: &App, i: usize, x: f32, mut y: f32, w: f32) -> f32 {
@@ -1416,8 +1409,7 @@ fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
 
     // 서버 · 자료
     y = section_title(ui, x, y, w, "서버 · 데이터");
-    let account = settings::account_url().is_some();
-    set_card(ui, x, y, w, if account { 3 } else { 2 });
+    set_card(ui, x, y, w, 2);
     let token = match &app.conn {
         Conn::NoToken => "토큰 없음 (서버 미등록)",
         Conn::Unauthorized => "토큰이 폐기됐거나 맞지 않습니다",
@@ -1427,11 +1419,6 @@ fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     let row = set_row(ui, x, y, w, 130.0, server, token);
     ui.button(Rect::new(row.right() - 18.0 - 100.0, y + 15.0, 100.0, 32.0), if app.conn == Conn::NoToken { "등록" } else { "다시 등록" }, Btn::Secondary, Action::Reenroll, app.key.is_some());
     y += SET_ROW;
-    if account {
-        let row = set_row(ui, x, y, w, 150.0, "계정 관리", "OTP 등록과 비밀번호 변경은 브라우저에서 합니다");
-        ui.button(Rect::new(row.right() - 18.0 - 124.0, y + 15.0, 124.0, 32.0), "브라우저로 열기", Btn::Secondary, Action::OpenAccount, true);
-        y += SET_ROW;
-    }
     let dir = paths::data_dir().to_string_lossy().to_string();
     let row = set_row(ui, x, y, w, 120.0, "데이터 폴더", &dir);
     ui.button(Rect::new(row.right() - 18.0 - 92.0, y + 15.0, 92.0, 32.0), "폴더 열기", Btn::Secondary, Action::OpenDataDir, true);
