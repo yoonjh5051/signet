@@ -1,0 +1,15 @@
+[Unit]
+Description=signet 수집 — 서버 상태와 경보
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/signet
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/signet/run.py collect
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ReadWritePaths=/var/lib/signet/state
+# gh-token 주인의 계정 이름을 저장해 두는 파일 하나만 쓴다
+ReadWritePaths=-/etc/signet/gh-owner

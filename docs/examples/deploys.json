@@ -1,0 +1,165 @@
+{
+  "deploys": [
+    {
+      "id": "1797682463-shop",
+      "stack": "shop",
+      "branch": "main",
+      "commit": "5501da651e3ce12208aee81a590298483eee4b02",
+      "subject": "Merge pull request #43 — dev → main: 장바구니 합계 수정, 결제 화면 정리",
+      "signer_fingerprint": "SHA256:Hh3mVkP0aQxT7cYw2LrN9dUe5sJf1oBi8zGtKqXv4Mc",
+      "signer": "alice",
+      "started_at": "2026-12-19T12:14:23Z",
+      "finished_at": "2026-12-19T12:15:03Z",
+      "result": "succeeded",
+      "failed_step": null,
+      "reason": null,
+      "steps": [
+        {
+          "name": "체크아웃",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "파일 동기화",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "Compose 설정 확인",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "이미지 빌드",
+          "seconds": 3,
+          "ok": true
+        },
+        {
+          "name": "배포 전: 마이그레이션",
+          "seconds": 1,
+          "ok": true
+        },
+        {
+          "name": "컨테이너 교체·확인",
+          "seconds": 34,
+          "ok": true
+        },
+        {
+          "name": "배포 후: 캐시 비우기",
+          "seconds": 1,
+          "ok": true
+        },
+        {
+          "name": "이미지 정리",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "접속 확인",
+          "seconds": 0,
+          "ok": true
+        }
+      ],
+      "manual": true
+    },
+    {
+      "id": "1797682424-blog",
+      "stack": "blog",
+      "branch": "main",
+      "commit": "7b061ad59bffa84aadb31d978ba4a7b87d8b36c9",
+      "subject": "강제 푸시 전 커밋(c0740cf)을 이력에 다시 잇기",
+      "signer_fingerprint": "SHA256:Hh3mVkP0aQxT7cYw2LrN9dUe5sJf1oBi8zGtKqXv4Mc",
+      "signer": "alice",
+      "started_at": "2026-12-19T12:13:44Z",
+      "finished_at": "2026-12-19T12:14:11Z",
+      "result": "succeeded",
+      "failed_step": null,
+      "reason": null,
+      "steps": [
+        {
+          "name": "체크아웃",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "파일 동기화",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "Compose 설정 확인",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "이미지 빌드",
+          "seconds": 1,
+          "ok": true
+        },
+        {
+          "name": "배포 전: DB 마이그레이션",
+          "seconds": 1,
+          "ok": true
+        },
+        {
+          "name": "컨테이너 교체·확인",
+          "seconds": 25,
+          "ok": true
+        },
+        {
+          "name": "배포 후: 정적 파일 모으기",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "배포 후: 캐시 비우기",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "이미지 정리",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "접속 확인",
+          "seconds": 0,
+          "ok": true
+        }
+      ],
+      "manual": true
+    },
+    {
+      "id": "1797681248-blog",
+      "stack": "blog",
+      "branch": "main",
+      "commit": "46da6927ae52abbf1b8c6b07cbc101abd1c5ce99",
+      "subject": "글 목록에 태그 필터 추가",
+      "signer_fingerprint": "SHA256:Hh3mVkP0aQxT7cYw2LrN9dUe5sJf1oBi8zGtKqXv4Mc",
+      "signer": "alice",
+      "started_at": null,
+      "finished_at": "2026-12-19T11:54:08Z",
+      "result": "rejected",
+      "failed_step": "이력",
+      "reason": "배포본(1902a9b)의 후속 커밋이 아님",
+      "steps": [],
+      "manual": false
+    },
+    {
+      "id": "1797681124-blog",
+      "stack": "blog",
+      "branch": "main",
+      "commit": "c0740cf50c6436d00de44fb59f4415489b45595a",
+      "subject": "글 목록에 태그 필터 추가",
+      "signer_fingerprint": null,
+      "signer": null,
+      "started_at": null,
+      "finished_at": "2026-12-19T11:52:04Z",
+      "result": "rejected",
+      "failed_step": "서명",
+      "reason": "서명 없음",
+      "steps": [],
+      "manual": false
+    }
+  ]
+}

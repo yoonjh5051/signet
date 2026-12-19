@@ -1,0 +1,81 @@
+{
+  "events": [
+    {
+      "id": "000048",
+      "at": "2026-12-19T11:52:04Z",
+      "severity": "critical",
+      "type": "deploy_rejected",
+      "title": "blog 배포 거부",
+      "detail": "서명 없음 · c0740cf 글 목록에 태그 필터 추가",
+      "stack": "blog",
+      "commit": "c0740cf50c6436d00de44fb59f4415489b45595a",
+      "deploy_id": "1797681124-blog"
+    },
+    {
+      "id": "000049",
+      "at": "2026-12-19T11:53:58Z",
+      "severity": "critical",
+      "type": "non_fast_forward",
+      "title": "blog 강제 푸시 감지",
+      "detail": "c0740cf → 46da692 글 목록에 태그 필터 추가",
+      "stack": "blog",
+      "commit": "46da6927ae52abbf1b8c6b07cbc101abd1c5ce99"
+    },
+    {
+      "id": "000050",
+      "at": "2026-12-19T11:53:58Z",
+      "severity": "info",
+      "type": "commit_seen",
+      "title": "blog 서명 확인",
+      "detail": "alice · 46da692 글 목록에 태그 필터 추가",
+      "stack": "blog",
+      "commit": "46da6927ae52abbf1b8c6b07cbc101abd1c5ce99",
+      "signature": "valid"
+    },
+    {
+      "id": "000051",
+      "at": "2026-12-19T11:54:08Z",
+      "severity": "critical",
+      "type": "deploy_rejected",
+      "title": "blog 배포 거부",
+      "detail": "배포본(1902a9b)의 후속 커밋이 아님 · 46da692 글 목록에 태그 필터 추가",
+      "stack": "blog",
+      "commit": "46da6927ae52abbf1b8c6b07cbc101abd1c5ce99",
+      "deploy_id": "1797681248-blog"
+    },
+    {
+      "id": "000055",
+      "at": "2026-12-19T11:56:16Z",
+      "severity": "info",
+      "type": "commit_seen",
+      "title": "blog 서명 확인",
+      "detail": "alice · 7b061ad 강제 푸시 전 커밋(c0740cf)을 이력에 다시 잇기",
+      "stack": "blog",
+      "commit": "7b061ad59bffa84aadb31d978ba4a7b87d8b36c9",
+      "signature": "valid"
+    },
+    {
+      "id": "000056",
+      "at": "2026-12-19T11:56:39Z",
+      "severity": "info",
+      "type": "deploy_started",
+      "title": "blog 배포 시작",
+      "detail": "7b061ad 강제 푸시 전 커밋(c0740cf)을 이력에 다시 잇기",
+      "stack": "blog",
+      "commit": "7b061ad59bffa84aadb31d978ba4a7b87d8b36c9",
+      "deploy_id": "1797681399-blog"
+    },
+    {
+      "id": "000057",
+      "at": "2026-12-19T11:57:21Z",
+      "severity": "info",
+      "type": "deploy_succeeded",
+      "title": "blog 배포 완료",
+      "detail": "7b061ad 강제 푸시 전 커밋(c0740cf)을 이력에 다시 잇기",
+      "stack": "blog",
+      "commit": "7b061ad59bffa84aadb31d978ba4a7b87d8b36c9",
+      "deploy_id": "1797681399-blog"
+    }
+  ],
+  "cursor": "000057"
+}

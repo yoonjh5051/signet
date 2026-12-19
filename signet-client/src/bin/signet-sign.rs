@@ -1,0 +1,112 @@
+//! `gpg.ssh.program` 에 등록되는 중계 프로그램. git 이 부를 때만 뜬다.
+//!
+//! - `-Y sign …` 은 트레이 앱에 넘긴다. 트레이 앱이 잠금·확인을 처리하고 `ssh-keygen` 으로 서명한다.
+//! - 그 밖의 호출(`find-principals`, `verify` …)은 손대지 않고 `ssh-keygen` 에 그대로 넘긴다.
+//! - `ssh-keygen` 이 암호를 물을 때(`SSH_ASKPASS`)도 이 프로그램이 불린다. 번호표로 트레이 앱에서 받아 답한다.
+
+use std::io::Write;
+use std::process::{exit, Command};
+use std::time::{Duration, Instant};
+
+use signet::ipc::{self, Request, Response};
+use signet::util::{wide, wipe_string};
+use signet::{paths, signlog, sshkey};
+use windows::core::PCWSTR;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
+
+fn main() {
+    if let Ok(nonce) = std::env::var(sshkey::NONCE_ENV) {
+        askpass(nonce);
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    trace(&args);
+    if !signlog::is_sign(&args) {
+        passthrough(&args);
+    }
+    let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    // 암호·확인 창이 터미널 앞으로 나올 수 있게 한다 (이 프로세스는 지금 앞에 있는 터미널에서 왔다).
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    match call_tray(&Request::Sign { cwd, args: args.clone() }) {
+        Ok(Response::Signed { code, stdout, stderr }) => {
+            let _ = std::io::stdout().write_all(stdout.as_bytes());
+            let _ = std::io::stderr().write_all(stderr.as_bytes());
+            exit(code);
+        }
+        Ok(Response::Passthrough) => passthrough(&args),
+        Ok(Response::Denied { message }) | Ok(Response::Error { message }) => {
+            eprintln!("signet: {message}");
+            exit(1);
+        }
+        Ok(_) => {
+            eprintln!("signet: 앱 응답을 처리하지 못했습니다");
+            exit(1);
+        }
+        Err(e) => {
+            eprintln!("signet: 트레이 앱(signet.exe)에 연결하지 못해 서명하지 않았습니다: {e}");
+            exit(1);
+        }
+    }
+}
+
+/// `ssh-keygen` 이 암호를 물을 때. 번호표는 한 번만 쓸 수 있다.
+fn askpass(nonce: String) -> ! {
+    match ipc::call(&Request::Askpass { nonce }) {
+        Ok(Response::Secret { mut value }) => {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(value.as_bytes());
+            let _ = out.write_all(b"\n");
+            let _ = out.flush();
+            wipe_string(&mut value);
+            exit(0);
+        }
+        _ => exit(1),
+    }
+}
+
+/// 트레이 앱에 요청한다. 떠 있지 않으면 띄우고 잠깐 기다린다.
+fn call_tray(req: &Request) -> std::io::Result<Response> {
+    match ipc::call(req) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        other => return other,
+    }
+    start_tray();
+    let started = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        match ipc::call(req) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && started.elapsed() < Duration::from_secs(10) => continue,
+            other => return other,
+        }
+    }
+}
+
+/// 셸을 통해 띄운다 — git 이 준 표준 입출력 핸들을 트레이 앱이 물려받지 않게 하기 위해서다.
+fn start_tray() {
+    let exe = wide(&paths::tray_exe().to_string_lossy());
+    let arg = wide("--background");
+    unsafe {
+        ShellExecuteW(None, windows::core::w!("open"), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+fn passthrough(args: &[String]) -> ! {
+    match Command::new(sshkey::keygen_exe()).args(args).status() {
+        Ok(st) => exit(st.code().unwrap_or(1)),
+        Err(e) => {
+            eprintln!("signet: ssh-keygen을 실행하지 못했습니다: {e}");
+            exit(1);
+        }
+    }
+}
+
+/// `SIGNET_TRACE` 에 파일을 지정하면 git 이 넘긴 인자를 적는다 (동작 확인용, 비밀 값은 적지 않는다).
+fn trace(args: &[String]) {
+    if let Some(path) = std::env::var_os("SIGNET_TRACE") {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{args:?}");
+        }
+    }
+}

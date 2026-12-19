@@ -1,0 +1,8 @@
+[Unit]
+Description=signet 저장소 목록 — 조회 요청이 놓이면 시작
+
+[Path]
+PathExists=/var/lib/signet/state/.repos-refresh
+
+[Install]
+WantedBy=paths.target

@@ -1,0 +1,3 @@
+# 배포를 허락하는 서명 키. 설치 위치: /etc/signet/allowed_signers (root 소유)
+# 형식: <이름> namespaces="git" <키 종류> <공개 키> [설명]
+# 이 파일은 집 LAN 에서 root 로만 고친다.

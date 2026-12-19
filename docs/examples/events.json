@@ -1,0 +1,24 @@
+{
+    "events": [
+        {
+            "id": "000003",
+            "at": "2026-12-19T06:22:41Z",
+            "severity": "warning",
+            "type": "signature_rejected",
+            "title": "blog: 서명 없음",
+            "detail": "7afeb5d README 오타 수정 (관찰 모드 — 배포에는 영향 없음)",
+            "stack": "blog",
+            "commit": "7afeb5d819bf95075ad49c03c5e509343a414158",
+            "signature": "none"
+        },
+        {
+            "id": "000004",
+            "at": "2026-12-19T06:22:54Z",
+            "severity": "info",
+            "type": "daily_summary",
+            "title": "일일 요약 2026-12-19",
+            "detail": "컨테이너 17/18 · 백업 shop-db: ok · 보안 업데이트 0건"
+        }
+    ],
+    "cursor": "000004"
+}

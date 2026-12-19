@@ -1,0 +1,15 @@
+[Unit]
+Description=signet 배포 — 서명이 확인된 커밋을 반영 (enforce 스택만)
+After=docker.service signet-verify.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/signet
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/signet/run.py deploy
+TimeoutStartSec=3000
+KillMode=control-group
+ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

@@ -1,0 +1,367 @@
+//! 서버 창구 조회. 조회와 알림이 기본이고, 쓰는 요청은 이 PC 의 키 등록과 스택 추가·제외·재배포뿐이다.
+//! 키 등록은 계정으로, 스택 요청은 로그인해서 받은 관리 세션(10분, 메모리에만)으로 보낸다. 조회 토큰으로는 아무것도 바꾸지 않는다.
+//!
+//! 스레드 둘이 돈다: 1분마다 상태를 받는 쪽과, `/events` 를 long-poll 로 기다리는 쪽.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use signet::api::{Deploy, DeployList, EnrollRequest, EventBatch, RepoList, SessionRequest, SignerList, StackRequest, Status};
+use signet::cred;
+use signet::http::{self, ApiError, EnrollOutcome, SessionOutcome, StackOutcome};
+use signet::util::{now_unix, parse_utc, Secret};
+
+use crate::app::{post, Msg};
+
+/// 스레드들이 같이 보는 값.
+pub struct Shared {
+    pub base: Mutex<String>,
+    pub token: Mutex<Option<String>>,
+    /// 토큰이나 주소가 바뀔 때마다 늘어난다.
+    pub generation: AtomicU64,
+    pub cursor: Mutex<Option<String>>,
+    pub refresh: AtomicBool,
+}
+
+impl Shared {
+    pub fn new(base: String, cursor: Option<String>) -> Arc<Shared> {
+        // 서버 주소가 없으면 토큰도 없다.
+        let token = if base.is_empty() { None } else { cred::load_token(&base) };
+        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false) })
+    }
+    /// 서버 주소를 바꾼다 (첫 실행 안내에서 입력받았을 때). 그 주소의 토큰을 다시 읽는다.
+    pub fn set_base(&self, base: &str) {
+        let token = if base.is_empty() { None } else { cred::load_token(base) };
+        *self.base.lock().unwrap() = base.to_string();
+        *self.token.lock().unwrap() = token;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn has_token(&self) -> bool {
+        self.token.lock().unwrap().is_some()
+    }
+    pub fn set_token(&self, token: Option<String>) {
+        *self.token.lock().unwrap() = token;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn request_refresh(&self) {
+        self.refresh.store(true, Ordering::SeqCst);
+    }
+    fn target(&self) -> (String, Option<String>, u64) {
+        (self.base.lock().unwrap().clone(), self.token.lock().unwrap().clone(), self.generation.load(Ordering::SeqCst))
+    }
+}
+
+/// `d` 동안 쉬되, 토큰이 바뀌거나 새로 고침 요청이 오면 바로 깬다.
+fn nap(shared: &Shared, generation: u64, d: Duration, wake_on_refresh: bool) {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
+        if shared.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        if wake_on_refresh && shared.refresh.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+pub fn start(shared: Arc<Shared>) {
+    let s = shared.clone();
+    std::thread::spawn(move || status_loop(s));
+    std::thread::spawn(move || events_loop(shared));
+}
+
+fn status_loop(shared: Arc<Shared>) {
+    loop {
+        let (base, token, generation) = shared.target();
+        let Some(token) = token else {
+            nap(&shared, generation, Duration::from_secs(3600), false);
+            continue;
+        };
+        let status = http::get_json::<Status>(&base, "/status", &token, 20_000);
+        let ok = status.is_ok();
+        let unauthorized = matches!(status, Err(ApiError::Unauthorized));
+        post(Msg::Status(status.map(Box::new)));
+        if ok {
+            if let Ok(s) = http::get_json::<SignerList>(&base, "/signers", &token, 20_000) {
+                post(Msg::Signers(s.signers));
+            }
+            if let Ok(d) = http::get_json::<DeployList>(&base, "/deploys?limit=50", &token, 20_000) {
+                post(Msg::Deploys(d.deploys));
+            }
+        }
+        if unauthorized {
+            // 토큰이 바뀔 때까지 다시 묻지 않는다.
+            nap(&shared, generation, Duration::from_secs(86400), false);
+        } else {
+            nap(&shared, generation, Duration::from_secs(if ok { 60 } else { 30 }), true);
+        }
+    }
+}
+
+fn events_loop(shared: Arc<Shared>) {
+    let mut backoff = 5u64;
+    // 앱을 켠 뒤 첫 응답은 꺼져 있던 동안의 사건일 수 있다.
+    let mut first = true;
+    loop {
+        let (base, token, generation) = shared.target();
+        let Some(token) = token else {
+            nap(&shared, generation, Duration::from_secs(3600), false);
+            continue;
+        };
+        let since = shared.cursor.lock().unwrap().clone();
+        let path = match &since {
+            Some(c) => format!("/events?wait=25&since={c}"),
+            None => "/events?wait=25".to_string(),
+        };
+        let started = Instant::now();
+        // 시간 제한은 wait + 10초 이상.
+        match http::get_json::<EventBatch>(&base, &path, &token, 40_000) {
+            Ok(batch) => {
+                backoff = 5;
+                let empty = batch.events.is_empty();
+                if let Some(c) = &batch.cursor {
+                    // 서버 기록이 초기화돼 cursor 가 작아져도 받은 값으로 덮어쓴다.
+                    *shared.cursor.lock().unwrap() = Some(c.clone());
+                }
+                post(Msg::Events { events: batch.events, cursor: batch.cursor, backlog: first && since.is_some() });
+                first = false;
+                // 기다리지 않고 바로 빈 응답이 왔으면 서버의 대기 자리가 찬 것이다.
+                if empty && since.is_some() && started.elapsed() < Duration::from_secs(2) {
+                    nap(&shared, generation, Duration::from_secs(1), false);
+                }
+            }
+            Err(ApiError::Unauthorized) => {
+                post(Msg::EventsFailed(ApiError::Unauthorized));
+                nap(&shared, generation, Duration::from_secs(86400), false);
+            }
+            Err(e) => {
+                post(Msg::EventsFailed(e));
+                nap(&shared, generation, Duration::from_secs(backoff), false);
+                backoff = (backoff * 2).min(300);
+            }
+        }
+    }
+}
+
+/// 배포 기록 하나를 로그와 함께 받는다 (`GET /deploys/{id}`). 읽기만 하고 서버에 시키는 것은 없다.
+/// `id` 는 부른 쪽에서 주소에 넣어도 되는 글자인지 확인한 것이어야 한다.
+pub fn fetch_deploy(shared: Arc<Shared>, id: String) {
+    std::thread::spawn(move || {
+        let (base, token, _) = shared.target();
+        let result = match token {
+            Some(token) => http::get_json::<Deploy>(&base, &format!("/deploys/{id}"), &token, 20_000).map(Box::new).map_err(|e| e.message()),
+            None => Err("서버에 등록돼 있지 않습니다".to_string()),
+        };
+        post(Msg::DeployLog { id, result });
+    });
+}
+
+pub enum EnrollResult {
+    Accepted { name: String },
+    OtpRequired,
+    /// 서버가 준 오류 코드.
+    Rejected(String),
+    Failed(String),
+}
+
+/// 이 PC 의 공개 키를 등록하고 조회 토큰을 받는다 (별도 스레드).
+/// 비밀번호와 OTP 는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
+pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Option<String>, public_key: String, name: String) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let req = EnrollRequest { username: &username, password: password.expose(), otp: otp.as_deref(), public_key: &public_key, name: &name };
+        let mut body = match serde_json::to_vec(&req) {
+            Ok(b) => b,
+            Err(e) => return post(Msg::Enroll(EnrollResult::Failed(e.to_string()))),
+        };
+        let outcome = http::post_signer(&base, &body);
+        body.iter_mut().for_each(|b| *b = 0);
+        drop(password);
+        match outcome {
+            Ok(EnrollOutcome::Accepted(a)) => {
+                let Some(mut token) = a.token else {
+                    return post(Msg::Enroll(EnrollResult::Failed("서버 응답에 토큰이 없습니다".into())));
+                };
+                if let Err(e) = cred::save_token(&base, &token) {
+                    return post(Msg::Enroll(EnrollResult::Failed(e)));
+                }
+                shared.set_token(Some(token.clone()));
+                post(Msg::Enroll(EnrollResult::Accepted { name }));
+                // 등록은 몇 초 안에 반영된다. 목록에 지문이 보일 때까지 2초 간격으로 최대 30초 확인한다.
+                let mut visible = false;
+                if let Some(fp) = a.fingerprint {
+                    for _ in 0..15 {
+                        std::thread::sleep(Duration::from_secs(2));
+                        if let Ok(list) = http::get_json::<SignerList>(&base, "/signers", &token, 15_000) {
+                            if list.signers.iter().any(|s| s.fingerprint == fp) {
+                                post(Msg::Signers(list.signers));
+                                visible = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                signet::util::wipe_string(&mut token);
+                post(Msg::EnrollVisible(visible));
+            }
+            Ok(EnrollOutcome::Rejected(_, code)) if code == "otp_required" => post(Msg::Enroll(EnrollResult::OtpRequired)),
+            Ok(EnrollOutcome::Rejected(_, code)) => post(Msg::Enroll(EnrollResult::Rejected(code))),
+            Err(e) => post(Msg::Enroll(EnrollResult::Failed(e.message()))),
+        }
+    });
+}
+
+/// 등록 오류 코드를 사람이 읽을 말로.
+pub fn enroll_error_text(code: &str) -> String {
+    match code {
+        "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
+        "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
+        "invalid_key" => "등록할 수 없는 키입니다. ed25519 키만 등록할 수 있습니다.".into(),
+        "invalid_name" => "기기 이름은 영문, 숫자, . _ - 만 쓸 수 있습니다 (32자 이내).".into(),
+        "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
+        "rate_limited" => "시도 횟수를 넘었습니다. 10분 후 다시 시도하세요.".into(),
+        "not_found" => "서버에서 키 등록이 꺼져 있습니다.".into(),
+        "unavailable" => "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.".into(),
+        other => format!("등록하지 못했습니다 ({other})."),
+    }
+}
+
+pub enum SessionResult {
+    /// 로그인됐다. 세션은 메모리에만 둔다.
+    Ok { session: Secret, expires_in: u64 },
+    OtpRequired,
+    /// 서버가 준 오류 코드.
+    Rejected(String),
+    Failed(String),
+}
+
+/// 로그인해서 관리 세션을 받는다 (`POST /session`, 별도 스레드).
+/// 비밀번호와 OTP 는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
+pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: Option<String>) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let req = SessionRequest { username: &username, password: password.expose(), otp: otp.as_deref() };
+        let mut body = match serde_json::to_vec(&req) {
+            Ok(b) => b,
+            Err(e) => return post(Msg::Session(SessionResult::Failed(e.to_string()))),
+        };
+        let outcome = http::post_session(&base, &body);
+        body.iter_mut().for_each(|b| *b = 0);
+        if let Some(o) = &mut otp {
+            signet::util::wipe_string(o);
+        }
+        drop(password);
+        post(Msg::Session(match outcome {
+            Ok(SessionOutcome::Accepted(a)) => match a.session {
+                Some(s) if !s.is_empty() => SessionResult::Ok { session: Secret::new(s), expires_in: a.expires_in.unwrap_or(600) },
+                _ => SessionResult::Failed("서버 응답에 세션이 없습니다".into()),
+            },
+            Ok(SessionOutcome::Rejected(_, code)) if code == "otp_required" => SessionResult::OtpRequired,
+            Ok(SessionOutcome::Rejected(_, code)) => SessionResult::Rejected(code),
+            Err(e) => SessionResult::Failed(e.message()),
+        }));
+    });
+}
+
+/// 세션을 끝낸다 (`POST /session/end`). 창을 닫을 때 부르고, 결과는 기다리지 않는다.
+pub fn end_session(shared: Arc<Shared>, session: Secret) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let _ = http::post_with_session(&base, "/session/end", session.expose(), b"{}");
+    });
+}
+
+/// 저장소 목록을 받는다 (`GET /repos`, 조회 토큰).
+/// 로그인하면 서버가 목록을 새로 받아 오므로, `fetched_at` 이 로그인 시각(`since`) 이후가 될 때까지
+/// 1초 간격으로 최대 15초 다시 묻는다. 그래도 안 바뀌면 있는 목록을 그대로 쓴다.
+pub fn fetch_repos(shared: Arc<Shared>, since: i64) {
+    std::thread::spawn(move || {
+        let (base, token, _) = shared.target();
+        let Some(token) = token else {
+            return post(Msg::Repos(Err("서버에 등록돼 있지 않습니다".to_string())));
+        };
+        let deadline = now_unix() + 15;
+        let mut last: Result<Box<RepoList>, String> = Err("저장소 목록을 받지 못했습니다".to_string());
+        loop {
+            match http::get_json::<RepoList>(&base, "/repos", &token, 15_000) {
+                Ok(list) => {
+                    let fresh = list.fetched_at.as_deref().and_then(parse_utc).is_some_and(|t| t >= since);
+                    last = Ok(Box::new(list));
+                    if fresh {
+                        break;
+                    }
+                }
+                Err(ApiError::Unauthorized) => {
+                    last = Err(ApiError::Unauthorized.message());
+                    break;
+                }
+                Err(e) => last = last.or(Err(e.message())),
+            }
+            if now_unix() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        post(Msg::Repos(last));
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum StackOp {
+    Add,
+    Remove,
+    Redeploy,
+}
+
+pub enum StackResult {
+    /// 접수됐다(202). 결과는 사건으로 온다.
+    Accepted,
+    /// 서버가 준 오류 코드.
+    Rejected(String),
+    Failed(String),
+}
+
+/// 스택 등록·제외·재배포 요청을 관리 세션으로 보낸다 (별도 스레드).
+pub fn stack_request(shared: Arc<Shared>, op: StackOp, session: Secret, name: String, repo: Option<String>, branch: Option<String>) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let req = StackRequest { name: &name, repo: repo.as_deref(), branch: branch.as_deref() };
+        let body = match serde_json::to_vec(&req) {
+            Ok(b) => b,
+            Err(e) => return post(Msg::StackRequest(StackResult::Failed(e.to_string()))),
+        };
+        let path = match op {
+            StackOp::Add => "/stacks",
+            StackOp::Remove => "/stacks/remove",
+            StackOp::Redeploy => "/stacks/redeploy",
+        };
+        let outcome = http::post_with_session(&base, path, session.expose(), &body);
+        drop(session);
+        post(Msg::StackRequest(match outcome {
+            Ok(StackOutcome::Accepted) => StackResult::Accepted,
+            Ok(StackOutcome::Rejected(_, code)) => StackResult::Rejected(code),
+            Err(e) => StackResult::Failed(e.message()),
+        }));
+    });
+}
+
+/// 로그인·스택 요청의 오류 코드를 사람이 읽을 말로.
+pub fn stack_error_text(code: &str) -> String {
+    match code {
+        "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
+        "otp_required" => "OTP 코드를 입력하세요.".into(),
+        "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
+        "otp_setup_required" => "이 계정은 OTP가 꺼져 있습니다. 스택 관리는 OTP를 켠 계정만 할 수 있습니다. 계정 관리에서 OTP를 켠 뒤 다시 로그인하세요.".into(),
+        "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),
+        "invalid_name" => "스택 이름은 영문 소문자, 숫자, - 만 쓸 수 있습니다 (32자 이내, 첫 글자는 영문이나 숫자).".into(),
+        "invalid_repo" => "등록할 수 없는 저장소입니다. 목록에서 다시 고르세요.".into(),
+        "invalid_branch" => "브랜치 이름을 확인하세요.".into(),
+        "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
+        "rate_limited" => "시도 횟수를 넘었습니다. 10분 후 다시 시도하세요.".into(),
+        "not_found" => "서버에서 스택 관리가 꺼져 있습니다.".into(),
+        "unavailable" | "not_ready" => "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.".into(),
+        other => format!("요청하지 못했습니다 ({other})."),
+    }
+}

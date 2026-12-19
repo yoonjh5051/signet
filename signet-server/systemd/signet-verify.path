@@ -1,0 +1,8 @@
+[Unit]
+Description=signet 검증 — 감시가 새 커밋을 넘기면 시작
+
+[Path]
+PathExistsGlob=/var/lib/signet/pending/*.json
+
+[Install]
+WantedBy=paths.target

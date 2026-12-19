@@ -1,0 +1,10 @@
+[Unit]
+Description=signet 감시 — 1분마다
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

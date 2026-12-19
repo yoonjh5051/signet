@@ -1,0 +1,162 @@
+//! 키 다루기. 암호화·서명은 직접 구현하지 않고 Windows 의 OpenSSH(`ssh-keygen.exe`)에 맡긴다.
+//!
+//! 암호는 명령줄 인자로 넘기지 않는다. `SSH_ASKPASS` 로 중계 프로그램을 지정하고,
+//! 중계 프로그램이 한 번만 쓸 수 있는 번호표(nonce)로 트레이 앱에서 암호를 받아 간다.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use crate::paths;
+use crate::util::run_hidden;
+
+pub const NONCE_ENV: &str = "SIGNET_ASKPASS_NONCE";
+
+pub fn keygen_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join("OpenSSH").join("ssh-keygen.exe")
+}
+
+/// 공개 키 파일 경로.
+pub fn pub_path(key: &str) -> String {
+    if key.to_lowercase().ends_with(".pub") {
+        key.to_string()
+    } else {
+        format!("{key}.pub")
+    }
+}
+
+/// 개인 키 파일 경로.
+pub fn priv_path(key: &str) -> String {
+    if key.to_lowercase().ends_with(".pub") {
+        key[..key.len() - 4].to_string()
+    } else {
+        key.to_string()
+    }
+}
+
+/// 두 경로가 같은 키를 가리키는지 (`.pub` 유무, 구분자, 대소문자 무시).
+pub fn same_key(a: &str, b: &str) -> bool {
+    let canon = |p: &str| {
+        let p = priv_path(p);
+        let full = std::fs::canonicalize(&p).map(|c| c.to_string_lossy().to_string()).unwrap_or(p);
+        paths::normalize(full.trim_start_matches(r"\\?\"))
+    };
+    !a.is_empty() && !b.is_empty() && canon(a) == canon(b)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KeyInfo {
+    /// `SHA256:…`
+    pub fingerprint: String,
+    /// `ssh-ed25519` 등.
+    pub key_type: String,
+    pub comment: String,
+    /// `.pub` 파일의 한 줄. 서버에 등록할 때 보낸다.
+    pub public_line: String,
+}
+
+/// 공개 키 파일에서 지문과 종류를 읽는다.
+pub fn key_info(key: &str) -> Result<KeyInfo, String> {
+    let pubfile = pub_path(key);
+    let text = std::fs::read_to_string(&pubfile).map_err(|_| format!("공개 키 파일을 읽지 못했습니다: {pubfile}"))?;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or("").to_string();
+    let mut parts = line.splitn(3, ' ');
+    let key_type = parts.next().unwrap_or("").to_string();
+    let _blob = parts.next().unwrap_or("");
+    let comment = parts.next().unwrap_or("").to_string();
+    if key_type.is_empty() || _blob.is_empty() {
+        return Err("공개 키 파일의 형식이 올바르지 않습니다".into());
+    }
+    let out = run_hidden(Command::new(keygen_exe()).args(["-l", "-E", "sha256", "-f", &pubfile])).map_err(|e| format!("ssh-keygen을 실행하지 못했습니다: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let fp = String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1).unwrap_or("").to_string();
+    if !fp.starts_with("SHA256:") {
+        return Err("지문을 읽지 못했습니다".into());
+    }
+    Ok(KeyInfo { fingerprint: fp, key_type, comment, public_line: line })
+}
+
+/// 서버가 받는 키 종류인지.
+pub fn accepted_type(key_type: &str) -> bool {
+    matches!(key_type, "ssh-ed25519" | "sk-ssh-ed25519@openssh.com")
+}
+
+fn with_askpass(mut cmd: Command, nonce: &str) -> Command {
+    cmd.env("SSH_ASKPASS", paths::relay_exe())
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env(NONCE_ENV, nonce)
+        // 에이전트에 올라가 있는 키로 암호 없이 서명되는 일이 없게 한다.
+        .env_remove("SSH_AUTH_SOCK");
+    cmd
+}
+
+/// 암호가 맞는지 확인한다: 개인 키를 열어 공개 키를 뽑아 본다.
+pub fn check_passphrase(key: &str, nonce: &str) -> Result<bool, String> {
+    let mut cmd = Command::new(keygen_exe());
+    cmd.args(["-y", "-f", &priv_path(key)]);
+    let out = run_hidden(&mut with_askpass(cmd, nonce)).map_err(|e| format!("ssh-keygen을 실행하지 못했습니다: {e}"))?;
+    if out.status.success() {
+        return Ok(true);
+    }
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    if is_wrong_passphrase(&err) {
+        Ok(false)
+    } else {
+        Err(err.trim().to_string())
+    }
+}
+
+/// 암호 없이 열리는 키인지.
+pub fn has_no_passphrase(key: &str) -> bool {
+    let mut cmd = Command::new(keygen_exe());
+    cmd.args(["-y", "-P", "", "-f", &priv_path(key)]);
+    cmd.env_remove("SSH_ASKPASS");
+    run_hidden(&mut cmd).map(|o| o.status.success()).unwrap_or(false)
+}
+
+pub fn is_wrong_passphrase(stderr: &str) -> bool {
+    stderr.contains("incorrect passphrase")
+}
+
+/// git 이 넘긴 인자 그대로 서명한다. 암호는 번호표로 받아 간다.
+pub fn sign(args: &[String], cwd: &Path, nonce: &str) -> std::io::Result<Output> {
+    let mut cmd = Command::new(keygen_exe());
+    cmd.args(args).current_dir(cwd);
+    run_hidden(&mut with_askpass(cmd, nonce))
+}
+
+/// 새 ed25519 키를 만든다. 암호는 번호표로 받아 간다(두 번 묻는다).
+pub fn generate(key: &str, comment: &str, nonce: &str) -> Result<(), String> {
+    if Path::new(key).exists() || Path::new(&pub_path(key)).exists() {
+        return Err("같은 이름의 키 파일이 이미 있습니다".into());
+    }
+    if let Some(dir) = Path::new(key).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut cmd = Command::new(keygen_exe());
+    cmd.args(["-q", "-t", "ed25519", "-C", comment, "-f", key]);
+    let out = run_hidden(&mut with_askpass(cmd, nonce)).map_err(|e| format!("ssh-keygen을 실행하지 못했습니다: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        assert_eq!(pub_path("C:/k/git_signing"), "C:/k/git_signing.pub");
+        assert_eq!(pub_path("C:/k/git_signing.pub"), "C:/k/git_signing.pub");
+        assert_eq!(priv_path("C:/k/git_signing.pub"), "C:/k/git_signing");
+        assert!(same_key("C:/k/Git_Signing.pub", r"c:\k\git_signing"));
+        assert!(!same_key("C:/k/a", "C:/k/b"));
+        assert!(!same_key("", ""));
+        assert!(accepted_type("ssh-ed25519") && !accepted_type("ssh-rsa"));
+    }
+}

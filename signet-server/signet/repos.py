@@ -1,0 +1,72 @@
+"""저장소 목록: gh-token 주인의 저장소와 브랜치를 조회해 기록 파일로 남긴다.
+
+root 로, 요청이 있을 때만 돈다(state/.repos-refresh 가 놓이면). 조회 창구가 이 파일을 내보내고,
+앱은 여기서 저장소·브랜치를 골라 스택 추가를 요청한다.
+
+브랜치 목록은 토큰에 Contents 읽기 권한이 있는 저장소만 나온다. 없으면 branches 는 null 이고
+앱은 default_branch 를 쓴다.
+"""
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+from . import common as c
+
+MARK = f"{c.STATE}/.repos-refresh"
+MAX_REPOS = 300
+
+
+def fetch():
+    owner = c.gh_owner(refresh=False)
+    repos, page = [], 1
+    while len(repos) < MAX_REPOS:
+        got = c.gh_get(f"user/repos?per_page=100&affiliation=owner&sort=pushed&page={page}")
+        if not isinstance(got, list):
+            return None if page == 1 else repos
+        repos += got
+        if len(got) < 100:
+            break
+        page += 1
+    out = []
+    for r in repos:
+        full = r.get("full_name") or ""
+        if "/" not in full or r.get("archived") or r.get("disabled"):
+            continue
+        if owner and full.split("/")[0].lower() != owner.lower():
+            continue
+        out.append({"name": r.get("name"), "full_name": full, "private": bool(r.get("private")),
+                    "default_branch": r.get("default_branch"), "pushed_at": r.get("pushed_at"),
+                    "description": (r.get("description") or "")[:200] or None})
+
+    def branches(item):
+        got = c.gh_get(f"repos/{item['full_name']}/branches?per_page=100")
+        if isinstance(got, list):
+            names = [b.get("name") for b in got if isinstance(b.get("name"), str)]
+            d = item["default_branch"]
+            item["branches"] = sorted(names, key=lambda n: (n != d, n))
+        else:
+            item["branches"] = None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        list(ex.map(branches, out))
+    return out
+
+
+def main():
+    try:
+        os.unlink(MARK)
+    except OSError:
+        pass
+    repos = fetch()
+    if repos is None:
+        c.write_json(f"{c.STATE}/repos.json",
+                     {"fetched_at": c.now(), "owner": c.gh_owner(), "error": "unavailable",
+                      "repos": []})
+        print("저장소 목록 조회 실패 (gh-token 확인)", file=sys.stderr)
+        return 1
+    c.write_json(f"{c.STATE}/repos.json",
+                 {"fetched_at": c.now(), "owner": c.gh_owner(), "error": None, "repos": repos})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

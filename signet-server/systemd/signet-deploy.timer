@@ -1,0 +1,10 @@
+[Unit]
+Description=signet 배포 — 30초마다 확인
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=30
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

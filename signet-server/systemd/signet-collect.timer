@@ -1,0 +1,10 @@
+[Unit]
+Description=signet 수집 — 1분마다
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,546 @@
+# signet 운영 창구 — 인터페이스 (v0.5, 2026-12-19)
+
+> 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
+
+서버 쪽(`signet-server`)이 **구현되어 돌고 있는 상태**를 적은 문서다. v0.1 초안과 달라진 점은 맨 아래에 있다.
+실제 응답을 그대로 떠 놓은 파일이 [examples/](examples/) 에 있다.
+
+## 1. 전체 그림
+
+- 창구는 **조회만** 한다. 쓰기는 딱 하나, **이 PC 의 서명 키 등록**(5절)뿐이고 계정 확인을 거친다. 그 외의 GET·HEAD 가 아닌 요청은 405.
+- 서버는 지금 **관찰 모드**(`mode: "observe"`)다. 서명을 판정해 기록할 뿐이고, 배포는 아직 GitHub 러너가 한다. 서명이 없어도 배포는 된다.
+- 나중에 `mode` 가 `"enforce"` 로 바뀌면 서명된 커밋만 배포된다. 응답 형식은 그대로 두고 값만 늘어난다(3.5절).
+
+## 2. 접속
+
+| 항목 | 값 |
+|---|---|
+| 기준 주소 | `https://example.com/ops/v1` |
+| 인증 | `Authorization: Bearer <토큰>` — 조회 요청 전부에 필요. 토큰은 키 등록(5절)의 응답으로 받는다 |
+| 토큰 형식 | `sgt_` + 43자 (영문·숫자·`-`·`_`). 기기마다 하나, 서버에는 해시만 저장 |
+| 응답 | `application/json; charset=utf-8`, `Cache-Control: no-store` |
+| 시각 | 모두 UTC, `2026-12-19T06:22:15Z` 형식 |
+
+| 상태 코드 | 뜻 | 본문 |
+|---|---|---|
+| 200 | 정상 | 아래 각 절 |
+| 401 | 토큰 없음·틀림·폐기됨 (0.5초 늦게 응답) | `{"error": "unauthorized"}` |
+| 404 | 없는 경로·없는 id | `{"error": "not_found"}` |
+| 405 | GET/HEAD 가 아님 | 본문 없음 (엣지가 응답) |
+| 503 | 서버가 아직 첫 수집 전 | `{"error": "not_ready"}` |
+| 502 | 창구가 내려가 있음 | 엣지가 응답 (JSON 아님) |
+
+토큰은 서명 키와 무관하다. 토큰이 새어도 읽기만 가능하다. Windows 자격 증명 관리자(Credential Manager)에 저장하고 파일·로그에 남기지 않는다.
+
+## 3. 조회
+
+### 3.1 `GET /status`
+
+서버가 1분마다 다시 만드는 전체 상태. 예: [examples/status.json](examples/status.json)
+
+```json
+{
+  "generated_at": "2026-12-19T06:23:17Z",
+  "server_version": {"commit": "295ca108…", "dirty": true, "installed_at": "2026-12-19T06:22:06Z"},
+  "mode": "observe",
+  "stacks": [
+    {
+      "name": "shop",
+      "repo": "octocat/shop",
+      "branch": "main",
+      "mode": "observe",
+      "deployed_commit": "61b891eb9e7ce0da28826b9c1bca5fc0fd280662",
+      "deployed_at": null,
+      "github_tip": "61b891eb9e7ce0da28826b9c1bca5fc0fd280662",
+      "github_tip_subject": "README 오타 수정",
+      "github_tip_seen_at": "2026-12-19T06:22:15Z",
+      "signature": {"status": "none", "principal": null, "fingerprint": null, "kind": null},
+      "ci": {"state": "passed", "total": 4},
+      "in_sync": true,
+      "state": "idle"
+    }
+  ],
+  "containers": {"running": 17, "total": 18, "unhealthy": []},
+  "host": {
+    "disk": [{"mount": "/", "used_pct": 41, "free_gb": 212}],
+    "reboot_required": false,
+    "updates": {"pending": 4, "security": 0},
+    "cert_expires_at": "2027-02-20T09:00:00Z",
+    "ups": {"status": "online", "low_battery": false, "charge_pct": 100, "runtime_s": 2700},
+    "ssh_banned": []
+  },
+  "backups": {"shop-db": {"last_ok_at": "2026-12-18T19:30:09Z", "last_result": "ok"}}
+}
+```
+
+| 필드 | 값 | 설명 |
+|---|---|---|
+| `generated_at` | 시각 | 3분 넘게 지났으면 서버의 수집이 멈춘 것 → 앱에서 "정보가 오래됨" 표시 |
+| `server_version` | 객체 | 설치된 `signet-server` 의 커밋. `dirty` 는 커밋되지 않은 상태로 설치됐다는 뜻 |
+| `stacks[].name` | `shop`, `shop-dev`, `blog` | 늘어날 수 있다 |
+| `stacks[].deployed_commit` | 40자 또는 `null` | 지금 서버에 배포된 커밋. 알 수 없으면 `null` |
+| `stacks[].deployed_at` | 시각 또는 `null` | 창구가 배포본 변화를 본 시각. 창구 설치 전의 배포는 `null` |
+| `stacks[].github_tip` | 40자 또는 `null` | GitHub 브랜치의 끝 커밋 (서버가 마지막으로 본 것) |
+| `stacks[].signature.status` | `valid` / `untrusted` / `none` | 허용 키의 서명 / 서명은 있으나 허용되지 않은 키 / 서명 없음 |
+| `stacks[].signature.principal` | 문자열 또는 `null` | `valid` 일 때 허용 목록의 이름 |
+| `stacks[].signature.fingerprint` | `SHA256:…` 또는 `null` | 서명한 키의 지문 (`untrusted` 일 때도 채워질 수 있다) |
+| `stacks[].signature.kind` | `ssh` / `pgp` / `null` | `pgp` 는 GitHub 웹에서 만든 커밋 등 — 항상 `untrusted` |
+| `stacks[].ci.state` | `passed` / `failed` / `pending` / `none` / `unknown` | GitHub 의 검사 결과 요약. 참고용이며 보안 판단 근거가 아니다 |
+| `remote_stacks.enabled` | bool | 원격 스택 추가(6절)가 켜져 있는지 |
+| `remote_stacks.owner` | 문자열/null | 추가할 수 있는 저장소의 소유자 |
+| `remote_stacks.templates` | 배열 | 고를 수 있는 배포 절차 |
+| `stacks[].managed` | bool | 원격으로 추가한 스택이면 true |
+| `stacks[].deploy_key` | 문자열/null | 서버가 아직 저장소를 읽지 못한 원격 추가 스택의 배포 키(공개 키). GitHub 에 등록해야 한다 |
+| `stacks[].in_sync` | bool | `deployed_commit == github_tip` |
+| `stacks[].mode` | enum | 스택별 `observe` / `enforce` (v0.4). `enforce` 는 signet 이 직접 배포 |
+| `stacks[].state` | enum | `idle`(일치) / `pending`(배포 대기·CI 대기) / `deploying` / `failed` / `rejected` / `skipped` / `waiting_repo`(배포 키 미등록 등으로 저장소를 아직 읽지 못함) |
+| `stacks[].last_deploy` | 객체/null | `{id, commit, result, failed_step, reason, finished_at}` — signet 의 마지막 판정 |
+| `stacks[].deploying` | bool | 지금 배포 중 |
+| `stacks[].waiting_ci` | 문자열/null | CI 를 기다리는 중이면 그 상태(`pending`/`none`/`unknown`) |
+| `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
+| `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
+| `host.updates` | 숫자 또는 `null` | 1시간마다 갱신 |
+| `backups.<이름>.last_result` | `ok` / `stale` | `stale` = 26시간 넘게 새 백업 없음 |
+
+### 3.2 `GET /deploys?limit=20`
+
+최근 배포 기록, 최신이 먼저. `limit` 1~200. 지금은 비어 있다: `{"deploys": []}`
+
+관찰 모드에서는 배포본 커밋이 바뀐 것을 본 기록만 쌓인다.
+
+```json
+{"deploys": [{
+  "id": "1797661500-shop-dev", "stack": "shop-dev", "branch": "dev",
+  "commit": "fb08465e…(40자)", "subject": "커밋 제목 또는 null",
+  "signer_fingerprint": "SHA256:… 또는 null",
+  "started_at": null, "finished_at": "2026-12-19T07:05:00Z",
+  "result": "observed", "failed_step": null
+}]}
+```
+
+`result`:
+
+| 값 | 뜻 |
+|---|---|
+| `observed` | 관찰 모드 스택에서 배포본 커밋이 바뀐 것을 봄(배포는 러너가 함) |
+| `succeeded` | signet 이 배포했고 모든 단계 통과 |
+| `failed` | 배포 단계 하나가 실패 — `failed_step` 에 단계 이름 |
+| `rejected` | 서명 없음·모르는 키·되돌린 이력이라 배포하지 않음 — `failed_step` 은 `서명` 또는 `이력` |
+| `skipped` | CI 실패·시간 초과, 또는 CI 가 돌지 않는 변경이라 배포하지 않음 |
+
+signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
+
+```json
+{"id": "1797668000-blog", "stack": "blog", "branch": "main",
+ "commit": "…(40자)", "subject": "커밋 제목", "signer_fingerprint": "SHA256:…", "signer": "alice",
+ "started_at": "2026-12-19T09:00:00Z", "finished_at": "2026-12-19T09:03:10Z",
+ "result": "failed", "failed_step": "헬스체크", "reason": "헬스체크 단계 실패",
+ "steps": [{"name": "체크아웃", "seconds": 1, "ok": true},
+           {"name": "이미지 빌드", "seconds": 95, "ok": true},
+           {"name": "헬스체크", "seconds": 150, "ok": false}],
+ "manual": false}
+```
+
+`manual: true` 는 서버에서 root 가 손으로 돌린 배포(되돌리기 포함)다.
+
+### 3.3 `GET /deploys/{id}`
+
+기록 하나. 목록의 항목에 `log`(문자열 또는 null)가 붙는다 — 배포 기록의 끝 60KB, 줄마다 `HH:MM:SS` 로 시작하고 단계 경계는 `── 단계 이름` 줄이다.
+
+### 3.4 `GET /signers`
+
+서버가 배포를 허락하는 키 목록. 지금은 비어 있다: `{"signers": []}`
+
+```json
+{"signers": [{"principal": "alice", "key_type": "ssh-ed25519",
+              "fingerprint": "SHA256:…", "comment": "git-signing"}]}
+```
+
+앱은 **내 키의 지문이 이 목록에 있는지** 보여 주면 된다. 없으면 "이 PC 의 키가 서버에 등록되지 않음".
+
+### 3.5 나중에 늘어날 값
+
+형식은 유지하고 값만 늘린다. 앱은 **모르는 필드는 무시하고, 모르는 enum 값은 "알 수 없음"으로 표시**해야 한다(오류로 처리하지 않는다).
+
+## 4. 알림 — `GET /events`
+
+| 파라미터 | 기본 | 설명 |
+|---|---|---|
+| `since` | 없음 | 마지막으로 받은 `cursor`. 그 뒤의 사건만 온다 |
+| `wait` | 25 | 새 사건이 없을 때 기다릴 최대 초 (0~25). 0 이면 바로 응답 |
+| `limit` | 100 | 한 번에 받을 최대 개수 (1~500) |
+
+응답은 항상 `{"events": [...], "cursor": "…"}`. 예: [examples/events.json](examples/events.json)
+
+```json
+{
+  "events": [
+    {
+      "id": "000003",
+      "at": "2026-12-19T06:22:41Z",
+      "severity": "warning",
+      "type": "signature_rejected",
+      "title": "blog: 서명 없음",
+      "detail": "7afeb5d README 오타 수정 (관찰 모드 — 배포에는 영향 없음)",
+      "stack": "blog",
+      "commit": "7afeb5d819bf95075ad49c03c5e509343a414158",
+      "signature": "none"
+    },
+    {
+      "id": "000004",
+      "at": "2026-12-19T06:22:54Z",
+      "severity": "info",
+      "type": "daily_summary",
+      "title": "일일 요약 2026-12-19",
+      "detail": "컨테이너 17/18 · 백업 shop-db: ok · 보안 업데이트 0건"
+    }
+  ],
+  "cursor": "000004"
+}
+```
+
+### 받는 순서
+
+1. **처음 연결**(`since` 없이): `{"events": [], "cursor": "000004"}` — 과거 사건은 주지 않고 지금 위치만 알려 준다. 바로 응답한다.
+2. 받은 `cursor` 를 저장하고 `GET /events?since=<cursor>` 를 반복한다.
+3. 새 사건이 있으면 바로, 없으면 최대 `wait` 초 뒤에 `events: []` 와 같은 `cursor` 로 응답한다. 새 사건은 생긴 뒤 1초 안에 전달된다.
+4. 응답을 받으면 `cursor` 를 갱신하고 곧바로 다시 요청한다. 오류(네트워크, 5xx)면 5초 → 10초 → … 최대 5분으로 간격을 늘려 재시도한다. 401 은 재시도하지 말고 "토큰 확인 필요"로 표시한다.
+5. 앱을 껐다 켠 뒤에는 저장해 둔 `cursor` 로 이어 받는다. 꺼져 있던 동안의 사건이 한꺼번에 온다 — 개별 알림 대신 "N건" 요약을 권한다.
+
+### 규칙
+
+- `id` 는 6자리 숫자 문자열이고 1씩 늘어난다. **문자열로 비교**한다.
+- `cursor` 가 내가 보낸 `since` 보다 **작으면** 서버 기록이 초기화된 것이다. 이때 서버는 최근 사건을 처음부터 다시 준다. 앱은 받은 `cursor` 로 덮어쓰면 된다.
+- 서버는 최근 2000건만 보관한다.
+- 클라이언트의 HTTP 타임아웃은 `wait` + 10초 이상으로 둔다.
+- 동시에 기다릴 수 있는 연결은 서버 전체 16개다. 넘치면 기다리지 않고 바로 빈 응답이 온다 → 응답이 `wait` 보다 훨씬 빨리 비어서 오면 1초 쉬고 다시 요청한다.
+
+### 사건 종류
+
+공통 필드: `id`, `at`, `severity`(`info` / `warning` / `critical`), `type`, `title`, `detail`. 종류에 따라 덧붙는 필드가 있고, 없을 수도 있다.
+
+| type | severity | 덧붙는 필드 | 언제 |
+|---|---|---|---|
+| `commit_seen` | info | `stack`, `commit`, `signature`=`valid` | 새 커밋이 허용 키로 서명돼 있음 |
+| `signature_rejected` | warning (enforce 에서는 critical) | `stack`, `commit`, `signature`=`none`/`untrusted` | 새 커밋에 서명이 없거나 허용되지 않은 키 |
+| `non_fast_forward` | critical | `stack`, `commit` | 브랜치가 과거로 되돌려짐(강제 push) |
+| `deploy_observed` | info | `stack`, `commit` | 배포본 커밋이 바뀜 (관찰 모드 스택) |
+| `stack_added` | critical | `stack`, `repo`, `ip`, `deploy_key` | 스택 추가 또는 복구 (6절) |
+| `stack_removed` | critical | `stack`, `repo`, `ip` | 스택 제외 |
+| `stack_rejected` | warning | | 스택 요청 거부 — `detail` 에 사유 |
+| `deploy_started` | info | `stack`, `commit`, `deploy_id` | signet 이 배포를 시작 |
+| `deploy_succeeded` | info | `stack`, `commit`, `deploy_id` | 배포 완료 |
+| `deploy_failed` | critical | `stack`, `commit`, `deploy_id` | 배포 단계 실패 — `detail` 앞머리에 사유 |
+| `deploy_rejected` | critical | `stack`, `commit`, `deploy_id` | 서명·이력 조건에 걸려 배포하지 않음 |
+| `deploy_skipped` | warning/info | `stack`, `commit`, `deploy_id` | CI 실패·시간 초과(warning), CI 대상 아닌 변경(info) |
+| `container_unhealthy` | warning | `container` | 컨테이너가 비정상·재시작 반복 |
+| `container_recovered` | info | `container` | 위 상태에서 회복 |
+| `ups_on_battery` | critical | — | 정전 |
+| `ups_restored` | info | — | 전원 복구 |
+| `ssh_ban` | warning | `ip` | SSH 로그인 5회 실패로 차단 |
+| `backup_failed` | warning | `backup` | 백업이 26시간 넘게 없음 |
+| `backup_ok` | info | `backup` | 새 백업 완료 |
+| `reboot_required` | info | — | 업데이트 후 재부팅 필요 |
+| `cert_expiring` | warning | — | 인증서 만료 14일 이내 (하루 1번) |
+| `daily_summary` | info | — | 매일 07:00 KST 이후 첫 수집 때 |
+| `signer_added` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 등록됨 |
+| `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
+| `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
+| `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
+
+나중에 추가: `deploy_started`, `deploy_succeeded`, `deploy_failed`. **모르는 `type` 은 `title` 과 `detail` 을 그대로 보여 주면 된다.**
+
+권장 표시: `critical` 은 꺼지지 않는 알림 + 트레이 아이콘 변화, `warning` 은 일반 알림, `info` 는 목록에만(옵션으로 알림).
+
+## 5. 서명 키 등록 — `POST /signers`
+
+PC 의 앱이 **example.com 계정**으로 자기 공개 키를 등록하고, 조회 토큰을 받는다. Bearer 토큰 없이 부른다.
+
+요청 (`Content-Type: application/json`, 본문 4KB 이하):
+
+```json
+{
+  "username": "아이디",
+  "password": "비밀번호",
+  "otp": "123456",
+  "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI… git-signing",
+  "name": "dev-pc"
+}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `username`, `password` | example.com 로그인 계정 |
+| `otp` | 계정에 OTP 가 켜져 있을 때만 필요. 처음에는 빼고 보낸다 |
+| `public_key` | `.pub` 파일의 한 줄. `ssh-ed25519` 또는 `sk-ssh-ed25519@openssh.com` 만 받는다. 뒤의 설명은 무시된다 |
+| `name` | 기기 이름. 영문·숫자·`.`·`_`·`-`, 1~32자, 첫 글자는 영문·숫자. 서명의 주체 이름과 토큰 이름이 된다 |
+
+응답:
+
+| 코드 | 본문 | 앱이 할 일 |
+|---|---|---|
+| 202 | `{"status": "accepted", "principal": "dev-pc", "fingerprint": "SHA256:…", "token": "sgt_…"}` | 토큰을 자격 증명 관리자에 저장. 등록은 몇 초 안에 반영된다 → `GET /signers` 에 지문이 보일 때까지 2초 간격으로 최대 30초 확인 |
+| 401 | `{"error": "otp_required"}` | OTP 입력 칸을 띄우고 `otp` 를 넣어 다시 보낸다 (틀린 시도로 세지 않는다) |
+| 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
+| 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
+| 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
+| 429 | `{"error": "rate_limited"}` + `Retry-After: 600` | 같은 주소에서 10분에 10번 틀림. 10분 뒤에 |
+| 404 | `{"error": "not_found"}` | 서버에서 등록 창구가 꺼져 있음 |
+| 500 | `{"error": "unavailable"}` | 잠시 뒤 다시 |
+
+규칙:
+
+- OTP 코드 하나는 **한 번만** 쓸 수 있다(로그인에 쓴 코드를 등록에 다시 쓸 수 없다). 같은 30초 칸에서 두 번 요청하면 두 번째는 `otp_invalid` 다.
+- 같은 키를 다시 등록하면 키는 그대로 두고 **토큰만 새로 발급**한다(같은 이름의 예전 토큰은 폐기). 토큰을 잃어버렸을 때 쓰는 방법이다.
+- 등록할 때마다 서버가 사건을 낸다: 새 키는 `signer_added`(critical), 토큰 재발급은 `signer_token_renewed`(warning). 내가 하지 않은 등록이 보이면 침해로 보고 대응한다.
+- 허용 키는 최대 8개. 키 삭제는 원격으로 할 수 없다(서버에서 `/etc/signet/allowed_signers` 를 고친다).
+- 비밀번호·OTP 는 앱이 저장하지 않는다. 요청을 보내고 바로 메모리에서 지운다.
+- **OTP 등록·비밀번호 변경은 앱이 아니라 브라우저에서** 한다: `https://example.com/account`. 앱은 그 주소를 여는 버튼만 둔다.
+
+## 6. 스택 추가·제외
+
+자동 배포 대상(스택)을 늘리거나 뺀다. 순서는 **로그인 → 저장소 고르기 → 브랜치 고르기 → 등록**이다.
+
+서버가 허락하는 범위는 고정돼 있다. 요청으로 바꿀 수 없다.
+
+- 저장소 소유자는 `/status` 의 `remote_stacks.owner` 와 같아야 한다(서버의 GitHub 토큰 주인).
+- 배포 폴더는 서버가 `<deploy_root>/<스택 이름>` 으로 정한다. 첫 배포는 그 폴더가 없거나 비어 있을 때만 된다.
+- 배포 절차는 정해진 `compose` 하나다: 저장소의 compose 파일을 빌드해 올리고, 컨테이너가 준비될 때까지 기다린다.
+- 추가된 스택은 `enforce` 로 시작한다. 서명한 커밋만 배포된다는 조건은 다른 스택과 같다.
+
+### 6.1 `POST /session` — 로그인
+
+Bearer 토큰 없이 부른다. **OTP 를 켠 계정만** 쓸 수 있다.
+
+```json
+{"username": "아이디", "password": "비밀번호", "otp": "123456"}
+```
+
+| 코드 | 본문 | 앱이 할 일 |
+|---|---|---|
+| 200 | `{"status": "ok", "session": "sgs_…", "expires_in": 600}` | 세션을 **메모리에만** 둔다(저장하지 않는다). 10분 뒤 만료 |
+| 401 | `otp_required` | OTP 입력 칸을 띄워 다시 보낸다. 처음에는 `otp` 없이 보내도 된다 |
+| 401 | `otp_invalid` / `invalid_credentials` | 5절과 같다 |
+| 403 | `otp_setup_required` | 계정에 OTP 가 꺼져 있다 → `https://example.com/account` 를 열어 켜게 한다 |
+| 429, 404, 500 | 5절과 같다 | |
+
+로그인하면 서버가 저장소 목록을 새로 받아 온다(몇 초). `POST /session/end` (`Authorization: Bearer sgs_…`) 로 세션을 바로 끝낼 수 있다. 창을 닫을 때 부른다.
+
+세션은 스택 추가·제외에만 쓴다. 조회에는 지금처럼 조회 토큰(`sgt_…`)을 쓴다.
+
+### 6.2 `GET /repos` — 저장소·브랜치 목록
+
+조회 토큰(`sgt_…`)으로 부른다. 예: [examples/repos.json](examples/repos.json)
+
+```json
+{
+  "fetched_at": "2026-12-19T10:13:26Z",
+  "owner": "octocat",
+  "error": null,
+  "repos": [
+    {"name": "wiki", "full_name": "octocat/wiki", "private": false,
+     "default_branch": "main", "pushed_at": "2026-11-27T03:21:10Z", "description": null,
+     "branches": ["main"],
+     "stacks": [{"name": "wiki", "branch": "main"}]},
+    {"name": "signet", "full_name": "octocat/signet", "private": true,
+     "default_branch": "main", "pushed_at": "2026-12-19T09:40:02Z", "description": null,
+     "branches": null, "stacks": []}
+  ]
+}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `fetched_at` | 목록을 받아 온 시각. 로그인 직후에는 **이 값이 로그인 시각보다 뒤가 될 때까지** 1초 간격으로 다시 조회한다(최대 15초). 그래도 안 바뀌면 있는 목록을 그대로 쓴다 |
+| `error` | `null` / `unavailable`(GitHub 조회 실패) / `not_ready`(아직 한 번도 받아 온 적 없음) |
+| `repos[]` | 최근 push 순. 보관(archived)된 저장소는 빠진다 |
+| `repos[].branches` | 기본 브랜치가 맨 앞. **`null` 이면 서버 토큰에 그 저장소의 브랜치를 읽을 권한이 없는 것** → `default_branch` 를 기본값으로 채우고 직접 입력도 받는다 |
+| `repos[].stacks` | 이 저장소로 이미 등록된 스택. 같은 저장소·브랜치는 다시 등록할 수 없으니 고른 브랜치가 여기 있으면 등록 버튼을 막는다 |
+
+### 6.3 `POST /stacks` — 등록
+
+`Authorization: Bearer sgs_…` (세션).
+
+```json
+{"name": "myapp", "repo": "octocat/myapp", "branch": "main"}
+```
+
+| 필드 | 설명 |
+|---|---|
+| `name` | 스택 이름. 영문 소문자·숫자·`-`, 1~32자, 첫 글자는 영문·숫자. 배포 폴더 이름이 된다. 앱은 저장소 이름을 소문자로 바꾸고 허용되지 않는 글자를 `-` 로 바꿔 기본값으로 채운다. 같은 저장소의 두 번째 브랜치는 `<저장소>-<브랜치>` |
+| `repo` | `repos[].full_name` 그대로 |
+| `branch` | 고른 브랜치. 생략하면 `main` |
+
+### 6.4 `POST /stacks/remove` — 제외
+
+`Authorization: Bearer sgs_…` (세션).
+
+```json
+{"name": "myapp"}
+```
+
+설정에서 빼서 감시와 배포를 멈춘다. **서버의 폴더·컨테이너, GitHub 저장소는 그대로다.** 설정 파일로 등록한 스택(원격으로 추가하지 않은 것)도 제외할 수 있다.
+같은 `name`·`repo`·`branch` 로 다시 등록하면 복구된다.
+
+### 6.5 등록·제외의 응답
+
+| 코드 | 본문 | 앱이 할 일 |
+|---|---|---|
+| 202 | `{"status": "accepted", "action": "stack_add" 또는 "stack_remove", "name": "myapp"}` | **접수일 뿐이다.** 결과는 사건으로 온다 |
+| 401 | `{"error": "session_required"}` | 세션이 없거나 만료됨 → 다시 로그인 |
+| 400 | `invalid_name` / `invalid_repo` / `invalid_branch` / `bad_request` | 입력 확인 |
+| 404, 500 | 5절과 같다 | |
+
+202 뒤 몇 초 안에 서버가 요청을 다시 검사하고 사건 하나를 낸다. 앱은 `GET /events` 로 받는다. 예: [examples/events-stack.json](examples/events-stack.json)
+
+| 사건 | severity | 뜻 |
+|---|---|---|
+| `stack_added` | critical | 추가됨. `stack`, `repo`, `deploy_key`(공개 키) 필드. 제목이 `<이름> 스택 복구` 면 제외했던 것을 되살린 것 |
+| `stack_removed` | critical | 제외됨. `stack`, `repo` 필드 |
+| `stack_rejected` | warning | 거부됨. `detail` 에 사유 — `허용되지 않은 소유자: …`, `이미 있는 스택 이름: …`, `이미 등록된 저장소·브랜치: …`, `원격 스택 추가가 꺼져 있음 …` 등 |
+
+### 6.6 등록한 뒤 — 배포 키
+
+서버는 저장소를 읽을 **읽기 전용 배포 키**를 만든다. 사용자가 그 공개 키를 GitHub 에 등록해야 서버가 저장소를 볼 수 있다.
+
+1. `stack_added` 사건의 `deploy_key`, 또는 `/status` 의 `stacks[].deploy_key` 에서 공개 키를 얻는다.
+2. 사용자에게 보여 주고(복사 버튼), `https://github.com/<repo>/settings/keys/new` 를 여는 버튼을 둔다. **Allow write access 는 체크하지 않는다**고 안내한다.
+3. 등록 전에는 그 스택의 `state` 가 `waiting_repo` 다. 서버가 저장소를 읽으면(1분 이내) `github_tip` 이 채워지고 `deploy_key` 는 `null` 이 된다.
+4. 끝 커밋이 등록된 키로 서명돼 있으면 바로 첫 배포가 시작된다(`deploy_started`). 서명이 없으면 `deploy_rejected`.
+
+같은 저장소의 다른 브랜치를 이미 스택으로 쓰고 있으면 키가 이미 등록돼 있으므로 이 단계가 필요 없다(`deploy_key` 가 곧 `null` 이 된다).
+
+### 6.7 저장소의 `signet.config.toml` — 도메인 연결과 확인
+
+도메인은 등록할 때 정하지 않는다. **저장소 최상위의 `signet.config.toml`** 이 정한다(없어도 된다). 서명한 커밋에 든 값만 적용된다. 원격으로 추가한 스택뿐 아니라 모든 스택이 같은 파일을 쓴다.
+
+**간단 방식** — 하위 도메인 하나를 서비스 하나로 넘긴다.
+
+```toml
+[expose]
+subdomain = "myapp"     # 하위 도메인만. → https://myapp.<서버 도메인>
+service   = "web"       # compose 의 서비스 이름
+port      = 8000        # 그 컨테이너가 듣는 포트
+
+[check]
+path = "/healthz"       # 선택. 배포 뒤 https://myapp.<서버 도메인>/healthz 가 2xx·3xx 인지 본다
+# paths = ["/", "/healthz"]   여러 개면 path 대신 paths (8개까지, 전부 통과해야 한다)
+```
+
+**직접 방식** — 경로 규칙이 필요하면 블록 내용을 저장소가 쓴다. 예: [examples/shop/](examples/shop/)
+
+```toml
+[services]              # 엣지에 붙일 서비스와 포트
+api = 3000
+web = 8080
+
+[edge]
+file = "deploy/site.caddy"
+
+[branch.main.hosts]     # 브랜치마다 여는 이름. 브랜치가 하나면 [hosts] 로 적는다
+app   = "shop"
+media = "media.shop"
+
+[branch.dev.hosts]
+app   = "shop-dev"
+media = "media.shop-dev"
+
+[check]
+host = "app"
+path = "/api/v1/healthz"
+```
+
+블록 파일에는 이름과 넘길 곳을 직접 적지 않고 자리 표시를 쓴다. 서버가 채운다.
+
+| 자리 표시 | 채워지는 값 |
+|---|---|
+| `{signet.host.<키>}` | `<하위 도메인>.<서버 도메인>` |
+| `{signet.svc.<서비스>}` | `<스택>-<서비스>:<포트>` |
+| `{signet.stack}` | 스택 이름 |
+| `{signet.lan}` | 서버가 정한 내부망 대역 |
+
+블록 파일의 규칙: 최상위에는 `{signet.host.<키>} {` 로 시작하는 블록만 둔다. `reverse_proxy` 의 대상은 `{signet.svc.*}` 만 쓴다. `import` 는 서버의 공용 조각 이름만. `file_server`·`root`·`tls`·`bind` 같은 지시어와 `<<` 는 쓸 수 없다. 어기면 `배포 실패`(`프로젝트 설정` 단계)다.
+
+**동작**
+
+- 파일을 넣어 push 하면 그 배포에서 블록이 저장소 것으로 **교체**된다. 값이 그대로면 엣지를 건드리지 않는다.
+- 파일을 지워 push 하면 서버의 기본 블록으로 돌아간다. 기본 블록이 없는 스택(원격으로 추가한 것)은 도메인이 닫힌다.
+- 열린 주소는 `/status` 의 `stacks[].url`(첫 호스트)과 `stacks[].hosts[]` 에 나온다.
+- 다른 스택이나 서버가 이미 쓰는 하위 도메인이면 `배포 실패`(`프로젝트 설정`).
+- 엣지 반영은 끊김 없이 한다. 검증에 실패하거나, 다른 사이트의 설정이 달라지거나, 반영 뒤 기존 사이트가 응답하지 않으면 서버가 이전 블록으로 되돌리고 `배포 실패`(`도메인 연결`)로 끝낸다.
+- **DNS 레코드는 서버가 만들지 않는다.** 새 이름이 조회되지 않으면 `dns_missing` 사건(warning)을 낸다. `[check]` 를 적었으면 `배포 실패`(`접속 확인`, `접속 불가 (DNS 레코드·인증서 확인)`) — 레코드를 추가한 뒤 6.9 의 재배포 요청을 보낸다.
+- 서비스는 엣지 네트워크에 `<스택>-<서비스>` 라는 이름으로 붙는다. 원격으로 추가한 스택은 서버가 compose override 를 만들어 붙인다(저장소에 같은 이름의 파일이 있어도 배포되지 않는다).
+
+**배포 단계** 도 저장소가 정한다. 서버의 정해진 절차(빌드 → 올리기 → 준비 대기) 사이에 끼울 것을 적는다.
+
+```toml
+[deploy]
+before = [ { service = "api", run = "node dist/migrate.js", name = "마이그레이션" } ]
+after  = [ { service = "api", run = "node dist/warm.js" } ]
+optional = ["mailer"]       # 끝나도 되는 서비스. 준비 대기에서 뺀다
+wait_timeout = 180          # 준비 대기 한도(초, 30~900)
+```
+
+- `before`: 컨테이너를 바꾸기 전에, 새 이미지로 한 번 실행한다(`docker compose run --rm`). DB 마이그레이션 자리.
+- `after`: 올라온 컨테이너 안에서 실행한다(`docker compose exec`).
+- 둘 다 **그 스택의 컨테이너 안에서만** 돈다. 서버에서 직접 실행되는 명령은 적을 수 없다. `run` 은 셸을 거치지 않는다(셸이 필요하면 `["sh", "-c", "…"]`).
+- 단계 하나가 실패하면 거기서 멈추고 `배포 실패`. 배포 기록의 단계 이름은 `배포 전: <name>`, `배포 후: <name>`.
+- 서버에 전용 배포 스크립트가 있는 스택은 `[deploy]` 를 쓰지 않는다(기록에 그렇게 남는다).
+- 브랜치마다 다르면 `[branch.<브랜치>.deploy]` 에 그 항목만 다시 적는다. 예: `dev` 에서는 배포 후 단계를 빼려면 `[branch.dev.deploy]` 아래 `after = []`.
+
+**컨테이너 확인(헬스체크)** 도 저장소가 정한다. 원격으로 추가한 스택은 `docker compose up -d --wait` 로 올린다. 모든 컨테이너가 실행되고, `healthcheck` 가 있는 서비스는 `healthy` 가 될 때까지 최대 180초 기다린다. 안 되면 `배포 실패`(`컨테이너 교체·확인`). 실행하고 끝나는 컨테이너가 compose 에 있으면 "준비 안 됨"으로 판정되므로 `[deploy] optional` 에 적는다.
+
+### 6.8 규칙
+
+- 원격 추가 스택은 최대 16개.
+- 스택 내용 수정은 없다. 제외한 뒤 다른 이름으로 다시 등록한다.
+- `.env` 나 서버 전용 compose override 가 필요한 프로젝트는 이 방법만으로는 뜨지 않는다. 그 파일은 서버에서 직접 만들어야 한다.
+- 도메인은 등록 요청이 아니라 저장소의 `signet.config.toml` 로 연다(6.7).
+- 스택을 제외하면 그 스택이 저장소 설정으로 연 도메인도 닫힌다(기본 블록이 있는 스택은 기본 블록으로 돌아간다).
+- 세션은 저장하지 않는다. 비밀번호·OTP 는 로그인 요청을 보낸 뒤 바로 지운다.
+
+### 6.9 `POST /stacks/redeploy` — 재배포 요청
+
+`Authorization: Bearer sgs_…` (세션).
+
+```json
+{"name": "myapp"}
+```
+
+실패했거나 건너뛴 **끝 커밋**을 한 번 더 시도하게 한다. `.env` 를 채운 뒤, DNS 레코드를 추가한 뒤, CI 를 다시 돌린 뒤에 쓴다. 응답은 6.5 와 같다(202 접수).
+
+- 서명·이력·CI 확인은 처음과 똑같이 다시 한다. 서명이 없어 거부된 커밋은 다시 시도하지 않는다.
+- 접수되면 `deploy_retry` 사건(info)이 나고, 30초 안에 `deploy_started` 가 이어진다. 끝 커밋이 이미 배포돼 있거나 실패 상태가 아니면 아무 일도 일어나지 않는다.
+- 다른 커밋으로 되돌리는 기능이 아니다.
+
+## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
+
+- 서명은 Windows 의 OpenSSH 도구에 맡기고, 앱은 그 앞에서 잠금·정책·기록을 관리한다. 암호화를 직접 구현하지 않는다.
+- **`gpg.ssh.program` 등록**: 첫 실행 때 등록할지 묻는다. 나중에 옵션에서 등록·해제할 수 있다. 등록 전 값을 저장했다가 해제 시 되돌린다. 다른 프로그램이 값을 바꿨으면 옵션에 "등록 해제됨"으로 표시한다. 적용 범위(global / 저장소별)를 고를 수 있다.
+- 잠금 해제는 터미널 명령 없이: 잠긴 상태에서 서명 요청이 오면 암호 창을 띄운다. 부팅·로그인 뒤 첫 사용 때 암호를 입력하게 된다.
+- 낯선 커밋 경보(앱 쪽): `/status` 의 `github_tip` 이 앱의 서명 기록에 없으면 경고.
+- 서버에 명령하는 기능은 만들지 않는다. 예외는 자기 공개 키 등록 하나다(5절).
+- 그 밖의 PC 쪽 기능(자동 잠금, 서명 기록, 브랜치별 확인 등)은 PC 에서 정한다.
+
+## 8. 미정
+
+- PC 가 꺼져 있을 때의 보조 알림 채널(예: Discord)
+- 서버 응답에 서명을 붙일지 (지금은 TLS 만 믿는다)
+- `enforce` 모드의 배포 단계·로그 형식
+
+## 9. 달라진 점
+
+v0.4: 배포(`enforce`) 구현. `/deploys` 의 `result` 에 `succeeded`·`failed`·`rejected`·`skipped`, 기록에 `signer`·`reason`·`steps`·`manual`, `/deploys/{id}` 에 `log`. `/status` 의 `stacks[]` 에 스택별 `mode`, `last_deploy`, `deploying`, `waiting_ci`, `state` 값 추가. 사건 `deploy_started`·`deploy_succeeded`·`deploy_failed`·`deploy_rejected`·`deploy_skipped` 추가. 기존 필드는 그대로다.
+
+v0.5: 스택 추가·제외(6절) — `POST /session`(로그인, 10분 세션), `GET /repos`(저장소·브랜치 목록), `POST /stacks`, `POST /stacks/remove`. 배포 확인은 저장소 compose 의 healthcheck 로 한다. `/status` 에 `remote_stacks`, `stacks[].managed`, `stacks[].deploy_key`, `state` 값 `waiting_repo`. 사건 `stack_added`·`stack_removed`·`stack_rejected`. 절 번호가 6→7, 7→8, 8→9 로 밀렸다.
+
+문구(v0.4.1): 사건의 `title`·`detail`, 배포 기록의 `reason`·단계 이름을 짧은 표기로 통일했다. 예: `shop 배포 완료`, `shop 배포 거부` / `서명 없음 · 61b891e 커밋 제목`, `CI 실패 (ci.yml)`, `배포본(61b891e)의 후속 커밋이 아님`. 앱은 이 문자열을 그대로 표시하고, 분기는 `type`·`result`·`state` 로 한다.
+
+v0.3: `POST /signers`(키 등록 + 토큰 발급) 추가, 사건 `signer_added`·`signer_token_renewed`·`signer_rejected` 추가.
+
+v0.2 (v0.1 초안 대비):
+
+- 기준 주소 확정: `https://example.com/ops/v1`
+- `/events`: `wait`·`limit` 파라미터 추가, 처음 연결 때는 과거를 건너뜀, `id` 는 6자리 숫자 문자열
+- 사건 종류: `commit_seen`, `deploy_observed`, `container_recovered`, `backup_ok`, `test` 추가. `security_updates` 는 없앰(`/status` 의 `host.updates` 와 `daily_summary` 로 대신). `deploy_started/succeeded/failed` 는 아직 발생하지 않음
+- `/status`: `mode`, `server_version`, `stacks[].signature`(객체), `stacks[].ci`(객체), `in_sync` 추가

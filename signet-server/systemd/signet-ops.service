@@ -1,0 +1,34 @@
+[Unit]
+Description=signet 조회 창구 (읽기 전용)
+After=docker.service
+Wants=docker.service
+
+[Service]
+User=signet-ops
+Group=signet-ops
+WorkingDirectory=/usr/local/lib/signet
+ExecStart=/usr/bin/python3 -I -B -u /usr/local/lib/signet/run.py serve
+# 듣는 주소가 아직 없을 수 있다(docker 네트워크 등) → 실패하면 다시 시도
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+# 다른 대역에서 받으려면 signet-ops.service.d/local.conf 에 IPAddressAllow= 를 더한다
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

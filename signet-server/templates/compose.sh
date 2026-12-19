@@ -1,0 +1,69 @@
+#!/bin/bash
+# 정해진 배포 절차 "compose": 저장소의 compose 파일을 그대로 빌드해 올린다.
+# signet 의 배포 부품이 root 로, 배포 폴더에서 실행한다. 저장소의 signet.config.toml [deploy] 에
+# 적은 단계는 배포 부품이 검사한 뒤 맨 아래의 표시 줄 두 곳에 끼워 넣는다
+# (자기 스택의 컨테이너 안에서만 도는 명령이다).
+#
+# 확인은 docker 에 맡긴다: `up --wait` 는 컨테이너가 실행되고, compose 나 Dockerfile 에
+# healthcheck 가 있는 것은 healthy 가 될 때까지 기다린다. 헬스체크는 저장소가 정한다.
+#
+#   SIGNET_OPTIONAL      끝나도 되는 서비스(공백 구분). 대기 판정에서 뺀다.
+#   SIGNET_WAIT_TIMEOUT  대기 한도(초)
+set -euo pipefail
+cd "$DEPLOY_DIR"
+trap 'echo "::step:: 이미지 정리"; docker image prune -f || true' EXIT
+step() { echo "::step:: $1"; shift; ( set -euo pipefail; "$@" ); }
+WAIT="${SIGNET_WAIT_TIMEOUT:-180}"
+
+check_compose() {
+  local found=""
+  for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+    [ -f "$f" ] && found="$f" && break
+  done
+  [ -n "$found" ] || { echo "compose 파일 없음"; exit 1; }
+  echo "── 서비스"
+  docker compose config --services
+}
+
+recreate_stale() {
+  # 정의가 그대로면 compose 가 새로 빌드한 이미지를 두고 옛 컨테이너를 그대로 둘 때가 있다.
+  # 컨테이너가 물고 있는 이미지와 지금 그 이름의 이미지가 다르면 그 서비스만 다시 만든다.
+  local stale=() svc cid name have want
+  for svc in $(docker compose config --services); do
+    cid=$(docker compose ps -q "$svc" 2>/dev/null | head -1)
+    [ -n "$cid" ] || continue
+    name=$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null) || continue
+    have=$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null) || continue
+    want=$(docker image inspect -f '{{.Id}}' "$name" 2>/dev/null) || continue
+    [ "$want" = "$have" ] || stale+=("$svc")
+  done
+  if [ "${#stale[@]}" -gt 0 ]; then
+    echo "옛 이미지로 남은 컨테이너 다시 만들기: ${stale[*]}"
+    docker compose up -d --no-deps --force-recreate "${stale[@]}"
+  fi
+}
+
+start() {
+  local targets=()
+  docker compose up -d
+  recreate_stale
+  if [ -n "${SIGNET_OPTIONAL:-}" ]; then
+    while read -r s; do
+      case " $SIGNET_OPTIONAL " in *" $s "*) echo "대기 제외: $s" ;; *) targets+=("$s") ;; esac
+    done < <(docker compose config --services)
+  fi
+  if docker compose up -d --wait --wait-timeout "$WAIT" "${targets[@]}"; then
+    docker compose ps --format '{{.Service}}: {{.Status}}'
+    return 0
+  fi
+  echo "컨테이너가 준비되지 않음 (${WAIT}초)"
+  docker compose ps -a
+  docker compose logs --tail 60
+  exit 1
+}
+
+step "Compose 설정 확인" check_compose
+step "이미지 빌드" docker compose build
+#@BEFORE@
+step "컨테이너 교체·확인" start
+#@AFTER@

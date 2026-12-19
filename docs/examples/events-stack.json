@@ -1,0 +1,16 @@
+{
+  "events": [
+    {"id": "000018", "at": "2026-12-19T09:21:22Z", "severity": "warning", "type": "stack_rejected",
+     "title": "스택 요청 거부", "detail": "허용되지 않은 소유자: attacker (허용: octocat)"},
+    {"id": "000021", "at": "2026-12-19T09:21:34Z", "severity": "critical", "type": "stack_added",
+     "title": "e2e-test 스택 추가",
+     "detail": "octocat/signet-e2e@main → /srv/apps/e2e-test · 127.0.0.1",
+     "stack": "e2e-test", "repo": "octocat/signet-e2e", "ip": "127.0.0.1",
+     "deploy_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI…"},
+    {"id": "000022", "at": "2026-12-19T09:21:55Z", "severity": "critical", "type": "stack_removed",
+     "title": "e2e-test 스택 제외",
+     "detail": "octocat/signet-e2e@main · 자동 배포 중지 · 127.0.0.1",
+     "stack": "e2e-test", "repo": "octocat/signet-e2e", "ip": "127.0.0.1"}
+  ],
+  "cursor": "000022"
+}

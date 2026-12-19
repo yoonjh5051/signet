@@ -1,0 +1,20 @@
+# shop — signet 배포 설정 (직접 방식의 예시)
+[services]
+api     = 3000
+web     = 8080
+storage = 9000
+
+[edge]
+file = "deploy/site.caddy"
+
+[branch.main.hosts]
+app   = "shop"
+media = "media.shop"
+
+[branch.dev.hosts]
+app   = "shop-dev"
+media = "media.shop-dev"
+
+[check]
+host = "app"
+path = "/api/healthz"

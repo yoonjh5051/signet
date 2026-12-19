@@ -1,0 +1,14 @@
+target/
+**/*.rs.bk
+*.pdb
+
+# 키·토큰·로컬 기록은 저장소에 넣지 않는다
+*.pem
+*.key
+id_*
+git_signing*
+*.token
+/local/
+.env
+.signet.env
+__pycache__/

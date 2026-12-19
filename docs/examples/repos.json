@@ -1,0 +1,53 @@
+{
+  "fetched_at": "2026-12-19T10:13:26Z",
+  "owner": "octocat",
+  "error": null,
+  "repos": [
+    {
+      "name": "signet",
+      "full_name": "octocat/signet",
+      "private": true,
+      "default_branch": "main",
+      "pushed_at": "2026-12-19T09:23:54Z",
+      "description": null,
+      "branches": null,
+      "stacks": []
+    },
+    {
+      "name": "shop",
+      "full_name": "octocat/shop",
+      "private": true,
+      "default_branch": "main",
+      "pushed_at": "2026-12-19T03:11:37Z",
+      "description": null,
+      "branches": null,
+      "stacks": [
+        {
+          "name": "shop",
+          "branch": "main"
+        },
+        {
+          "name": "shop-dev",
+          "branch": "dev"
+        }
+      ]
+    },
+    {
+      "name": "wiki",
+      "full_name": "octocat/wiki",
+      "private": false,
+      "default_branch": "main",
+      "pushed_at": "2026-11-27T03:21:26Z",
+      "description": null,
+      "branches": [
+        "main"
+      ],
+      "stacks": [
+        {
+          "name": "wiki",
+          "branch": "main"
+        }
+      ]
+    }
+  ]
+}

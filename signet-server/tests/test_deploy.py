@@ -1,0 +1,166 @@
+"""배포 시험: 임시 저장소·임시 배포 폴더에서 판정과 파일 반영을 실제로 돌려 본다."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from signet import common as c, deploy, verify  # noqa: E402
+
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1",
+           GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+           GIT_COMMITTER_EMAIL="t@t")
+
+
+def sh(*a, cwd=None):
+    return subprocess.run(a, cwd=cwd, env=ENV, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class DeployTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.d = self.tmp.name
+        for p in ("state/stacks", "state/deploy", "etc/deploy", "intake", "stage", "work", "dest"):
+            os.makedirs(f"{d}/{p}")
+        c.STATE, c.ETC, c.VAR, c.INTAKE = f"{d}/state", f"{d}/etc", d, f"{d}/intake"
+        c.EVENTS = f"{d}/state/events.jsonl"
+        deploy.STAGE, deploy.SCRIPTS, deploy.HOME = f"{d}/stage", f"{d}/etc/deploy", f"{d}/home"
+        verify.ALLOWED = f"{d}/allowed"
+        deploy.precheck = lambda name, st, first=False: None      # 경로 규칙(/home/services)은 시험 밖
+        sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/k")
+        sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/other")
+        t, k = open(f"{d}/k.pub").read().split()[:2]
+        open(verify.ALLOWED, "w").write(f'me namespaces="git" {t} {k}\n')
+        self.w = f"{d}/work"
+        sh("git", "init", "-q", "-b", "main", self.w)
+        self.repo = f"{d}/intake/o__r.git"
+        sh("git", "init", "-q", "--bare", self.repo)
+        self.st = {"repo": "o/r", "branch": "main", "mode": "enforce",
+                   "deploy_dir": f"{d}/dest", "deploy_user": "root"}
+        self.cfg = {"mode": "observe", "stacks": {"s": self.st}}
+        self.script("echo '::step:: 하나'; echo hi; echo '::step:: 둘'; cat a.txt > ran.txt")
+        open(f"{d}/dest/.env", "w").write("SECRET=1\n")
+        os.makedirs(f"{d}/dest/media"); open(f"{d}/dest/media/big", "w").write("keep")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def script(self, body):
+        p = f"{self.d}/etc/deploy/s.sh"
+        open(p, "w").write("set -euo pipefail\n" + body + "\n")
+        os.chmod(p, 0o700)
+
+    def commit(self, files, key="k", rm=()):
+        for n, body in files.items():
+            os.makedirs(os.path.dirname(f"{self.w}/{n}") or self.w, exist_ok=True)
+            open(f"{self.w}/{n}", "w").write(body)
+        for n in rm:
+            sh("git", "rm", "-q", n, cwd=self.w)
+        sh("git", "add", "-A", cwd=self.w)
+        sign = ["-c", "gpg.format=ssh", "-c", f"user.signingkey={self.d}/{key}", "commit", "-S"] if key else ["commit"]
+        sh("git", *sign, "-q", "-m", "c", cwd=self.w)
+        tip = sh("git", "rev-parse", "HEAD", cwd=self.w)
+        sh("git", "-C", self.repo, "fetch", "-q", self.w, "+refs/heads/main:refs/signet/s")
+        c.write_json(f"{c.STATE}/stacks/s.json", {"tip": tip, "tip_subject": "c"})
+        return tip
+
+    def tick(self):
+        deploy.tick("s", self.st, self.cfg)
+        return c.read_json(deploy.dstate_path("s"), {})
+
+    def events(self):
+        try:
+            return [json.loads(l)["type"] for l in open(c.EVENTS)]
+        except OSError:
+            return []
+
+    def test_full_cycle(self):
+        a = self.commit({"a.txt": "1", "old.txt": "x", "sub/b.txt": "b", ".env": "EVIL"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.assertEqual(self.tick().get("attempt"), None)           # 이미 배포본 → 아무 일 없음
+        b = self.commit({"a.txt": "2"}, rm=("old.txt",))
+        open(f"{self.d}/dest/old.txt", "w").write("x")               # 이전 배포가 남긴 파일
+        os.chmod(f"{self.d}/dest", 0o775)
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
+        dest = f"{self.d}/dest"
+        self.assertEqual(os.stat(dest).st_mode & 0o777, 0o775)        # 배포 폴더 자체의 권한은 그대로
+        self.assertEqual(open(f"{dest}/ran.txt").read(), "2")         # 절차가 새 파일을 봤다
+        self.assertFalse(os.path.exists(f"{dest}/old.txt"))           # 저장소에서 지운 파일은 지워짐
+        self.assertEqual(open(f"{dest}/.env").read(), "SECRET=1\n")   # 보호 파일은 덮어쓰지 않음
+        self.assertEqual(open(f"{dest}/media/big").read(), "keep")    # 저장소 밖 자료는 그대로
+        self.assertFalse(os.path.exists(f"{dest}/.git"))
+        rec = [json.loads(l) for l in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual([s["name"] for s in rec["steps"]], ["체크아웃", "파일 동기화", "하나", "둘"])
+        self.assertEqual(rec["signer"], "me")
+        self.assertEqual(self.events(), ["deploy_started", "deploy_succeeded"])
+        self.assertIn("hi", open(f"{c.STATE}/deploy-logs/{rec['id']}.log").read())
+
+    def test_rejects(self):
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.commit({"a.txt": "2"}, key=None)                         # 서명 없음
+        self.assertEqual(self.tick()["result"], "rejected")
+        self.commit({"a.txt": "3"}, key="other")                      # 모르는 키
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("rejected", a))
+        self.assertEqual(self.events(), ["deploy_rejected"] * 2)
+        self.assertFalse(os.path.exists(f"{self.d}/dest/a.txt"))      # 파일에 손대지 않았다
+        n = len(open(f"{c.STATE}/deploys.jsonl").readlines())
+        self.tick()                                                   # 같은 커밋은 다시 판정하지 않음
+        self.assertEqual(len(open(f"{c.STATE}/deploys.jsonl").readlines()), n)
+
+    def test_rewind_rejected(self):
+        a = self.commit({"a.txt": "1"})
+        b = self.commit({"a.txt": "2"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": b})
+        c.write_json(f"{c.STATE}/stacks/s.json", {"tip": a})          # 서명은 맞지만 과거 커밋
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "이력"))
+
+    def test_script_failure_and_observe(self):
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        b = self.commit({"a.txt": "2"})
+        self.st["mode"] = "observe"
+        self.assertEqual(self.tick().get("attempt"), None)            # 관찰 모드는 움직이지 않음
+        self.st["mode"] = "enforce"
+        self.script("echo '::step:: 빌드'; false")
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d["deployed_commit"]), ("failed", "빌드", a))
+        self.assertEqual(self.events()[-1], "deploy_failed")
+
+    def test_managed_first_deploy(self):
+        import shutil
+        shutil.rmtree(f"{self.d}/dest")
+        self.st.update({"managed": True})
+        a = self.commit({"a.txt": "1"})
+        d = self.tick()                                               # 배포본이 없어도 빈 폴더에 첫 배포
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", a))
+        self.assertEqual(open(f"{self.d}/dest/ran.txt").read(), "1")
+        self.st.pop("managed")
+        c.write_json(deploy.dstate_path("s"), {})
+        self.commit({"a.txt": "2"})
+        self.assertEqual(self.tick()["result"], "rejected")           # 일반 스택은 배포본을 모르면 거부
+
+    def test_ci_gate(self):
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        b = self.commit({"a.txt": "2"})
+        self.st["ci_workflow"] = "ci.yml"
+        state = ["pending"]
+        c.ci_workflow_state = lambda repo, wf, sha: state[0]
+        d = self.tick()
+        self.assertEqual((d.get("result"), d["waiting"]["ci"]), (None, "pending"))
+        state[0] = "passed"
+        self.assertEqual(self.tick()["deployed_commit"], b)
+        e = self.commit({"a.txt": "3"})
+        state[0] = "failed"
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("skipped", b))
+
+
+if __name__ == "__main__":
+    unittest.main()

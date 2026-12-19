@@ -1,0 +1,18 @@
+[Unit]
+Description=signet 등록 — 서명 키와 조회 토큰 등록
+
+[Service]
+Type=oneshot
+WorkingDirectory=/usr/local/lib/signet
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/signet/run.py enroll
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/signet/state /var/lib/signet/enroll /etc/signet

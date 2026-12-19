@@ -1,0 +1,27 @@
+[Unit]
+Description=signet 감시 — GitHub 의 새 커밋 확인
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=signet
+Group=signet
+WorkingDirectory=/usr/local/lib/signet
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/signet/run.py watch
+TimeoutStartSec=900
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/signet/mirror /var/lib/signet/pending
+MemoryMax=1G

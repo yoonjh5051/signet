@@ -1,0 +1,10 @@
+{
+  "signers": [
+    {
+      "principal": "alice",
+      "key_type": "ssh-ed25519",
+      "fingerprint": "SHA256:Hh3mVkP0aQxT7cYw2LrN9dUe5sJf1oBi8zGtKqXv4Mc",
+      "comment": "signet:alice 2026-12-19"
+    }
+  ]
+}

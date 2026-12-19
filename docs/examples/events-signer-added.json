@@ -1,0 +1,16 @@
+{
+    "events": [
+        {
+            "id": "000007",
+            "at": "2026-12-19T06:44:57Z",
+            "severity": "critical",
+            "type": "signer_added",
+            "title": "서명 키 등록: e2e-test",
+            "detail": "SHA256:b7Qe2RtY9uIoP4aSdF6gHjK1lZxC8vBnM3wEr5TyU0k · 127.0.0.1 · OTP 없이",
+            "principal": "e2e-test",
+            "fingerprint": "SHA256:b7Qe2RtY9uIoP4aSdF6gHjK1lZxC8vBnM3wEr5TyU0k",
+            "ip": "127.0.0.1"
+        }
+    ],
+    "cursor": "000007"
+}
