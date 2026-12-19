@@ -1,7 +1,7 @@
 """계정: 앱(signet-client)이 서명 키를 등록하고 스택을 관리할 때 확인하는 아이디·비밀번호·OTP.
 
 계정은 서버에서 root 가 명령으로 만든다(signet add-account, signet set-otp). 창구는 이 파일을
-읽기만 한다. 계정이 하나도 없으면 창구는 조회만 받는다 — 계정 확인을 다른 앞단에 맡긴 서버가 그렇다.
+읽기만 한다. 계정이 하나도 없으면 창구는 조회만 받는다.
 
     /etc/signet/accounts.json   root:signet-ops 640
     {"accounts": {"<이름>": {"pw": {"salt": hex, "hash": hex, "n": 32768, "r": 8, "p": 1},
