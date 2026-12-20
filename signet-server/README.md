@@ -870,12 +870,13 @@ sudo signet list-accounts
 
 | 명령 | 하는 일 |
 |---|---|
-| `signet add-account <이름>` | 계정을 만듭니다. 이름은 소문자로 시작, 소문자·숫자·`._-`, 32자까지 |
+| `signet add-account <이름> [--role <역할>]` | 계정을 만듭니다. 이름은 소문자로 시작, 소문자·숫자·`._-`, 32자까지 |
+| `signet set-role <이름> <역할>` | 역할을 바꿉니다 ([계정 역할](#계정-역할)) |
 | `signet passwd <이름>` | 비밀번호를 바꿉니다 |
 | `signet set-otp <이름>` | OTP를 켭니다. 다시 실행하면 새 키로 바뀝니다 (폰을 바꿨을 때) |
 | `signet clear-otp <이름>` | OTP를 끕니다 |
 | `signet remove-account <이름>` | 계정을 지웁니다 |
-| `signet list-accounts` | 계정과 OTP 상태를 보여 줍니다 |
+| `signet list-accounts` | 계정과 역할, OTP 상태를 보여 줍니다 |
 
 - 계정이 하나라도 있으면 창구가 앱의 요청(`POST /ops/v1/signers`, `/session`, `/stacks` …)을 직접 받습니다. 하나도 없으면 창구는 조회(GET)만 받고 나머지에는 404로 답합니다. 창구를 다시 시작할 필요는 없습니다.
 - OTP는 선택입니다. 켜지 않은 계정은 비밀번호만으로 로그인과 스택 추가·제외·재배포를 할 수 있습니다. 새 서명 키만은 서버에서 한 번 승인해야 합니다(`sudo signet approve-signer <이름>`). 켠 계정은 그때마다 6자리 코드도 확인합니다. 비밀번호가 새는 것만으로 서버에 키가 등록되는 일을 막으려면 켜 두는 편이 안전합니다.
@@ -892,6 +893,31 @@ sudo signet list-accounts
 - 틀린 시도는 10분 동안 주소당 5번, 계정당 20번까지입니다. 넘으면 429로 답합니다. IPv6는 주소 하나가 아니라 `/64` 단위로 셉니다. 세는 표(주소·계정 4096개)가 가득 차면 처음 보는 주소의 시도는 자리가 날 때까지 받지 않습니다.
 - 한 번 받은 OTP 코드는 다시 받지 않습니다. 관리 세션은 10분이고 메모리에만 있습니다.
 - 창구가 하는 일은 계정을 확인하고 **요청 파일을 내려놓는 데까지**입니다. 허용 키 목록과 설정은 root 부품(`enroll`)이 요청을 다시 검사해서 고칩니다. 창구 프로세스가 뚫려도 정해진 범위(토큰 주인의 저장소, 정해진 배포 폴더·절차) 밖의 일은 시킬 수 없고, 서명 없는 커밋은 여전히 배포되지 않습니다. 다만 공격자가 자기 키를 등록할 수 있다는 점은 남습니다. 그래서 키 등록은 `critical` 사건으로 알립니다.
+
+### 계정 역할
+
+계정마다 할 수 있는 일을 역할로 정합니다. 혼자 쓰는 서버라면 건드릴 것이 없습니다. 역할을 적지 않고 만든 계정과 이 기능이 생기기 전에 만든 계정은 전부 `admin`입니다.
+
+| 역할 | 조회 | 자기 서명 키 등록 | 재배포 요청 | 스택 추가·제외 |
+|---|---|---|---|---|
+| `viewer` | ○ | × | × | × |
+| `deployer` | ○ | ○ | ○ | × |
+| `admin` | ○ | ○ | ○ | ○ |
+
+```sh
+sudo signet add-account bob --role deployer
+sudo signet set-role bob viewer
+```
+
+- 역할을 바꾸거나 계정을 지우면 **로그인해 있던 세션에도 바로** 반영됩니다. 창구는 세션을 쓸 때마다 계정과 역할을 다시 봅니다.
+- 역할이 모자란 요청에는 창구가 `403 forbidden`으로 답합니다. 창구를 지난 요청도 root 부품(`enroll`)이 계정 파일을 직접 읽어 한 번 더 확인하고, 모자라면 `stack_rejected`·`signer_rejected` 사건을 냅니다.
+- 새 계정의 기본 역할은 `[accounts] default_role`로 바꿉니다. 여럿이 쓰는 서버라면 `"viewer"`로 두고 필요한 사람만 올려 주는 쪽이 안전합니다.
+- 마지막 `admin`의 역할을 내리려 하면 한 번 더 묻습니다. 막지는 않습니다. 서버에서 `signet set-role`로 언제든 되돌릴 수 있습니다.
+- `viewer`는 서명 키를 등록할 수 없으므로 앱의 조회 토큰도 받지 못합니다. 조회 토큰을 따로 발급해 주거나(`token.sh`) 로그인만 하게 됩니다.
+- 스택 추가·제외·재배포와 키 등록의 사건에는 요청한 계정의 이름(`account`)이 함께 남습니다. 이 이름은 창구가 적어 넘긴 값이라, 창구가 뚫리면 꾸밀 수 있습니다.
+- 역할은 서명 위에 더하는 조건입니다. 어떤 역할도 서명 없는 커밋을 배포시키지 못합니다.
+
+직접 만든 관리 화면이 역할까지 정하게 하려면 `[accounts] web_roles = true`를 적습니다. 적지 않으면 그 화면이 보낸 역할은 무시하고 `default_role`로 만들며, 역할 변경 요청(`account_set_role`)은 거부합니다. 그 화면이 뚫려도 `admin` 계정을 만들지 못하게 하려는 것입니다.
 
 ### 계정 관리를 자기 웹 화면에 맡기기 (선택)
 
@@ -929,7 +955,7 @@ web_requests = true
 
 ### 서명 키 등록
 
-앱이 계정으로 공개 키를 보내면 창구가 계정을 확인하고 요청을 넘깁니다. root 부품은 값을 전부 다시 검사하고, 지문은 직접 계산합니다. 등록할 때마다 `signer_added`(critical) 사건을 냅니다. 허용 키는 8개까지입니다.
+앱이 계정으로 공개 키를 보내면 창구가 계정을 확인하고 요청을 넘깁니다. root 부품은 값을 전부 다시 검사하고, 지문은 직접 계산합니다. 등록할 때마다 `signer_added`(critical) 사건을 냅니다. 허용 키는 8개까지입니다([한도](#한도)에서 바꿉니다).
 
 ### 스택 추가·제외·재배포
 
@@ -941,12 +967,136 @@ deploy_root = "/srv"
 ```
 
 - 앱에서 계정으로 로그인한 뒤에만 됩니다.
-- 추가할 수 있는 저장소는 `/etc/signet/gh-token` 주인의 것뿐입니다.
+- 추가할 수 있는 저장소는 `/etc/signet/gh-token` 주인의 것뿐입니다. 조직의 저장소도 받으려면 `[remote_stacks] owners = ["my-org"]`처럼 조직 이름을 적습니다(토큰이 그 조직의 저장소를 읽을 수 있어야 합니다).
 - 추가된 스택은 `/etc/signet/stacks.d/<이름>.json`에 생깁니다. 배포 폴더는 `<deploy_root>/<이름>`, 모드는 `enforce`, 배포 절차는 정해진 절차(`compose`)입니다. 16개까지 됩니다.
 - 서버가 그 저장소의 배포 키를 만들고, 공개 키를 `stack_added` 사건과 `/status`로 알려 줍니다. 그것을 GitHub에 등록하면 첫 배포가 시작됩니다. 첫 배포는 폴더가 없거나 비어 있을 때만 됩니다.
 - 제외는 `/etc/signet/stacks.d/<이름>.removed`라는 표시 파일로 합니다. 이 파일을 지우면 복구됩니다. 폴더와 컨테이너는 건드리지 않습니다.
 - 앱이 로그인하면 `repos` 부품이 토큰 주인의 저장소와 브랜치를 조회해서 `state/repos.json`에 쓰고, 창구가 `GET /repos`로 내보냅니다.
 - `.env`나 서버 전용 compose override가 필요한 프로젝트는 이 방법만으로는 뜨지 않습니다. 그런 파일은 서버에서 직접 만들어 줘야 합니다.
+
+### 스택별 서명자
+
+허용 키가 여럿인 서버에서, 스택마다 배포를 일으킬 수 있는 사람을 좁힐 수 있습니다. 스택 설정에 서명자 이름(`signet list-signers`가 보여 주는 이름)을 적습니다.
+
+```toml
+# /etc/signet/stacks.d/shop.toml
+repo = "octocat/shop"
+signers = ["alice"]
+```
+
+- 적지 않으면 지금처럼 서버에 허용된 모든 키가 통합니다.
+- 다른 사람의 키로 서명한 커밋은 `서명` 단계에서 거부되고, 까닭이 `이 스택에 허락되지 않은 서명자 (bob)`으로 남습니다.
+- `require_signed = "all"`과 같이 쓰면 사이에 낀 커밋에도 같은 기준이 적용됩니다.
+- 앱에서 추가한 스택은 스스로 서명자를 정하지 못합니다. 그런 스택 전체에 적용할 값은 `[remote_stacks] signers = ["alice"]`로 적습니다.
+- `sudo signet check <스택>`이 그 스택에 허락된 서명자를 보여 줍니다.
+
+### 일시정지와 재개
+
+점검하는 동안 한 스택의 배포만 멈출 수 있습니다. 감시와 서명 판정, 알림은 계속 돕니다.
+
+```bash
+sudo signet pause-stack shop "DB 점검"
+sudo signet resume-stack shop
+```
+
+- 멈춘 동안 올라온 커밋은 배포하지 않습니다. 재개하면 그때의 끝 커밋 하나를 평소 순서(서명 → 이력 → CI)대로 판정해서 배포합니다.
+- 앱과 웹 화면에서도 됩니다. `deployer` 이상인 계정만 할 수 있고, 누가 왜 멈췄는지가 `stack_paused`·`stack_resumed` 사건과 `/status`에 남습니다.
+- 서버를 다시 켜도 멈춘 상태는 유지됩니다.
+
+### 관리자의 승인을 받도록 하기 (선택)
+
+스택에 적으면, 서명·이력·CI를 통과한 커밋도 승인자가 눌러 줘야 배포됩니다. 막으려는 장치라기보다 **누가 올리기로 했는지를 남기는** 장치입니다. 기본은 꺼져 있습니다.
+
+```toml
+# /etc/signet/stacks.d/shop.toml
+approval = "required"
+approvers = ["alice"]      # 승인할 계정. 적지 않으면 admin 계정 누구나
+```
+
+- 승인을 기다리는 스택은 `승인 대기`로 보이고 `deploy_approval_pending` 사건이 한 번 나옵니다.
+- 승인자는 웹 화면이나 앱에서 승인·거부를 누릅니다. 서버에서는 `sudo signet approve-deploy <스택>`, `reject-deploy`, `list-approvals`입니다.
+- 승인자로 적은 계정은 `deployer` 이상이어야 합니다. 커밋에 서명한 사람이 스스로 승인해도 됩니다.
+- 승인은 커밋 하나에 대한 것입니다. 기다리는 동안 새 커밋이 올라오면 그 커밋을 새로 승인받습니다.
+- 72시간 안에 승인이 없으면 건너뜁니다(`[approval] timeout_hours`, 1~720). 건너뛰거나 거부된 커밋은 재배포 요청으로 다시 열 수 있고, 그때 승인도 새로 받습니다.
+- 배포 기록에 `approved_by`가 남습니다.
+- `--force`로 하는 손 배포는 승인을 보지 않습니다.
+- 앱에서 추가한 스택 전체에 적용하려면 `[remote_stacks] approval = "required"`를 적습니다.
+
+### 이전 배포본으로 되돌리기
+
+배포는 성공했는데 서비스가 이상할 때 씁니다(실패한 배포는 [저절로 되돌립니다](#실패한-배포는-되돌립니다)).
+
+```bash
+sudo signet rollback-stack shop            # 되돌릴 수 있는 배포본
+sudo signet rollback-stack shop 9f2c1ab
+```
+
+- 되돌릴 수 있는 것은 그 스택에서 성공한 적이 있는 최근 배포본 5개입니다(`[ops] rollback_depth`, 1~20).
+- 그 커밋의 서명을 지금 다시 확인합니다. 그 뒤에 폐기한 키로 서명한 커밋으로는 되돌리지 못합니다.
+- 되돌린 스택은 같이 일시정지합니다. 그러지 않으면 다음 주기에 끝 커밋이 다시 올라갑니다. `resume-stack`을 하면 끝 커밋으로 돌아갑니다.
+- 웹 화면과 앱에서도 하게 하려면 `[ops] remote_rollback = true`를 적습니다. `admin` 계정만 할 수 있고, 배포 기록의 그 배포본을 열면 단추가 있습니다. 이력 확인을 건너뛰는 유일한 원격 기능이라 기본은 꺼 두었습니다.
+- 사건 `deploy_rollback`(critical)이 나고, 배포 기록에 `rollback: true`로 남습니다.
+
+### 한도
+
+여럿이 쓰는 서버에서 개수 한도가 모자라면 `projects.toml`에서 바꿉니다. 1에서 256 사이의 값만 받고, 벗어난 값은 기본값으로 읽습니다(`signet doctor`가 알려 줍니다).
+
+```toml
+[limits]
+signers = 8            # 허용 키
+pending_signers = 8    # 승인을 기다리는 키
+accounts = 16          # 계정
+remote_stacks = 16     # 앱에서 추가한 스택
+sessions = 8           # 앱의 로그인 세션
+web_sessions = 16      # 웹 화면의 세션
+```
+
+### 서버 이름과 묶음
+
+서버가 여럿이면 `[host] name = "home"`으로 이름을 붙입니다. 앱과 웹 화면, 앱 밖 알림에 그 이름이 보입니다. 스택에 `group = "prod"`를 적으면 화면에서 묶음 표시가 붙습니다(표시만 하고, 동작은 바뀌지 않습니다).
+
+## 웹 화면 (선택)
+
+앱을 깔지 않은 곳에서도 브라우저로 상태를 볼 수 있습니다. 기본은 꺼져 있습니다.
+
+![개요 화면](../docs/images/web-overview.png)
+
+```toml
+[ops]
+web = true
+# web_session_minutes = 60     # 5~720
+# web_require_otp = true       # OTP 를 켠 계정만 로그인하게 한다
+```
+
+`sudo systemctl restart signet-ops` 뒤에 `https://<도메인>/ops/ui/`로 엽니다. signet 계정으로 로그인합니다.
+
+- 볼 수 있는 것: 스택 상태, 배포 기록과 단계·로그, 알림(실시간), 서명 키 목록.
+- 할 수 있는 것: 실패하거나 건너뛴 커밋의 재배포 요청, 일시정지와 재개, 배포 승인·거부, (켠 서버에서) 되돌리기. 할 수 있는 계정에만 단추가 보이고, 요청은 앱과 같은 길(요청 파일 → root 부품의 재검사)을 탑니다.
+- 할 수 없는 것: 계정 관리, 서명 키 등록·승인, 스택 추가·제외. 이 화면이 뚫려도 계정이나 키가 늘지 않게 하려는 것입니다.
+- HTTPS에서만 됩니다. 세션은 `HttpOnly`·`Secure`·`SameSite=Strict` 쿠키에 담기고, 스크립트가 읽지 못합니다.
+- 화면은 정적 파일 셋(`index.html`·`app.js`·`app.css`)이고 외부 자원을 부르지 않습니다. 커밋 제목과 배포 로그는 글자 그대로만 보여 줍니다.
+- 프록시에서 경로를 골라 넘기는 서버라면 `/ops/ui/*`와 `POST /ops/v1/web/login`·`/ops/v1/web/logout`·`/ops/v1/deploys/approve`·`/ops/v1/stacks/rollback`을 더해야 합니다(`sudo signet init`이 보여 주는 안내 참고).
+
+## 앱 밖 알림 (선택)
+
+PC가 꺼져 있을 때도 중요한 사건을 받도록 Discord·Slack·ntfy나 자기 서버로 보낼 수 있습니다. signet이 밖으로 거는 연결이고, 들어오는 길은 늘지 않습니다.
+
+```bash
+echo 'https://discord.com/api/webhooks/…' | sudo tee /etc/signet/notify-url >/dev/null
+sudo ./install.sh --yes        # 파일 권한을 맞춥니다 (root:signet-notify 640)
+sudo signet notify-test
+```
+
+```toml
+[notify]
+format = "discord"         # discord · slack · ntfy · json
+min_severity = "critical"  # critical(기본) · warning · info
+```
+
+- 주소는 비밀입니다. 설정 파일이 아니라 `/etc/signet/notify-url`에 한 줄로 두고, `https://`만 받습니다.
+- `signet-notify` 계정이 1분마다 새 사건을 읽어 보냅니다. 이 계정은 사건 기록과 주소 파일만 읽을 수 있습니다.
+- 보내지 못하면 다음 번에 그 사건부터 다시 보냅니다. 하루가 지난 사건은 버립니다. 실패와 복구는 `notify_failed`·`notify_ok` 사건으로 앱에 보이고, `signet doctor`에도 나옵니다.
+- `json` 형식은 `{"server": "<이름>", "event": {…}}`을 그대로 보냅니다. 나머지 형식은 제목과 설명만 보냅니다(주소 같은 값은 싣지 않습니다).
 
 ## 운영
 

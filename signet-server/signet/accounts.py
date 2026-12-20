@@ -6,6 +6,7 @@
     /etc/signet/accounts.json   root:signet-ops 640
     {"accounts": {"<이름>": {"pw": {"salt": hex, "hash": hex, "n": 32768, "r": 8, "p": 1},
                              "otp": {"secret": base32, "enabled_at": "…"} 또는 null,
+                             "role": "viewer" | "deployer" | "admin" (없으면 admin),
                              "created_at": "…"}}}
 
 비밀번호는 scrypt 로, OTP 는 RFC 6238(SHA-1, 30초, 6자리)로 다룬다. 표준 라이브러리만 쓴다.
@@ -32,6 +33,31 @@ _DUMMY = {"salt": "00" * 16, "hash": "00" * 32, **SCRYPT}
 
 
 MAX_ACCOUNTS = 16
+
+# 역할. 뒤로 갈수록 할 수 있는 일이 는다.
+#   viewer    조회만 (앱은 조회 토큰을 키 등록으로 받으므로, viewer 는 조회 토큰을 따로 받은 기기나 웹 화면에서 본다)
+#   deployer  + 자기 서명 키 등록, 재배포 요청
+#   admin     + 스택 추가·제외
+ROLES = ("viewer", "deployer", "admin")
+NEEDS = {"signer": "deployer", "redeploy": "deployer", "stacks": "admin"}
+ROLE_KO = {"viewer": "조회", "deployer": "배포", "admin": "관리"}
+
+
+def role_of(rec):
+    """계정 기록의 역할. role 이 없는 기록은 admin 이다(역할이 생기기 전에 만든 계정은 전부 할 수 있었다).
+
+    모르는 값은 가장 낮은 viewer 로 읽는다.
+    """
+    r = rec.get("role") if isinstance(rec, dict) else None
+    if r is None:
+        return "admin"
+    return r if r in ROLES else "viewer"
+
+
+def can(role, what):
+    """그 역할이 what("signer" | "redeploy" | "stacks")을 할 수 있는가."""
+    need = NEEDS.get(what)
+    return need is not None and role in ROLES and ROLES.index(role) >= ROLES.index(need)
 SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}$")
 
 
@@ -146,7 +172,11 @@ def settings(etc="/etc/signet"):
         acc = None
     acc = acc if isinstance(acc, dict) else {}
     return {"signer_requires": "approve" if acc.get("signer_requires") == "approve" else "otp",
-            "web_requests": acc.get("web_requests") is True}
+            "web_requests": acc.get("web_requests") is True,
+            # 새 계정의 역할. 적지 않으면 admin(지금까지와 같다)
+            "default_role": acc.get("default_role") if acc.get("default_role") in ROLES else "admin",
+            # 관리 화면의 요청이 역할을 정하거나 바꿀 수 있는가. 기본은 못 한다
+            "web_roles": acc.get("web_roles") is True}
 
 
 def signer_wait(otp_ok, rec, requires):

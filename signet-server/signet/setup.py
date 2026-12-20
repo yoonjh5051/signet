@@ -31,7 +31,7 @@ from . import common as c
 DEPLOY_USER = "signet-deploy"
 DROPIN = "/etc/systemd/system/signet-ops.service.d/local.conf"
 UNITS = ("signet-watch.timer", "signet-verify.path", "signet-deploy.timer", "signet-collect.timer",
-         "signet-enroll.path", "signet-repos.path", "signet-ops.service")
+         "signet-enroll.path", "signet-repos.path", "signet-ops.service", "signet-notify.timer")
 ENV_NAME = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 PATH_ENV = {"PATH": c.GIT_ENV["PATH"]}
 
@@ -127,7 +127,12 @@ def proxy_help(listen, domain):
         proxy_set_header X-Forwarded-For $remote_addr;
     }}
 
-  프록시는 X-Forwarded-For 를 받은 값에 덧붙이지 말고 접속한 주소로 덮어써야 합니다(Caddy 는 기본이 그렇습니다)."""
+  프록시는 X-Forwarded-For 를 받은 값에 덧붙이지 말고 접속한 주소로 덮어써야 합니다(Caddy 는 기본이 그렇습니다).
+
+  프록시에서 경로를 골라서만 넘긴다면, 쓰는 기능에 맞춰 아래도 넘겨야 합니다.
+    일시정지·재개      POST /ops/v1/stacks/pause, /ops/v1/stacks/resume
+    웹 화면([ops] web)  GET /ops/ui/*,  POST /ops/v1/web/login, /ops/v1/web/logout
+  웹 화면은 HTTPS 로만 쓸 수 있습니다(세션 쿠키가 Secure 입니다)."""
 
 
 def init(argv):
@@ -380,13 +385,27 @@ def check(argv):
     key = f"{c.ETC}/watch/{c.repo_key(st['repo'])}_ed25519"
     if not os.path.exists(key):
         line(False, "배포 키", f"{key} 없음")
+    if st.get("signers") is not None:
+        known = _signer_names()
+        gone = [x for x in st["signers"] if x not in known]
+        line(not gone, "허락된 서명자", ", ".join(st["signers"]) + (f"  (허용 키 목록에 없는 이름: {', '.join(gone)})" if gone else ""))
+    if st.get("approval") == "required":
+        from . import accounts as acc
+        try:
+            have = acc.load()
+        except Exception:
+            have = {}
+        who = st.get("approvers") or sorted(n for n, r in have.items() if acc.role_of(r) == "admin")
+        cannot = [n for n in who if n not in have or not c.can_approve(st, n, acc.role_of(have[n]))]
+        line(bool(who) and not cannot or None, "관리자 승인", "승인자: " + (", ".join(who) or "없음 (서버 명령으로만 승인)")
+             + (f"  (승인할 수 없는 계정: {', '.join(cannot)} · deployer 이상이어야 함)" if cannot else ""))
     sig_ok = False
     if not tip:
         line(None, "끝 커밋", "아직 받은 커밋이 없습니다(배포 키를 GitHub 에 등록했는지, 감시가 도는지 확인)")
     else:
-        sig = v.check_signature(repo_dir, tip)
+        sig = v.stack_signature(repo_dir, tip, st)
         sig_ok = sig["status"] == "valid"
-        what = {"valid": f"유효 ({sig['principal']})", "none": "서명 없음", "untrusted": "등록되지 않은 키"}[sig["status"]]
+        what = f"유효 ({sig['principal']})" if sig_ok else v.reject_reason(sig)
         line(sig_ok, f"끝 커밋 {tip[:7]} 의 서명", what)
         if old and old != tip:
             rc, _, _ = v.git(repo_dir, "merge-base", "--is-ancestor", old, tip)
@@ -455,6 +474,14 @@ def check(argv):
         line(None, "모드", 'observe: 판정만 기록합니다. 배포하려면 mode = "enforce"')
     out.append("문제 없음" if not bad else f"문제 {bad}건")
     return "\n".join(out), bad
+
+
+def _signer_names():
+    try:
+        with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
+            return {ln.split()[0] for ln in f if ln.strip() and not ln.startswith("#")}
+    except OSError:
+        return set()
 
 
 class _Quiet:
@@ -537,6 +564,31 @@ def doctor(argv):
     else:
         line(gh["token"] == "ok", "GitHub 토큰", "유효" if gh["token"] == "ok" else f"{gh['token']} (새 토큰으로 바꿔야 합니다)")
 
+    lim_bad = []
+    c.limits(lim_bad)
+    if lim_bad:
+        line(False, "[limits]", "모르는 이름이거나 범위를 벗어난 값이라 기본값을 씁니다: " + ", ".join(sorted(lim_bad)))
+
+    paused = [n for n in cfg["stacks"] if c.paused(n)]
+    if paused:
+        line(None, "일시정지한 스택", ", ".join(paused) + " (sudo signet resume-stack <이름>)")
+
+    from . import notify as nt
+    if os.path.exists(f"{c.ETC}/notify-url"):
+        ns = nt.settings()
+        h = c.read_json(f"{c.VAR}/notify/health.json", {}) or {}
+        if ns is None:
+            line(False, "앱 밖 알림", f"{c.ETC}/notify-url 의 주소를 쓸 수 없습니다 (https:// 로 시작하는 한 줄이어야 합니다)")
+        elif h.get("ok") is False:
+            line(False, "앱 밖 알림", f"보내지 못함: {h.get('error') or '?'} (sudo signet notify-test)")
+        else:
+            line(True, "앱 밖 알림", f"{ns['format']} · {ns['min_severity']} 이상 · 마지막 전송 {h.get('last_sent_at') or '아직 없음'}")
+
+    if ops.get("web") is True:
+        missing = [f for f in ("index.html", "app.js", "app.css") if not os.path.exists(f"/usr/local/lib/signet/web/{f}")]
+        line(not missing, "웹 화면", ("파일이 없습니다: " + ", ".join(missing)) if missing else
+             f"/ops/ui/ · 세션 {ops.get('web_session_minutes', 60)}분" + (" · OTP 를 켠 계정만" if ops.get("web_require_otp") is True else ""))
+
     from . import accounts as acc
     try:
         have = acc.load()
@@ -603,7 +655,79 @@ def _reach(repo, key):
         return False
 
 
-COMMANDS = {"init": init, "add-stack": add_stack, "remove-stack": remove_stack, "check": check, "doctor": doctor}
+def pause_stack(argv):
+    from . import stacks
+    if not argv:
+        raise Fail("사용법: signet pause-stack <이름> [사유]")
+    stacks.pause({"name": argv[0], "reason": " ".join(argv[1:])}, by="서버에서 명령으로")
+    return f"{argv[0]} 의 배포를 멈췄습니다. 서명 판정과 알림은 계속 나옵니다. 다시 켜려면: sudo signet resume-stack {argv[0]}"
+
+
+def resume_stack(argv):
+    from . import stacks
+    if len(argv) != 1:
+        raise Fail("사용법: signet resume-stack <이름>")
+    stacks.resume({"name": argv[0]}, by="서버에서 명령으로")
+    return f"{argv[0]} 의 배포를 다시 켰습니다. 다음 주기에 끝 커밋을 판정합니다."
+
+
+def list_approvals(argv):
+    cfg = c.load_config()
+    out = []
+    for name, st in cfg["stacks"].items():
+        if st.get("approval") != "required":
+            continue
+        w = (c.read_json(f"{c.STATE}/deploy/{name}.json", {}) or {}).get("waiting") or {}
+        who = ", ".join(st["approvers"]) if st.get("approvers") else "admin 계정"
+        out.append(f"  {name}: " + (f"승인 대기 {w.get('commit', '')[:7]}" if w.get("approval") == "pending" else "대기 없음")
+                   + f"  (승인자: {who})")
+    return "\n".join(out) if out else "승인을 받는 스택이 없습니다. 스택 설정에 approval = \"required\" 를 적으면 켜집니다."
+
+
+def approve_deploy(argv, decision="approve"):
+    from . import stacks
+    if not 1 <= len(argv) <= 2:
+        raise Fail(f"사용법: signet {'approve' if decision == 'approve' else 'reject'}-deploy <스택> [커밋]")
+    tip = (c.read_json(f"{c.STATE}/stacks/{argv[0]}.json", {}) or {}).get("tip") or ""
+    commit = argv[1] if len(argv) == 2 else tip
+    if len(argv) == 2 and len(commit) >= 7 and tip.startswith(commit):
+        commit = tip
+    stacks.approve({"name": argv[0], "commit": commit, "decision": decision}, by="서버에서 명령으로")
+    return f"{argv[0]} {commit[:7]} " + ("승인됨. 다음 주기에 배포합니다." if decision == "approve" else "거부됨.")
+
+
+def reject_deploy(argv):
+    return approve_deploy(argv, "reject")
+
+
+def rollback_stack(argv):
+    from . import stacks
+    if len(argv) > 2 or not argv:
+        raise Fail("사용법: signet rollback-stack <스택> [커밋]   (커밋을 적지 않으면 되돌릴 수 있는 배포본을 보여 줍니다)")
+    cfg = c.load_config()
+    if argv[0] not in cfg["stacks"]:
+        raise Fail(f"없는 스택: {argv[0]}")
+    cands = c.rollback_candidates(argv[0], c.rollback_opts(cfg)[1])
+    if len(argv) == 1:
+        return "\n".join(f"  {x['commit'][:12]}  {x.get('finished_at') or ''}  {(x.get('subject') or '')[:60]}" for x in cands) \
+            or "되돌릴 수 있는 배포본이 없습니다."
+    hit = [x["commit"] for x in cands if x["commit"].startswith(argv[1]) and len(argv[1]) >= 7]
+    if len(hit) != 1:
+        raise Fail(f"되돌릴 수 있는 배포본이 아님: {argv[1]}  (목록: signet rollback-stack {argv[0]})")
+    stacks.rollback({"name": argv[0], "commit": hit[0]}, by="서버에서 명령으로")
+    return (f"{argv[0]} 를 {hit[0][:7]} 로 되돌립니다(다음 주기, 서명을 다시 확인). 되돌린 뒤 일시정지됩니다. "
+            f"끝 커밋으로 돌아가려면: sudo signet resume-stack {argv[0]}")
+
+
+def notify_test(argv):
+    from . import notify
+    return notify.test()
+
+
+COMMANDS = {"init": init, "add-stack": add_stack, "remove-stack": remove_stack, "check": check, "doctor": doctor,
+            "pause-stack": pause_stack, "resume-stack": resume_stack, "notify-test": notify_test,
+            "list-approvals": list_approvals, "approve-deploy": approve_deploy, "reject-deploy": reject_deploy,
+            "rollback-stack": rollback_stack}
 READ_ONLY = ("check", "doctor")
 
 

@@ -1,0 +1,30 @@
+[Unit]
+Description=signet 알림 — 사건을 앱 밖(Discord·Slack·ntfy 등)으로 보낸다
+After=network-online.target
+Wants=network-online.target
+# 보낼 주소를 적어 둔 서버에서만 돈다
+ConditionPathExists=/etc/signet/notify-url
+
+[Service]
+Type=oneshot
+User=signet-notify
+Group=signet-notify
+SupplementaryGroups=signet-ops
+WorkingDirectory=/usr/local/lib/signet
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/signet/run.py notify
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/signet/notify
+MemoryMax=128M

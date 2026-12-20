@@ -101,8 +101,9 @@ def is_revoked(key):
 
 def _allow(name, ktype, key):
     lines = _lines(ALLOWED)
-    if len(_active(lines)) >= MAX_SIGNERS:
-        raise ValueError(f"허용 키가 이미 {MAX_SIGNERS}개다")
+    cap = c.limits()["signers"]
+    if len(_active(lines)) >= cap:
+        raise ValueError(f"허용 키가 이미 {cap}개다 (늘리려면 [limits] signers)")
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
     lines.append(f'{name} namespaces="git" {ktype} {key} signet:{name} {c.now()[:10]}\n')
@@ -154,7 +155,7 @@ def apply(req):
         _set_token(name, tok)
         publish()
         c.emit("signer_token_renewed", "warning", f"조회 토큰 재발급: {name}",
-               f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)
+               f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip, account=who)
         return
 
     why = accts.signer_wait(req.get("otp") is True, (accts.load().get(who) or {}) if who else {},
@@ -164,18 +165,19 @@ def apply(req):
         _set_token(name, tok)
         publish()
         c.emit("signer_added", "critical", f"서명 키 등록: {name}",
-               f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)
+               f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip, account=who)
         return
     items = [p for p in pending() if p.get("key") != key]
-    if len(items) >= MAX_PENDING:
-        raise ValueError(f"승인을 기다리는 키가 이미 {MAX_PENDING}개다")
+    cap = c.limits()["pending_signers"]
+    if len(items) >= cap:
+        raise ValueError(f"승인을 기다리는 키가 이미 {cap}개다")
     items.append({"principal": name, "key_type": ktype, "key": key, "fingerprint": fp,
                   "token_sha256": tok, "account": who, "ip": ip, "at": c.now()})
     _save_pending(items)
     publish()
     c.emit("signer_pending", "critical", f"서명 키 승인 대기: {name}",
            f"{fp} · {ip} · {otp} · {why}. 허락하려면 서버에서: sudo signet approve-signer {name}",
-           principal=name, fingerprint=fp, ip=ip)
+           principal=name, fingerprint=fp, ip=ip, account=who)
 
 
 def _match(item_name, item_fp, who):
@@ -332,6 +334,23 @@ def account_requests():
     return rc_all
 
 
+def authorize(req, what):
+    """요청한 계정이 지금도 있고 그 일을 할 역할인지 다시 본다. 창구가 한 번 확인했더라도 여기서 직접 읽는다.
+
+    계정 이름이 없는 요청은 받지 않는다(창구는 늘 실어 보낸다). 반환: 계정 이름
+    """
+    who = req.get("account")
+    if not (isinstance(who, str) and accts.NAME_RE.match(who)):
+        raise ValueError("계정을 알 수 없는 요청")
+    rec = accts.load().get(who)
+    if rec is None:
+        raise ValueError(f"없는 계정의 요청: {who}")
+    role = accts.role_of(rec)
+    if not accts.can(role, what):
+        raise ValueError(f"권한 없음: {who} 계정({role})은 이 일을 할 수 없음 (필요한 역할: {accts.NEEDS[what]} 이상)")
+    return who
+
+
 def main():
     rc_all = 0
     with c.Lock("enroll"):
@@ -345,11 +364,26 @@ def main():
                 req = read_request(path)
                 action = req.get("action") if isinstance(req, dict) else None
                 if action == "stack_add":
+                    authorize(req, "stacks")
                     stacks.add(req)
                 elif action == "stack_remove":
+                    authorize(req, "stacks")
                     stacks.remove(req)
                 elif action == "stack_redeploy":
+                    authorize(req, "redeploy")
                     stacks.redeploy(req)
+                elif action == "stack_pause":
+                    authorize(req, "redeploy")
+                    stacks.pause(req)
+                elif action == "stack_resume":
+                    authorize(req, "redeploy")
+                    stacks.resume(req)
+                elif action == "deploy_approve":
+                    authorize(req, "redeploy")     # 그 스택의 승인자인지는 approve 가 본다
+                    stacks.approve(req)
+                elif action == "stack_rollback":
+                    authorize(req, "stacks")
+                    stacks.rollback(req)
                 elif action == "repos_refresh":
                     # 로그인한 앱이 저장소 목록을 새로 달라고 한 것. 조회는 네트워크가 있는 부품이 한다.
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
@@ -357,6 +391,7 @@ def main():
                 elif action == "auth_report":
                     auth_report(req)
                 elif action is None:
+                    authorize(req, "signer")
                     apply(req)
                 else:
                     raise ValueError("알 수 없는 요청")
@@ -364,7 +399,10 @@ def main():
             except Exception as e:
                 rc_all = 1
                 print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
-                if action in ("stack_add", "stack_remove"):
+                if action == "deploy_approve":
+                    c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200])
+                elif action in ("stack_add", "stack_remove", "stack_redeploy", "stack_pause", "stack_resume",
+                                "stack_rollback"):
                     c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200])
                 elif action is None:
                     c.emit("signer_rejected", "warning", "서명 키 등록 거부", str(e)[:200])

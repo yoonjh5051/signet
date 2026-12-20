@@ -228,6 +228,169 @@ class DeployTest(unittest.TestCase):
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
         self.assertEqual(self.tick()["result"], "succeeded")
 
+    def test_stack_signers(self):
+        """스택에 signers 를 적으면 그 이름의 키로 서명한 커밋만 배포한다. 허용된 다른 키는 그 스택에서 통하지 않는다."""
+        t, k = open(f"{self.d}/other.pub").read().split()[:2]
+        open(verify.ALLOWED, "a").write(f'bob namespaces="git" {t} {k}\n')
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.st["signers"] = ["me"]
+        tip = self.commit({"a.txt": "2"}, key="other")                 # bob 의 키: 서버에는 허용돼 있지만 이 스택에는 아니다
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
+        self.assertIn("허락되지 않은 서명자", d["reason"])
+        sig = verify.stack_signature(self.repo, tip, self.st)
+        self.assertEqual((sig["status"], sig["principal"]), ("untrusted", "bob"))     # 누가 서명했는지는 남는다
+        self.assertEqual(verify.stack_signature(self.repo, tip, {})["status"], "valid")
+        self.commit({"a.txt": "3"})                                    # me 의 키
+        self.st["require_signed"] = "all"                              # 사이에 낀 bob 의 커밋 때문에 거부
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
+        self.st["signers"] = ["me", "bob"]                             # 둘 다 허락하면 같은 이력이 통과한다
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.assertEqual(self.tick()["result"], "succeeded")
+
+    def test_paused_stack_is_not_deployed(self):
+        from signet import stacks
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        open(f"{c.ETC}/projects.toml", "w").write("")
+        old = c.STACKS_D
+        self.addCleanup(lambda: setattr(c, "STACKS_D", old))
+        c.STACKS_D = f"{self.d}/etc/stacks.d"
+        os.makedirs(c.STACKS_D, exist_ok=True)
+        open(f"{c.STACKS_D}/s.toml", "w").write(f'repo = "o/r"\ndeploy_dir = "{self.d}/dest"\n')
+        stacks.pause({"name": "s", "reason": "점검\x00 중", "account": "alice", "ip": "1.2.3.4"})
+        self.assertEqual(c.paused("s")["reason"], "점검 중")            # 제어 문자는 뺀다
+        self.assertEqual(c.paused("s")["by"], "alice")
+        tip = self.commit({"a.txt": "2"})
+        self.assertNotEqual(self.tick().get("attempt"), tip)            # 멈춰 있는 동안에는 손대지 않는다
+        self.assertFalse(os.path.exists(f"{self.d}/dest/a.txt"))
+        stacks.resume({"name": "s", "account": "alice", "ip": "1.2.3.4"})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", tip))     # 재개하면 그때의 끝 커밋
+        with self.assertRaises(stacks.Rejected):
+            stacks.resume({"name": "s"})
+        types = [json.loads(line)["type"] for line in open(c.EVENTS)]
+        self.assertLess(types.index("stack_paused"), types.index("stack_resumed"))
+
+    def stack_file(self, extra=""):
+        """stacks.approve·rollback 이 설정을 읽을 수 있게 스택 파일을 둔다."""
+        open(f"{c.ETC}/projects.toml", "w").write(self.toml)
+        old = c.STACKS_D
+        self.addCleanup(lambda: setattr(c, "STACKS_D", old))
+        c.STACKS_D = f"{self.d}/etc/stacks.d"
+        os.makedirs(c.STACKS_D, exist_ok=True)
+        open(f"{c.STACKS_D}/s.toml", "w").write(f'repo = "o/r"\ndeploy_dir = "{self.d}/dest"\n{extra}')
+
+    toml = ""
+
+    def test_approval_gate(self):
+        from signet import stacks, accounts, admin, collect
+        accounts.FILE = f"{self.d}/accounts.json"
+        admin.add_account("alice", "correct horse battery", role="admin")
+        admin.add_account("dan", "correct horse battery", role="deployer")
+        admin.add_account("vera", "correct horse battery", role="viewer")
+        self.stack_file('approval = "required"\n')
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        tip = self.commit({"a.txt": "2"})
+        deploy.tick("s", self.st, self.cfg)                            # 승인을 요구하지 않는 설정이면 그대로 배포
+        self.assertEqual(c.read_json(deploy.dstate_path("s"))["deployed_commit"], tip)
+
+        self.st["approval"] = "required"
+        tip = self.commit({"a.txt": "3"})
+        d = self.tick()
+        self.assertEqual((d["deployed_commit"] != tip, d["waiting"]["approval"]), (True, "pending"))
+        self.tick()
+        types = [json.loads(line)["type"] for line in open(c.EVENTS)]
+        self.assertEqual(types.count("deploy_approval_pending"), 1)    # 커밋 하나에 한 번만 알린다
+        row = collect.stacks({"mode": "enforce", "stacks": {"s": self.st}}, {})[0]
+        self.assertEqual((row["state"], row["approval"]["state"], row["approval"]["commit"]), ("waiting_approval", "pending", tip))
+
+        req = {"name": "s", "commit": tip, "decision": "approve", "ip": "1.2.3.4", "via": "web"}
+        for who in ("dan", "vera", "ghost"):                           # 승인자를 적지 않으면 admin 만
+            with self.assertRaises(stacks.Rejected, msg=who):
+                stacks.approve(dict(req, account=who))
+        with self.assertRaises(stacks.Rejected):                       # 지난 커밋
+            stacks.approve(dict(req, account="alice", commit=a))
+        stacks.approve(dict(req, account="alice"))
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", tip))
+        rec = [json.loads(line) for line in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual((rec["approved_by"], rec["approved_via"]), ("alice", "web"))
+
+        # 승인은 커밋 하나에 대한 것: 새 커밋은 다시 기다린다. 승인자를 적으면 그 계정이 한다
+        self.st["approvers"] = ["dan"]
+        self.stack_file('approval = "required"\napprovers = ["dan"]\n')
+        tip2 = self.commit({"a.txt": "4"})
+        self.assertEqual(self.tick()["waiting"]["approval"], "pending")
+        with self.assertRaises(stacks.Rejected):
+            stacks.approve(dict(req, account="alice", commit=tip2))
+        stacks.approve(dict(req, account="dan", commit=tip2, decision="reject"))
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d["reason"]), ("skipped", "승인", "승인 거부: dan"))
+        # 재배포 요청으로 다시 열면 승인도 새로 받는다
+        stacks.redeploy({"name": "s", "account": "dan"})
+        self.assertEqual(self.tick()["waiting"]["approval"], "pending")
+        stacks.approve({"name": "s", "decision": "approve"}, by="서버에서 명령으로")
+        self.assertEqual(self.tick()["deployed_commit"], tip2)
+        # 시간 초과
+        tip3 = self.commit({"a.txt": "5"})
+        d = self.tick()
+        d["waiting"]["approval_since"] -= 73 * 3600
+        c.write_json(deploy.dstate_path("s"), d)
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("skipped", "승인"))
+        self.assertIn("시간 초과", d["reason"])
+        self.assertNotEqual(d["deployed_commit"], tip3)
+
+    def test_remote_rollback(self):
+        from signet import stacks
+        self.stack_file()
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        b = self.commit({"a.txt": "2"})
+        self.assertEqual(self.tick()["deployed_commit"], b)
+        tip = self.commit({"a.txt": "3"})
+        self.assertEqual(self.tick()["deployed_commit"], tip)
+        req = {"name": "s", "commit": b, "account": "alice", "ip": "1.2.3.4"}
+        with self.assertRaises(stacks.Rejected):                       # 기본은 꺼져 있다
+            stacks.rollback(req)
+        self.toml = "[ops]\nremote_rollback = true\n"
+        self.stack_file()
+        self.cfg["ops"] = {"remote_rollback": True}
+        with self.assertRaises(stacks.Rejected):                       # 이 스택에서 성공한 적이 없는 커밋(a 는 기록이 없다)
+            stacks.rollback(dict(req, commit=a))
+        stacks.rollback(req)
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
+        self.assertEqual(open(f"{self.d}/dest/a.txt").read(), "2")
+        rec = [json.loads(line) for line in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual((rec["rollback"], rec["manual"], rec["commit"]), (True, False, b))
+        self.assertIn("되돌림", c.paused("s")["reason"])                # 같이 일시정지한다
+        self.assertEqual(self.tick()["deployed_commit"], b)             # 끝 커밋이 다시 올라가지 않는다
+        types = [json.loads(line)["type"] for line in open(c.EVENTS)]
+        self.assertIn("deploy_rollback", types)
+        stacks.resume({"name": "s", "account": "alice"})
+        self.assertEqual(self.tick()["deployed_commit"], tip)           # 재개하면 끝 커밋으로 돌아간다
+
+        # 서명한 키를 그 뒤에 뺐으면 되돌리지 못한다
+        stacks.rollback(req)
+        keep = open(verify.ALLOWED).read()
+        open(verify.ALLOWED, "w").write("")
+        d = self.tick()
+        self.assertEqual(d["deployed_commit"], tip)
+        self.assertIn("rollback_rejected", [json.loads(line)["type"] for line in open(c.EVENTS)])
+        self.assertIsNone(c.paused("s"))
+        open(verify.ALLOWED, "w").write(keep)
+        # 요청 파일을 직접 꾸며도(창구·요청 부품을 건너뛰어도) 배포 부품이 조건을 다시 본다
+        c.write_json(f"{c.STATE}/deploy/s.rollback", {"commit": a, "by": "x"})
+        self.assertEqual(self.tick()["deployed_commit"], tip)
+        self.cfg["ops"] = {}
+        c.write_json(f"{c.STATE}/deploy/s.rollback", {"commit": b, "by": "x"})
+        self.assertEqual(self.tick()["deployed_commit"], tip)
+
     def test_perm_problem(self):
         dd = f"{self.d}/dest"
         st = {"deploy_dir": dd}

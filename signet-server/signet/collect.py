@@ -160,6 +160,21 @@ def watch_pub(repo):
 URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?(/[\x21-\x7e]{0,200})?$")
 
 
+def approval(name, st, dep, tip):
+    """승인을 받는 스택이면 {"required", "state", "commit", "since", "by", "approvers"}, 아니면 None"""
+    if st.get("approval") != "required":
+        return None
+    w, a = dep.get("waiting") or {}, c.read_json(c.approval_path(name))
+    out = {"required": True, "state": None, "commit": None, "since": None, "by": None, "approvers": st.get("approvers")}
+    if isinstance(a, dict) and a.get("commit") == tip and a.get("decision") in ("approve", "reject"):
+        out.update(state="approved" if a["decision"] == "approve" else "rejected", commit=tip, by=a.get("by"))
+    elif w.get("approval") == "pending" and w.get("commit") == tip:
+        since = w.get("approval_since")
+        out.update(state="pending", commit=tip,
+                   since=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since)) if isinstance(since, int) else None)
+    return out
+
+
 def stacks(cfg, prev):
     res = []
     for name, st in cfg["stacks"].items():
@@ -202,6 +217,8 @@ def stacks(cfg, prev):
         res.append({
             "name": name, "repo": st["repo"], "branch": st["branch"],
             "managed": bool(st.get("managed")),
+            "group": st.get("group"),               # 표시용 묶음 이름
+            "signers": st.get("signers"),           # 이 스택에 허락된 서명자. 제한이 없으면 null
             # 서버 설정에 적은 주소(표시용). signet 은 이 주소를 열지도 확인하지도 않는다
             "url": st["url"] if isinstance(st.get("url"), str) and URL_RE.match(st["url"]) else None,
             "hosts": [],
@@ -211,6 +228,10 @@ def stacks(cfg, prev):
                              "result": dep.get("result"), "failed_step": dep.get("failed_step"),
                              "reason": dep.get("reason"), "finished_at": dep.get("finished_at")}
                             if dep.get("result") else None),
+            "paused": c.paused(name),               # {"by", "at", "reason"} 또는 null
+            "approval": approval(name, st, dep, tip),
+            # 되돌릴 수 있는 배포본(원격 되돌리기를 켠 서버만). [{"commit", "subject", "finished_at"}]
+            "rollback_to": c.rollback_candidates(name, c.rollback_opts(cfg)[1], deployed) if c.rollback_opts(cfg)[0] else None,
             "deploying": bool(dep.get("running")),
             "waiting_ci": (dep.get("waiting") or {}).get("ci"),
             "deployed_commit": deployed, "deployed_at": deployed_at,
@@ -219,6 +240,9 @@ def stacks(cfg, prev):
             "signature": s.get("signature"), "ci": s.get("ci"),
             "in_sync": in_sync,
             "state": ("deploying" if dep.get("running") else
+                      "paused" if c.paused(name) and mode == "enforce" else
+                      "waiting_approval" if (dep.get("waiting") or {}).get("approval") == "pending"
+                      and (dep.get("waiting") or {}).get("commit") == tip else
                       "waiting_repo" if not tip and st.get("managed") else
                       "idle" if in_sync or not tip else
                       (dep.get("result") if dep.get("attempt") == tip and dep.get("result")
@@ -237,6 +261,24 @@ def gh_probe():
         c.cache_put("gh_probe", True)
 
 
+def notify_note():
+    """알림 부품이 남긴 결과를 보고, 상태가 바뀌었을 때만 사건을 낸다(그 부품은 사건을 쓸 권한이 없다)."""
+    h = c.read_json(f"{c.VAR}/notify/health.json")
+    if not isinstance(h, dict) or not isinstance(h.get("ok"), bool):
+        return None
+    was = c.cache_get("notify_ok", 10 ** 9)[0]
+    if was is not None and was != h["ok"]:
+        if h["ok"]:
+            c.emit("notify_ok", "info", "외부 알림 복구", "")
+        else:
+            c.emit("notify_failed", "warning", "외부 알림 실패",
+                   f"{h.get('error') or '?'} · sudo signet notify-test")
+    elif was is None and not h["ok"]:
+        c.emit("notify_failed", "warning", "외부 알림 실패", f"{h.get('error') or '?'}")
+    c.cache_put("notify_ok", h["ok"])
+    return {"ok": h["ok"], "last_sent_at": h.get("last_sent_at"), "since": h.get("since")}
+
+
 def main():
     cfg = c.load_config()
     os.makedirs(c.STATE, mode=0o750, exist_ok=True)
@@ -247,14 +289,19 @@ def main():
     st = {
         "generated_at": c.now(),
         "server_version": c.read_json("/usr/local/lib/signet/VERSION.json", {}),
+        "server_id": c.server_id(),
+        "server_name": (cfg.get("host") or {}).get("name"),
         "mode": cfg.get("mode", "observe"),
+        "remote_rollback": c.rollback_opts(cfg)[0],
         "remote_stacks": {
             "enabled": bool((cfg.get("remote_stacks") or {}).get("deploy_root")),
             "owner": c.gh_owner(refresh=True),      # 추가할 수 있는 저장소의 소유자
+            "owners": c.owners(cfg),                # 토큰 주인과 [remote_stacks] owners 전체
             "templates": ["compose"],
         },
         "stacks": stacks(cfg, prev),
         "github": c.gh_status(),                    # 토큰을 두지 않았으면 None
+        "notify": notify_note(),                    # 앱 밖 알림을 쓰지 않으면 None
         "containers": containers(),
         "host": {
             "disk": disks(cfg),

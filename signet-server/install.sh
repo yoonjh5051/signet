@@ -84,6 +84,7 @@ fi
 
 getent passwd signet     >/dev/null || useradd --system --home-dir $VAR --no-create-home --shell /usr/sbin/nologin signet
 getent passwd signet-ops >/dev/null || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin signet-ops
+getent passwd signet-notify >/dev/null || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin signet-notify
 
 install -d -o root   -g root       -m 755  $LIB $ETC $VAR
 install -d -o root   -g signet     -m 750  $ETC/watch
@@ -92,6 +93,8 @@ install -d -o root   -g root       -m 755  $VAR/pub
 install -d -o root   -g root       -m 700  $VAR/intake
 install -d -o root   -g signet-ops -m 2750 $VAR/state $VAR/state/stacks $VAR/state/deploy $VAR/state/deploy-logs
 install -d -o root   -g root       -m 755  $VAR/stage
+install -d -o signet-notify -g signet-notify -m 755 $VAR/notify
+[[ -e $ETC/notify-url ]] && chown root:signet-notify $ETC/notify-url && chmod 640 $ETC/notify-url
 install -d -o root   -g root       -m 700  $VAR/deploy-home $ETC/deploy
 install -d -o root   -g root       -m 755  $ETC/stacks.d $LIB/templates
 install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
@@ -101,6 +104,11 @@ install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
 install -d -o root -g root -m 755 $VAR/accounts
 [[ -d $VAR/accounts/requests ]] || install -d -o root -g root -m 700 $VAR/accounts/requests
 [[ -e $ETC/gh-owner ]] || install -o root -g root -m 644 /dev/null $ETC/gh-owner
+# 이 서버의 식별자(무작위). 앱이 서버 여러 대를 구분하는 데 쓴다. 없을 때만 만든다.
+if [[ ! -s $ETC/server-id ]]; then
+  ( umask 022; head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > $ETC/server-id.new; echo >> $ETC/server-id.new )
+  chown root:root $ETC/server-id.new; chmod 644 $ETC/server-id.new; mv $ETC/server-id.new $ETC/server-id
+fi
 # 창구가 계정 확인을 마친 요청을 내려놓는 곳. 없을 때만 만든다(이미 있으면 주인을 건드리지 않는다).
 [[ -d $VAR/enroll ]] || install -d -o signet-ops -g signet-ops -m 700 $VAR/enroll
 
@@ -108,6 +116,9 @@ rm -rf $LIB/signet.new
 install -d -m 755 $LIB/signet.new
 install -o root -g root -m 644 "$SRC"/signet/*.py $LIB/signet.new/
 install -o root -g root -m 644 "$SRC/run.py" $LIB/run.py
+# 기본 웹 화면의 정적 파일 셋. [ops] web = true 를 적은 서버에서만 나간다.
+install -d -o root -g root -m 755 $LIB/web
+install -o root -g root -m 644 "$SRC"/web/index.html "$SRC"/web/app.js "$SRC"/web/app.css $LIB/web/
 # 관리 명령: signet add-account <이름>, signet set-otp <이름> …
 printf '#!/bin/sh\nexec /usr/bin/python3 -I -B %s/run.py admin "$@"\n' "$LIB" > /usr/local/bin/signet.new
 chown root:root /usr/local/bin/signet.new; chmod 755 /usr/local/bin/signet.new; mv /usr/local/bin/signet.new /usr/local/bin/signet
@@ -134,7 +145,7 @@ if (( ! START )); then
   echo "설치 완료: $VERSION $COMMIT (dirty=$DIRTY). 유닛은 건드리지 않았습니다(--no-start)."
   exit 0
 fi
-systemctl enable -q --now signet-watch.timer signet-collect.timer signet-deploy.timer signet-verify.path signet-enroll.path signet-repos.path
+systemctl enable -q --now signet-watch.timer signet-collect.timer signet-deploy.timer signet-notify.timer signet-verify.path signet-enroll.path signet-repos.path
 systemctl try-restart signet-verify.path signet-enroll.path signet-repos.path    # 바뀐 감시 경로를 다시 읽힌다
 systemctl enable -q signet-ops.service
 systemctl restart signet-ops.service

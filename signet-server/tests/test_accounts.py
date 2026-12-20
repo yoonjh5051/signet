@@ -260,6 +260,226 @@ class AccountsTest(unittest.TestCase):
         self.post("/stacks", {"name": "app", "repo": "me/app"}, auth="sgs_" + "y" * 30)
         self.assertNotIn("k", serve._sessions)
 
+    def test_roles(self):
+        """역할: 창구가 막고(403), root 부품이 한 번 더 막는다. 바꾸면 로그인해 있던 세션에도 바로 반영된다."""
+        admin.add_account("old", PW)                                    # 역할이 생기기 전의 기록처럼 만든다
+        acc = a.load()
+        del acc["old"]["role"]
+        a.save(acc)
+        admin.add_account("vera", PW, role="viewer")
+        admin.add_account("dan", PW, role="deployer")
+        self.assertEqual([a.role_of(a.load()[n]) for n in ("old", "vera", "dan")], ["admin", "viewer", "deployer"])
+        self.assertEqual(a.role_of({"role": "root"}), "viewer")         # 모르는 값은 가장 낮게
+        self.assertIn("deployer", admin.list_accounts())
+        with self.assertRaises(ValueError):
+            admin.add_account("x", PW, role="owner")
+
+        def login(name):
+            code, res = self.post("/session", {"username": name, "password": PW})
+            self.assertEqual(code, 200)
+            return res
+
+        v, d, o = login("vera"), login("dan"), login("old")
+        self.assertEqual((v["role"], v["can"]), ("viewer", {"signer": False, "redeploy": False, "stacks": False}))
+        self.assertEqual((d["role"], d["can"]), ("deployer", {"signer": True, "redeploy": True, "stacks": False}))
+        self.assertEqual((o["role"], o["can"]["stacks"]), ("admin", True))
+        add = {"name": "app", "repo": "me/app"}
+        self.assertEqual(self.post("/stacks", add, auth=v["session"]), (403, {"error": "forbidden"}))
+        self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=v["session"])[0], 403)
+        self.assertEqual(self.post("/stacks", add, auth=d["session"])[0], 403)
+        self.assertEqual(self.post("/stacks/remove", {"name": "app"}, auth=d["session"])[0], 403)
+        self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=d["session"])[0], 202)
+        self.assertEqual(self.post("/stacks", add, auth=o["session"])[0], 202)
+        key = {"name": "pc", "public_key": KEY, "password": PW}
+        self.assertEqual(self.post("/signers", dict(key, username="vera")), (403, {"error": "forbidden"}))
+        self.assertEqual(self.post("/signers", dict(key, username="dan"))[0], 202)
+
+        # 역할을 내리면 이미 받은 세션으로도 바로 안 된다. 계정을 지우면 세션이 끊긴다.
+        admin.set_role("dan", "viewer")
+        self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=d["session"])[0], 403)
+        admin.set_role("vera", "admin")
+        self.assertEqual(self.post("/stacks", add, auth=v["session"])[0], 202)
+        admin.remove_account("old")
+        self.assertEqual(self.post("/stacks", add, auth=o["session"]), (401, {"error": "session_required"}))
+
+        # root 부품: 창구를 거치지 않고 놓인 요청도 계정과 역할을 다시 본다
+        self.assertEqual(enroll.authorize({"account": "vera"}, "stacks"), "vera")
+        for req, what in (({"account": "dan"}, "redeploy"), ({"account": "dan"}, "signer"),
+                          ({"account": "old"}, "stacks"), ({}, "stacks"), ({"account": "../x"}, "redeploy")):
+            with self.assertRaises(ValueError, msg=req):
+                enroll.authorize(req, what)
+
+    def test_role_commands_and_screen(self):
+        admin.add_account("alice", PW)
+        self.assertEqual(a.load()["alice"]["role"], "admin")            # 기본 역할은 admin
+        asked = []
+        with self.assertRaises(ValueError):                             # 마지막 admin 을 내릴 때는 한 번 더 묻는다
+            admin.set_role("alice", "viewer", ask=lambda q: asked.append(q) or False)
+        self.assertEqual((len(asked), a.role_of(a.load()["alice"])), (1, "admin"))
+        admin.add_account("bob", PW)
+        admin.set_role("alice", "deployer", ask=lambda q: self.fail("admin 이 남아 있으면 묻지 않는다"))
+        with self.assertRaises(ValueError):
+            admin.set_role("alice", "boss")
+        ev = [json.loads(l) for l in open(c.EVENTS)][-1]
+        self.assertEqual((ev["type"], ev["account"], ev["role"]), ("account_changed", "alice", "deployer"))
+
+        # 관리 화면: 역할을 실어 보내도 서버가 허락하지 않았으면 기본 역할이고, 역할 변경 요청은 거부한다
+        pw = a.hash_password(PW)
+        with open(f"{self.d}/projects.toml", "w") as f:
+            f.write('[accounts]\nweb_requests = true\ndefault_role = "viewer"\n')
+        admin.apply_request({"action": "account_add", "name": "carol", "pw": pw, "role": "admin"})
+        self.assertEqual(a.load()["carol"]["role"], "viewer")
+        with self.assertRaises(ValueError):
+            admin.apply_request({"action": "account_set_role", "name": "carol", "role": "admin"})
+        with open(f"{self.d}/projects.toml", "a") as f:
+            f.write("web_roles = true\n")
+        admin.apply_request({"action": "account_set_role", "name": "carol", "role": "deployer"})
+        admin.apply_request({"action": "account_add", "name": "dave", "pw": pw, "role": "admin"})
+        got = a.load()
+        self.assertEqual((got["carol"]["role"], got["dave"]["role"]), ("deployer", "admin"))
+        self.assertTrue(got["carol"]["unconfirmed"])                    # 화면이 바꾼 계정은 서버 확인 전까지 키를 바로 못 넣는다
+        roles = {x["name"]: x["role"] for x in json.load(open(admin.LIST))["accounts"]}
+        self.assertEqual(roles["carol"], "deployer")
+
+    # ── 기본 웹 화면 ──
+
+    def web(self, method, path, body=None, cookie=None, headers=None, raw_path=False):
+        h = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
+        hd = {"Host": "ops.example.com"}
+        if method == "POST":
+            hd.update({"Content-Type": "application/json", "X-Signet-Web": "1"})
+        if cookie:
+            hd["Cookie"] = cookie
+        hd.update(headers or {})
+        hd = {k: v for k, v in hd.items() if v is not None}
+        h.request(method, path if raw_path else f"/ops/v1{path}", json.dumps(body or {}).encode() if method == "POST" else None, hd)
+        r = h.getresponse()
+        data = r.read()
+        res = types.SimpleNamespace(status=r.status, headers=r.headers, raw=data)
+        try:
+            res.json = json.loads(data or b"{}")
+        except ValueError:
+            res.json = None
+        h.close()
+        return res
+
+    def web_login(self, name):
+        r = self.web("POST", "/web/login", {"username": name, "password": PW})
+        self.assertEqual(r.status, 200)
+        return r.headers["Set-Cookie"].split(";")[0], r
+
+    def test_web_off_by_default(self):
+        admin.add_account("alice", PW)
+        self.assertFalse(serve.WEB["on"])
+        self.assertEqual(self.web("POST", "/web/login", {"username": "alice", "password": PW}).status, 404)
+        for p in ("/ops/ui/", "/ops/ui", "/ops/ui/app.js"):
+            self.assertEqual(self.web("GET", p, raw_path=True).status, 404, p)
+        self.assertEqual(self.web("GET", "/web/me").status, 401)
+
+    def test_web_login_and_session(self):
+        serve.WEB.update(on=True, ttl=600, require_otp=False)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        admin.add_account("dan", PW, role="deployer")
+        admin.add_account("vera", PW, role="viewer")
+        with open(f"{self.d}/state/status.json", "w") as f:
+            json.dump({"stacks": []}, f)
+        with open(f"{self.d}/state/events.jsonl", "w") as f:
+            f.write("".join(json.dumps({"id": f"{i:06d}", "type": "t"}) + "\n" for i in range(1, 8)))
+
+        cookie, r = self.web_login("dan")
+        sc = r.headers["Set-Cookie"]
+        for attr in ("__Secure-signet_web=sgw_", "HttpOnly", "Secure", "SameSite=Strict", "Path=/ops", "Max-Age=600"):
+            self.assertIn(attr, sc)
+        self.assertEqual(r.json, {"status": "ok"})                      # 세션 값은 본문에 싣지 않는다
+        me = self.web("GET", "/web/me", cookie=cookie).json
+        self.assertEqual((me["account"], me["role"], me["can"]), ("dan", "deployer", {"redeploy": True, "pause": True, "approve": True, "rollback": False}))
+
+        # 웹 세션으로 조회. 저장소 목록은 주지 않는다. 세션이 없으면 401
+        self.assertEqual(self.web("GET", "/status", cookie=cookie).json, {"stacks": []})
+        self.assertEqual(self.web("GET", "/repos", cookie=cookie).status, 401)
+        self.assertEqual(self.web("GET", "/status").status, 401)
+        self.assertEqual(self.web("GET", "/status", cookie="__Secure-signet_web=sgw_" + "x" * 30).status, 401)
+        tail = self.web("GET", "/events?tail=1&limit=3", cookie=cookie).json
+        self.assertEqual(([e["id"] for e in tail["events"]], tail["cursor"]), (["000005", "000006", "000007"], "000007"))
+
+        # 쿠키로 하는 POST: 이 화면의 스크립트가 보낸 것만 받는다
+        go = {"name": "app"}
+        self.assertEqual(self.web("POST", "/stacks/redeploy", go, cookie=cookie).status, 202)
+        self.assertEqual(self.web("POST", "/stacks/pause", dict(go, reason="점검"), cookie=cookie).status, 202)
+        self.assertEqual(self.web("POST", "/stacks/redeploy", go, cookie=cookie, headers={"X-Signet-Web": None}).status, 403)
+        self.assertEqual(self.web("POST", "/stacks/redeploy", go, cookie=cookie, headers={"Origin": "https://evil.example"}).status, 403)
+        self.assertEqual(self.web("POST", "/stacks/redeploy", go, cookie=cookie, headers={"Origin": "https://ops.example.com"}).status, 202)
+        self.assertEqual(self.web("POST", "/stacks/redeploy", go, cookie=cookie, headers={"Content-Type": "text/plain"}).status, 403)
+        self.assertEqual(self.web("POST", "/web/login", {"username": "dan", "password": PW}, headers={"X-Signet-Web": None}).status, 403)
+        # 승인과 되돌리기
+        sha = "a" * 40
+        self.assertEqual(self.web("POST", "/deploys/approve", dict(go, commit=sha, action="approve"), cookie=cookie).status, 202)
+        self.assertEqual(self.web("POST", "/deploys/approve", dict(go, commit="abc", action="approve"), cookie=cookie).status, 400)
+        self.assertEqual(self.web("POST", "/deploys/approve", dict(go, commit=sha, action="x"), cookie=cookie).status, 400)
+        self.assertEqual(self.web("POST", "/stacks/rollback", dict(go, commit=sha), cookie=cookie).status, 404)   # 꺼져 있다
+        serve.ROLLBACK["on"] = True
+        self.addCleanup(lambda: serve.ROLLBACK.update(on=False))
+        self.assertEqual(self.web("POST", "/stacks/rollback", dict(go, commit=sha), cookie=cookie).status, 403)   # deployer 는 못 한다
+        got = self.dropped()
+        self.assertEqual([(r["action"], r["decision"], r["via"], r["account"]) for r in got if r.get("action") == "deploy_approve"],
+                         [("deploy_approve", "approve", "web", "dan")])
+        # 스택 추가·제외는 웹 세션으로 받지 않는다
+        self.assertEqual(self.web("POST", "/stacks", {"name": "x", "repo": "me/x"}, cookie=cookie).status, 401)
+        self.assertEqual(self.web("POST", "/stacks/remove", go, cookie=cookie).status, 401)
+        reqs = [(r.get("action"), r.get("account"), r.get("reason")) for r in got + self.dropped() if r.get("action", "").startswith("stack")]
+        self.assertEqual(sorted(reqs, key=str), sorted([("stack_redeploy", "dan", None), ("stack_redeploy", "dan", None), ("stack_pause", "dan", "점검")], key=str))
+
+        # 역할: viewer 는 볼 수만 있다. 역할을 내리면 바로, 계정을 지우면 세션이 끊긴다
+        vc, _ = self.web_login("vera")
+        self.assertEqual(self.web("GET", "/status", cookie=vc).status, 200)
+        self.assertEqual(self.web("POST", "/stacks/pause", go, cookie=vc).status, 403)
+        admin.set_role("dan", "viewer")
+        self.assertEqual(self.web("POST", "/stacks/redeploy", go, cookie=cookie).status, 403)
+        admin.remove_account("dan")
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie).status, 401)
+
+        # 로그아웃, 만료
+        out = self.web("POST", "/web/logout", cookie=vc)
+        self.assertIn("Max-Age=0", out.headers["Set-Cookie"])
+        self.assertEqual(self.web("GET", "/status", cookie=vc).status, 401)
+        vc, _ = self.web_login("vera")
+        with serve._lock:
+            for k in serve._web:
+                serve._web[k] = (time.time() - 1,) + serve._web[k][1:]
+        self.assertEqual(self.web("GET", "/status", cookie=vc).status, 401)
+
+        # OTP 를 요구하는 서버: 켜지 않은 계정은 웹에 들어오지 못한다
+        serve.WEB["require_otp"] = True
+        self.assertEqual(self.web("POST", "/web/login", {"username": "vera", "password": PW}).json, {"error": "otp_setup_required"})
+
+    def test_web_static_files(self):
+        serve.WEB.update(on=True)
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        admin.add_account("alice", PW)
+        r = self.web("GET", "/ops/ui/", raw_path=True)
+        self.assertEqual(r.status, 200)
+        self.assertIn(b'<script src="app.js">', r.raw)
+        self.assertNotIn(b"<script>", r.raw)                            # 인라인 스크립트·스타일이 없다
+        self.assertNotIn(b"style=", r.raw)
+        csp = r.headers["Content-Security-Policy"]
+        for part in ("default-src 'none'", "script-src 'self'", "frame-ancestors 'none'", "form-action 'none'"):
+            self.assertIn(part, csp)
+        self.assertEqual((r.headers["X-Content-Type-Options"], r.headers["Referrer-Policy"], r.headers["Cache-Control"]),
+                         ("nosniff", "no-referrer", "no-store"))
+        self.assertEqual(self.web("GET", "/ops/ui", raw_path=True).status, 308)
+        self.assertIn("javascript", self.web("GET", "/ops/ui/app.js", raw_path=True).headers["Content-Type"])
+        self.assertIn("text/css", self.web("GET", "/ops/ui/app.css", raw_path=True).headers["Content-Type"])
+        for p in ("/ops/ui/index.html", "/ops/ui/../signet/serve.py", "/ops/ui/%2e%2e/run.py", "/ops/ui/app.js/x", "/ops/ui//etc/passwd"):
+            self.assertEqual(self.web("GET", p, raw_path=True).status, 404, p)
+        # 서버가 준 글자를 마크업으로 풀어 넣는 길을 쓰지 않는다
+        js = open(os.path.join(serve.WEB_DIR, "app.js"), encoding="utf-8").read()
+        for word in ("innerHTML", "insertAdjacentHTML", "outerHTML", "document.write", "eval(", "new Function"):
+            self.assertNotIn(word, js)
+        for fn in ("index.html", "app.css", "app.js"):                  # 외부 자원을 부르지 않는다
+            text = open(os.path.join(serve.WEB_DIR, fn), encoding="utf-8").read()
+            self.assertNotRegex(text, r"(?:src|href)=[\"\']https?://|url\(\s*[\"\']?https?://|@import")
+
     def test_throttle(self):
         admin.add_account("alice", PW)
         b = {"username": "alice", "password": "wrong password", "name": "pc", "public_key": KEY}

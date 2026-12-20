@@ -8,8 +8,7 @@
 ## 1. 전체 그림
 
 - 창구는 조회가 기본이다. 쓰기는 **서명 키 등록**(5절)과 **스택 관리**(6절)뿐이고 signet 계정 확인을 거친다. 그 외의 GET·HEAD 가 아닌 요청은 404 또는 405.
-- 서버는 지금 **관찰 모드**(`mode: "observe"`)다. 서명을 판정해 기록할 뿐이고, 배포는 아직 GitHub 러너가 한다. 서명이 없어도 배포는 된다.
-- 나중에 `mode` 가 `"enforce"` 로 바뀌면 서명된 커밋만 배포된다. 응답 형식은 그대로 두고 값만 늘어난다(3.5절).
+- 스택마다 **관찰**(`mode: "observe"`)이거나 **배포**(`"enforce"`)다. 관찰은 서명을 판정해 기록만 하고, 배포는 서명된 커밋만 올린다. 응답 형식은 같고 값만 다르다(3.5절).
 
 ## 2. 접속
 
@@ -311,7 +310,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 - 등록할 때마다 서버가 사건을 낸다: 새 키는 `signer_added`(critical), 토큰 재발급은 `signer_token_renewed`(warning). 내가 하지 않은 등록이 보이면 침해로 보고 대응한다.
 - 허용 키는 최대 8개. 키 삭제는 원격으로 할 수 없다(서버에서 `/etc/signet/allowed_signers` 를 고친다).
 - 비밀번호·OTP 는 앱이 저장하지 않는다. 요청을 보내고 바로 메모리에서 지운다.
-- **OTP 등록·비밀번호 변경은 앱이 아니라 브라우저에서** 한다: `https://example.com/account`. 앱은 그 주소를 여는 버튼만 둔다.
+- **OTP 등록·비밀번호 변경은 앱에서 하지 않는다.** 서버 관리자가 `signet set-otp <이름>`·`signet set-password <이름>` 으로 하거나, 그 서버가 따로 둔 관리 화면에서 한다. OTP 는 선택이다(v0.7).
 
 ## 6. 스택 추가·제외
 
@@ -334,7 +333,7 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
-| 200 | `{"status": "ok", "session": "sgs_…", "expires_in": 600}` | 세션을 **메모리에만** 둔다(저장하지 않는다). 10분 뒤 만료 |
+| 200 | `{"status": "ok", "session": "sgs_…", "expires_in": 600, "account": "alice", "role": "admin", "can": {"signer": true, "redeploy": true, "stacks": true}}` | 세션을 **메모리에만** 둔다(저장하지 않는다). 10분 뒤 만료. `role` 은 `viewer`·`deployer`·`admin`, `can` 은 그 역할로 되는 일이다. 앱은 `can` 을 보고 단추를 숨긴다(없으면 전부 되는 것으로 본다). 판단은 늘 서버가 한다 |
 | 401 | `otp_required` | OTP 입력 칸을 띄워 다시 보낸다. 처음에는 `otp` 없이 보내도 된다 |
 | 401 | `otp_invalid` / `invalid_credentials` | 5절과 같다 |
 | 429, 404, 500 | 5절과 같다 | |
@@ -406,7 +405,8 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
 | 202 | `{"status": "accepted", "action": "stack_add" 또는 "stack_remove", "name": "myapp"}` | **접수일 뿐이다.** 결과는 사건으로 온다 |
-| 401 | `{"error": "session_required"}` | 세션이 없거나 만료됨 → 다시 로그인 |
+| 401 | `{"error": "session_required"}` | 세션이 없거나 만료됨, 또는 그 계정이 지워짐 → 다시 로그인 |
+| 403 | `{"error": "forbidden"}` | 그 계정의 역할로는 할 수 없는 일. 스택 추가·제외는 `admin`, 재배포는 `deployer` 이상. `POST /signers` 도 `viewer` 계정이면 이 응답이다 |
 | 400 | `invalid_name` / `invalid_repo` / `invalid_branch` / `bad_request` | 입력 확인 |
 | 404, 500 | 5절과 같다 | |
 
@@ -479,13 +479,62 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - 접수되면 `deploy_retry` 사건(info)이 나고, 30초 안에 `deploy_started` 가 이어진다. 끝 커밋이 이미 배포돼 있거나 실패 상태가 아니면 아무 일도 일어나지 않는다.
 - 다른 커밋으로 되돌리는 기능이 아니다.
 
+### 6.10 `POST /stacks/pause`, `POST /stacks/resume` — 일시정지와 재개
+
+세션(`Authorization: Bearer <조회 토큰>` + `session`)이 있는 `deployer` 이상의 계정이 부른다.
+
+```json
+{"session": "…", "name": "shop", "reason": "DB 점검"}
+```
+
+`reason` 은 선택이고 200자까지다(`resume` 에는 없다). 응답은 6.5절과 같다(`202 {"status": "accepted"}`). 결과는 사건 `stack_paused`·`stack_resumed`(warning) 또는 `stack_rejected` 로 온다. 멈춘 스택은 `/status` 에서 `state: "paused"`, `paused: {"by", "at", "reason"}` 이다. 멈춘 동안에도 `github_tip`·`signature`·`ci` 는 계속 갱신된다.
+
+### 6.11 `POST /deploys/approve` — 배포 승인
+
+서버 설정에서 `approval = "required"` 로 둔 스택만 해당한다. 세션이 있는 계정이 부른다.
+
+```json
+{"session": "…", "name": "shop", "commit": "…40자", "action": "approve"}
+```
+
+- `action` 은 `approve` 또는 `reject`. `commit` 은 `/status` 의 `stacks[].approval.commit` 을 그대로 보낸다. 끝 커밋이 그 사이에 바뀌었으면 거부된다.
+- 승인할 수 있는 계정: `stacks[].approval.approvers` 에 있는 계정(`deployer` 이상), 그 값이 null 이면 `admin`. 창구는 `deployer` 이상인지만 보고(아니면 403), 나머지는 root 부품이 본다.
+- 응답은 `202 {"status": "accepted"}`. 결과는 사건으로 온다: `deploy_approved`(info), `deploy_approval_declined`(warning), 받아들이지 않은 요청은 `approval_rejected`(warning).
+- 승인 뒤의 배포는 평소와 같은 사건을 낸다. 배포 기록에 `approved_by`, `approved_via`(`session`·`web`·`server`)가 실린다.
+- 승인을 기다리는 스택: `state: "waiting_approval"`, `approval: {"required": true, "state": "pending", "commit", "since", "by": null, "approvers"}`. 사건 `deploy_approval_pending`(warning)이 커밋마다 한 번 나온다. 승인을 받지 않는 스택의 `approval` 은 null 이다.
+- 시간 안에 승인이 없거나 거부되면 `result: "skipped"`, `failed_step: "승인"` 이다. 6.9 의 재배포 요청으로 다시 열 수 있다.
+
+### 6.12 `POST /stacks/rollback` — 이전 배포본으로 되돌리기
+
+`/status` 의 `remote_rollback` 이 true 인 서버만 받는다(아니면 404). `admin` 계정의 세션이 필요하다.
+
+```json
+{"session": "…", "name": "shop", "commit": "…40자"}
+```
+
+- `commit` 은 `stacks[].rollback_to[]`(`{"commit", "subject", "finished_at"}`, 최근 것부터) 가운데 하나여야 한다. 그 스택에서 성공한 적이 있는 최근 배포본이다.
+- 서버는 그 커밋의 서명을 다시 확인한 뒤 배포하고, 그 스택을 일시정지한다(6.10). 재개하면 끝 커밋으로 돌아간다.
+- 사건: `deploy_rollback`(critical) 뒤에 평소의 `deploy_started`·`deploy_succeeded`. 조건에 맞지 않으면 `rollback_rejected`(warning). 배포 기록에 `rollback: true`, `rollback_by`.
+
+### 6.13 기본 웹 화면의 경로
+
+서버가 `[ops] web = true` 일 때만 있다. 앱은 쓰지 않는다.
+
+- `GET /ops/ui/`, `/ops/ui/app.js`, `/ops/ui/app.css` — 정적 파일. 그 밖의 경로는 404.
+- `POST /web/login` `{"username", "password", "otp"?}` → `200 {"status": "ok"}` 와 세션 쿠키(`__Secure-signet_web`, `HttpOnly`·`Secure`·`SameSite=Strict`·`Path=/ops`). 본문에 세션 값은 없다. 오류는 6.1절과 같고, 서버가 `web_require_otp` 인데 OTP 를 켜지 않은 계정이면 `403 otp_setup_required`.
+- `POST /web/logout` → 쿠키를 지운다.
+- `GET /web/me` → `{"account", "role", "otp", "can": {"redeploy", "pause", "approve", "rollback"}}`, 세션이 없으면 401.
+- 쿠키가 있으면 3·4절의 조회를 Bearer 토큰 없이 받는다(`/repos` 는 제외). `POST /stacks/redeploy`·`/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve` 도 받는다(본문에 `session` 없이).
+- 쿠키로 하는 `POST` 는 `X-Signet-Web: 1` 머리와 `Content-Type: application/json` 이 있어야 하고, `Origin` 이 있으면 `Host` 와 같아야 한다. 아니면 403.
+- `GET /events?tail=1&limit=N` — 과거를 건너뛰지 않고 마지막 N건과 지금의 `cursor` 를 준다(화면이 처음 열릴 때 쓴다).
+
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
 
 - 서명은 Windows 의 OpenSSH 도구에 맡기고, 앱은 그 앞에서 잠금·정책·기록을 관리한다. 암호화를 직접 구현하지 않는다.
 - **`gpg.ssh.program` 등록**: 첫 실행 때 등록할지 묻는다. 나중에 옵션에서 등록·해제할 수 있다. 등록 전 값을 저장했다가 해제 시 되돌린다. 다른 프로그램이 값을 바꿨으면 옵션에 "등록 해제됨"으로 표시한다. 적용 범위(global / 저장소별)를 고를 수 있다.
 - 잠금 해제는 터미널 명령 없이: 잠긴 상태에서 서명 요청이 오면 암호 창을 띄운다. 부팅·로그인 뒤 첫 사용 때 암호를 입력하게 된다.
 - 낯선 커밋 경보(앱 쪽): `/status` 의 `github_tip` 이 앱의 서명 기록에 없으면 경고.
-- 서버에 명령하는 기능은 만들지 않는다. 예외는 자기 공개 키 등록 하나다(5절).
+- 서버에 보내는 명령은 좁게 둔다. 할 수 있는 것은 자기 공개 키 등록(5절), 스택 추가·제외와 재배포 요청(6절), 일시정지·재개(6.10절), 배포 승인(6.11절), 켜 둔 서버에서의 되돌리기(6.12절)이고, 전부 계정의 역할 확인과 root 부품의 재검사를 거친다. 임의 명령 실행, `.env`·허락 목록 쓰기, 검사를 건너뛰는 배포는 받지 않는다.
 - 그 밖의 PC 쪽 기능(자동 잠금, 서명 기록, 브랜치별 확인 등)은 PC 에서 정한다.
 
 ## 8. 미정
@@ -531,3 +580,20 @@ v0.9: 보안 보강. 요청·응답 형식은 그대로이고 아래가 더해�
 - 창구는 `X-Forwarded-For` 를 서버가 적어 둔 프록시 주소에서 온 것만 믿는다.
 - `/status` 의 `server_version` 에 `version`, `tag`, `signed` 가 더해졌다.
 - 서버에서 명령으로 더하거나 뺀 스택(`signet add-stack`, `remove-stack`)도 `stack_added`·`stack_removed` 사건을 낸다. 이때 `ip` 는 `"local"` 이다.
+
+v0.10: 계정 역할. 형식은 더하기만 했다.
+
+- 계정에 역할(`viewer`·`deployer`·`admin`)이 생겼다. 역할이 모자라면 `403 {"error": "forbidden"}`: `POST /stacks`·`/stacks/remove` 는 `admin`, `/stacks/redeploy` 와 `POST /signers` 는 `deployer` 이상. 역할을 적지 않은 계정은 `admin` 이라 지금까지와 같다.
+- `POST /session` 의 응답에 `account`, `role`, `can` 이 더해졌다.
+- 세션을 쓸 때마다 계정과 역할을 다시 본다. 지운 계정의 세션은 바로 `session_required`, 역할을 내린 계정의 세션은 바로 `forbidden` 이다.
+- 사건 `stack_added`·`stack_removed`·`deploy_retry`·`signer_added`·`signer_pending`·`signer_token_renewed` 에 `account`(요청한 계정, 서버에서 명령으로 한 일이면 없음)가 더해졌고 `detail` 끝에 `· 계정 alice` 가 붙는다. `account_added`·`account_changed` 에는 `role` 이 더해졌다.
+- 창구를 지난 요청도 root 부품이 역할을 다시 확인한다. 모자라면 `stack_rejected`·`signer_rejected` 가 난다(재배포 요청의 거부도 이제 `stack_rejected` 를 낸다).
+
+v0.10: 계정 역할 말고 더해진 것. 기존 필드는 그대로다.
+
+- `/status`: `server_id`(32자리 16진수, 서버마다 고정), `server_name`, `remote_stacks.owners`, `notify`(`{"ok", "last_sent_at", "since"}` 또는 null), `stacks[].group`, `stacks[].signers`(null 이면 제한 없음), `stacks[].paused`, `state` 값 `paused`, `signature.note`(서명은 유효하지만 그 스택에 허락되지 않은 서명자일 때. 이때 `status` 는 `untrusted` 이고 `principal` 은 남는다)
+- `/status`: `remote_rollback`, `stacks[].approval`, `stacks[].rollback_to`, `state` 값 `waiting_approval`
+- 배포 기록: `approved_by`·`approved_via`, `rollback`·`rollback_by` (해당할 때만 있다)
+- 경로: 6.10절(일시정지·재개), 6.13절(웹 화면), 6.11절(승인), 6.12절(되돌리기), `/events` 의 `tail`
+- 사건: `stack_paused`·`stack_resumed`(warning), `notify_failed`(warning)·`notify_ok`(info), `deploy_approval_pending`(warning)·`deploy_approved`(info)·`deploy_approval_declined`(warning)·`approval_rejected`(warning), `deploy_rollback`(critical)·`rollback_rejected`(warning)
+- `GET /repos`: `[remote_stacks] owners` 에 적힌 조직의 저장소가 같이 온다

@@ -79,6 +79,45 @@ class StacksTest(unittest.TestCase):
         with self.assertRaises(stacks.Rejected):
             stacks.remove({"name": "nope", "otp": True})
 
+    def test_limits_owners_and_stack_fields(self):
+        with open(f"{self.d}/etc/projects.toml", "a") as f:
+            f.write('owners = ["My-Org"]\nsigners = ["alice"]\n[limits]\nremote_stacks = 2\naccounts = 0\nbogus = 3\n'
+                    '[host]\nname = "home"\n')
+        bad = []
+        lim = c.limits(bad)
+        self.assertEqual((lim["remote_stacks"], lim["accounts"], lim["signers"]), (2, 16, 8))     # 범위를 벗어난 값은 기본값
+        self.assertEqual(sorted(bad), ["accounts", "bogus"])
+        stacks.add(dict(self.req, name="a1", repo="my-org/tool"))                 # 조직 저장소: 설정에 적힌 표기로 저장
+        st = c.load_config()["stacks"]["a1"]
+        self.assertEqual((st["repo"], st["signers"]), ("My-Org/tool", ["alice"]))  # 원격 스택의 서명자는 서버 설정에서만 온다
+        with self.assertRaises(stacks.Rejected):
+            stacks.add(dict(self.req, name="a2", repo="stranger/x"))
+        stacks.add(dict(self.req, name="a2"))
+        with self.assertRaises(stacks.Rejected):                                  # 한도 2
+            stacks.add(dict(self.req, name="a3", repo="me/third"))
+        # 요청이 스스로 정할 수 없는 항목은 읽을 때 버린다
+        p = f"{c.STACKS_D}/a2.json"
+        st = json.load(open(p)); st.update(signers=["mallory"], group="prod", allow={"privileged": ["x"]})
+        json.dump(st, open(p, "w"))
+        got = c.load_config()["stacks"]["a2"]
+        self.assertEqual((got["signers"], got.get("group"), got.get("allow")), (["alice"], None, None))
+        for bad_toml in ('signers = []\n', 'signers = ["a b"]\n', 'group = "x y"\n'):
+            with open(f"{c.STACKS_D}/z.toml", "w") as f:
+                f.write('repo = "me/z"\n' + bad_toml)
+            with self.assertRaises(ValueError, msg=bad_toml):
+                c.load_config()
+        os.unlink(f"{c.STACKS_D}/z.toml")
+
+    def test_event_carries_account(self):
+        stacks.add(dict(self.req, account="alice"))
+        with open(c.EVENTS) as f:
+            ev = [json.loads(l) for l in f][-1]
+        self.assertEqual((ev["type"], ev["account"], ev["ip"]), ("stack_added", "alice", "1.2.3.4"))
+        self.assertIn("계정 alice", ev["detail"])
+        stacks.remove({"name": "app", "ip": "1.2.3.4", "account": "bad name!"})     # 형식이 틀린 이름은 싣지 않는다
+        with open(c.EVENTS) as f:
+            self.assertIsNone([json.loads(l) for l in f][-1].get("account"))
+
     def test_misplaced_key_under_allow(self):
         """allow 표 아래에 적힌 스택 항목은 말없이 빠지지 않고 설정 오류가 된다."""
         with open(f"{self.d}/etc/projects.toml", "a") as f:

@@ -1,6 +1,7 @@
 """관리 명령: 서버에서 root 가 계정을 다룬다.
 
-    signet add-account <이름>      계정을 만든다(비밀번호를 두 번 묻는다)
+    signet add-account <이름> [--role <역할>]   계정을 만든다(비밀번호를 두 번 묻는다)
+    signet set-role <이름> <역할>  역할을 바꾼다: viewer(조회) · deployer(+키 등록·재배포) · admin(+스택 추가·제외)
     signet passwd <이름>           비밀번호를 바꾼다
     signet set-otp <이름>          OTP 를 켠다(코드를 한 번 확인한 뒤 저장한다). 다시 하면 새 것으로 바꾼다
     signet clear-otp <이름>        OTP 를 끈다
@@ -23,7 +24,7 @@
 /var/lib/signet/accounts/requests/ 에 내려놓고, 목록은 /var/lib/signet/accounts/list.json 에서 읽는다.
 
 비밀번호를 표준 입력으로 주면(터미널이 아니면) 한 줄을 읽어 쓴다:  echo '…' | signet add-account alice
-계정이 하나라도 있으면 창구가 앱의 등록·로그인 요청을 직접 받는다. 스택 관리는 OTP 를 켠 계정만 할 수 있다.
+계정이 하나라도 있으면 창구가 앱의 등록·로그인 요청을 직접 받는다. 무엇을 할 수 있는지는 계정의 역할이 정한다.
 """
 import getpass
 import grp
@@ -73,8 +74,9 @@ def write_list(result=None, path=None):
     if result:
         recent.append(result)
     acc = a.load(path)
-    c.write_json(LIST, {"updated_at": c.now(), "max": a.MAX_ACCOUNTS, "accounts": [
-        {"name": n, "otp": bool((v.get("otp") or {}).get("secret")), "unconfirmed": bool(v.get("unconfirmed")),
+    c.write_json(LIST, {"updated_at": c.now(), "max": c.limits()["accounts"], "accounts": [
+        {"name": n, "role": a.role_of(v), "otp": bool((v.get("otp") or {}).get("secret")),
+         "unconfirmed": bool(v.get("unconfirmed")),
          "otp_enabled_at": (v.get("otp") or {}).get("enabled_at"), "created_at": v.get("created_at")}
         for n, v in sorted(acc.items())], "recent": recent}, mode=0o644)
 
@@ -106,21 +108,51 @@ def confirm_account(name, path=None):
     return f"{name} 계정을 확인했습니다. 이제 이 계정으로 등록하는 서명 키는 OTP 를 확인하면 바로 허락됩니다."
 
 
-def add_account(name, password=None, path=None, pw=None, by=CLI):
+def _role(role):
+    if role not in a.ROLES:
+        raise ValueError(f"역할은 {', '.join(a.ROLES)} 가운데 하나입니다.")
+    return role
+
+
+def set_role(name, role, path=None, by=CLI, ask=None):
+    """ask: 마지막 admin 을 내릴 때 한 번 더 묻는 함수(True 면 진행). 없으면 묻지 않는다."""
+    acc = a.load(path)
+    _need(acc, name)
+    _role(role)
+    old = a.role_of(acc[name])
+    if old == role and "role" in acc[name]:
+        return f"{name} 계정은 이미 {role} 입니다."
+    if old == "admin" and role != "admin" and not any(
+            a.role_of(v) == "admin" for n, v in acc.items() if n != name):
+        if ask and not ask(f"{name} 은 마지막 admin 계정입니다. 내리면 앱에서 스택을 추가·제외할 수 없습니다 "
+                           f"(서버에서 signet set-role 로 언제든 되돌릴 수 있습니다). 계속할까요? [y/N] "):
+            raise ValueError("취소했습니다.")
+    acc[name]["role"] = role
+    _mark(acc[name], by)
+    _commit(acc, path)
+    c.emit("account_changed", "warning", f"역할 변경: {name}", f"{by} {name} 계정의 역할을 {old} 에서 {role} 로 바꿨습니다.",
+           account=name, role=role)
+    return f"{name} 계정의 역할을 {role} 로 바꿨습니다. 로그인해 있던 세션에도 바로 반영됩니다."
+
+
+def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
+    role = _role(role) if role is not None else a.settings(c.ETC)["default_role"]
     if not isinstance(name, str) or not a.NAME_RE.match(name):
         raise ValueError("아이디는 영문 소문자로 시작하고, 소문자·숫자·마침표·밑줄·하이픈만 쓸 수 있습니다(32자까지).")
     acc = a.load(path)
     if name in acc:
         raise ValueError(f"{name} 계정이 이미 있습니다.")
-    if len(acc) >= a.MAX_ACCOUNTS:
-        raise ValueError(f"계정은 {a.MAX_ACCOUNTS}개까지 만들 수 있습니다.")
+    cap = c.limits()["accounts"]
+    if len(acc) >= cap:
+        raise ValueError(f"계정은 {cap}개까지 만들 수 있습니다 (늘리려면 [limits] accounts).")
     if pw is None:
         pw = a.hash_password(_password() if password is None else password)
-    acc[name] = {"pw": pw, "otp": None, "created_at": c.now()}
+    acc[name] = {"pw": pw, "otp": None, "role": role, "created_at": c.now()}
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_added", "critical", f"새 계정: {name}", f"{by} {name} 계정을 만들었습니다.", account=name)
-    return f"{name} 계정을 만들었습니다.\nOTP 를 켜려면: signet set-otp {name}"
+    c.emit("account_added", "critical", f"새 계정: {name}", f"{by} {name} 계정을 만들었습니다 · 역할 {role}",
+           account=name, role=role)
+    return f"{name} 계정을 만들었습니다 (역할 {role}).\nOTP 를 켜려면: signet set-otp {name}"
 
 
 def passwd(name, password=None, path=None, pw=None, by=CLI):
@@ -179,11 +211,12 @@ def list_accounts(path=None):
     acc = a.load(path)
     if not acc:
         return "계정이 없습니다. 만들려면: signet add-account <이름>"
-    return "\n".join(f"{n:<20} OTP {'켜짐' if (v.get('otp') or {}).get('secret') else '꺼짐'}"
+    return "\n".join(f"{n:<20} {a.role_of(v):<9} OTP {'켜짐' if (v.get('otp') or {}).get('secret') else '꺼짐'}"
                      f"   만든 날 {str(v.get('created_at', ''))[:10]}" for n, v in sorted(acc.items()))
 
 
-REQUEST_ACTIONS = ("account_add", "account_passwd", "account_set_otp", "account_clear_otp", "account_remove")
+REQUEST_ACTIONS = ("account_add", "account_passwd", "account_set_otp", "account_clear_otp", "account_remove",
+                   "account_set_role")
 
 
 def apply_request(req):
@@ -200,7 +233,16 @@ def apply_request(req):
         if not a.valid_pw_record(req.get("pw")):
             raise ValueError("비밀번호를 받지 못했습니다. 다시 시도해 주세요.")
         pw = {k: req["pw"][k] for k in ("salt", "hash", "n", "r", "p")}
-        return (add_account if action == "account_add" else passwd)(name, pw=pw, by=by)
+        if action == "account_passwd":
+            return passwd(name, pw=pw, by=by)
+        # 화면이 실어 보낸 역할은 서버가 [accounts] web_roles = true 를 적었을 때만 쓴다. 아니면 default_role.
+        # 그 화면이 뚫려도 admin 계정을 만들지는 못하게 하려는 것이다.
+        role = req.get("role") if a.settings(c.ETC)["web_roles"] and req.get("role") in a.ROLES else None
+        return add_account(name, pw=pw, by=by, role=role)
+    if action == "account_set_role":
+        if not a.settings(c.ETC)["web_roles"]:
+            raise ValueError("관리 화면에서 역할을 바꾸는 것은 꺼져 있습니다. 켜려면 projects.toml 에 [accounts] web_roles = true")
+        return set_role(name, req.get("role"), by=by)
     if action == "account_set_otp":
         if not isinstance(req.get("secret"), str):
             raise ValueError("OTP 키 형식이 맞지 않습니다.")
@@ -238,6 +280,23 @@ def main(argv=None):
         return 0
     if argv == ["list-signers"]:
         print(enroll.list_signers())
+        return 0
+    if argv[:1] == ["set-role"] or (argv[:1] == ["add-account"] and len(argv) > 2):
+        if os.geteuid() != 0:
+            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
+            return 1
+        try:
+            if argv[0] == "set-role" and len(argv) == 3:
+                ask = (lambda q: input(q).strip().lower() == "y") if sys.stdin.isatty() else None
+                print(set_role(argv[1], argv[2], ask=ask))
+            elif argv[0] == "add-account" and len(argv) == 4 and argv[2] == "--role":
+                print(add_account(argv[1], role=_role(argv[3])))
+            else:
+                print("사용법:\n" + USAGE, file=sys.stderr)
+                return 2
+        except (ValueError, OSError, EOFError, KeyboardInterrupt) as e:
+            print(str(e) if str(e) else "\n취소했습니다.", file=sys.stderr)
+            return 1
         return 0
     if len(argv) != 2 or argv[0] not in cmds:
         print("사용법:\n" + USAGE, file=sys.stderr)

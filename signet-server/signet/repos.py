@@ -17,10 +17,15 @@ MAX_REPOS = 300
 
 
 def fetch():
-    owner = c.gh_owner(refresh=False)
+    try:
+        allowed = [o.lower() for o in c.owners(c.load_config())]
+    except Exception:
+        allowed = [o.lower() for o in [c.gh_owner(refresh=False)] if o]
+    # 조직 저장소를 허락한 서버는 조직의 것도 받아 와 허락된 소유자의 것만 남긴다
+    aff = "owner,organization_member" if len(allowed) > 1 else "owner"
     repos, page = [], 1
     while len(repos) < MAX_REPOS:
-        got = c.gh_get(f"user/repos?per_page=100&affiliation=owner&sort=pushed&page={page}")
+        got = c.gh_get(f"user/repos?per_page=100&affiliation={aff}&sort=pushed&page={page}")
         if not isinstance(got, list):
             return None if page == 1 else repos
         repos += got
@@ -32,7 +37,7 @@ def fetch():
         full = r.get("full_name") or ""
         if "/" not in full or r.get("archived") or r.get("disabled"):
             continue
-        if owner and full.split("/")[0].lower() != owner.lower():
+        if allowed and full.split("/")[0].lower() not in allowed:
             continue
         out.append({"name": r.get("name"), "full_name": full, "private": bool(r.get("private")),
                     "default_branch": r.get("default_branch"), "pushed_at": r.get("pushed_at"),

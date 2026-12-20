@@ -1,0 +1,489 @@
+/* signet 기본 웹 화면.
+ *
+ * 서버가 준 글자(커밋 제목, 사건 설명, 배포 로그, 스택 이름)는 저장소에 push 할 수 있는 사람이 정하는 값이다.
+ * 그래서 화면에는 전부 글자 그대로(textContent)만 넣는다. 마크업으로 풀어 넣는 길을 쓰지 않는다.
+ */
+(function () {
+  "use strict";
+
+  var API = "/ops/v1";
+  var root = document.getElementById("app");
+  var S = { me: null, tab: "overview", status: null, deploys: null, events: [], signers: null,
+            open: null, detail: {}, cursor: "", live: false, asking: null, busy: {}, err: null, unseen: 0 };
+  var timers = { status: 0, events: 0 };
+
+  // ── 작은 도구 ──
+  function h(tag, attrs) {
+    var el = document.createElement(tag), i, k, c;
+    for (k in attrs || {}) {
+      if (attrs[k] === null || attrs[k] === undefined || attrs[k] === false) continue;
+      if (k === "class") el.className = attrs[k];
+      else if (k === "text") el.textContent = attrs[k];
+      else if (k.slice(0, 2) === "on") el.addEventListener(k.slice(2), attrs[k]);
+      else el.setAttribute(k, attrs[k] === true ? "" : attrs[k]);
+    }
+    for (i = 2; i < arguments.length; i++) {
+      c = arguments[i];
+      if (c === null || c === undefined || c === false) continue;
+      if (Array.isArray(c)) c.forEach(function (x) { if (x) el.appendChild(typeof x === "string" ? document.createTextNode(x) : x); });
+      else el.appendChild(typeof c === "string" || typeof c === "number" ? document.createTextNode(String(c)) : c);
+    }
+    return el;
+  }
+  function sha(s) { return s ? String(s).slice(0, 7) : "–"; }
+  function ago(iso) {
+    if (!iso) return "–";
+    var s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+    if (isNaN(s)) return "–";
+    if (s < 60) return "방금";
+    if (s < 3600) return Math.floor(s / 60) + "분 전";
+    if (s < 86400) return Math.floor(s / 3600) + "시간 전";
+    if (s < 86400 * 30) return Math.floor(s / 86400) + "일 전";
+    return new Date(iso).toLocaleDateString("ko-KR");
+  }
+  function clock(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  function secs(n) {
+    if (typeof n !== "number") return "";
+    return n < 60 ? n + "초" : Math.floor(n / 60) + "분 " + (n % 60) + "초";
+  }
+  function safeUrl(u) { return typeof u === "string" && /^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?(?:\/[^\s"'<>]*)?$/.test(u) ? u : null; }
+
+  function api(method, path, body) {
+    var opt = { method: method, credentials: "same-origin", cache: "no-store", headers: {} };
+    if (method === "POST") {
+      opt.headers["Content-Type"] = "application/json";
+      opt.headers["X-Signet-Web"] = "1";
+      opt.body = JSON.stringify(body || {});
+    }
+    return fetch(API + path, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401 && path !== "/web/login") { signedOut(); }
+        return { ok: r.ok, status: r.status, data: j, retry: r.headers.get("Retry-After") };
+      });
+    });
+  }
+
+  var toastBox = h("div", { class: "toasts", role: "status" });
+  function toast(text, bad) {
+    var t = h("div", { class: "toast" + (bad ? " bad" : ""), text: text });
+    toastBox.appendChild(t);
+    setTimeout(function () { t.remove(); }, bad ? 6000 : 3500);
+  }
+
+  var WORDS = {
+    invalid_credentials: "아이디 또는 비밀번호가 올바르지 않습니다.",
+    otp_required: "인증 코드를 입력하세요.",
+    otp_invalid: "인증 코드가 올바르지 않습니다.",
+    otp_setup_required: "OTP를 설정한 계정만 로그인할 수 있습니다.",
+    rate_limited: "로그인 시도 횟수를 초과했습니다. 10분 후 다시 시도하세요.",
+    otp_locked: "인증 코드 입력이 잠겼습니다. 잠시 후 다시 시도하세요.",
+    forbidden: "권한이 없습니다.",
+    session_required: "세션이 만료되었습니다.",
+    not_found: "지원하지 않는 기능입니다."
+  };
+  function word(res) { return WORDS[res.data && res.data.error] || "요청 실패 (" + res.status + ")"; }
+
+  // ── 로그인 ──
+  function signedOut() {
+    if (!S.me) return;
+    S.me = null; S.status = null; S.deploys = null; S.events = []; S.cursor = "";
+    clearTimeout(timers.status); clearTimeout(timers.events);
+    draw();
+  }
+  function loginView() {
+    var needOtp = false, err = h("div", { class: "error", role: "alert" });
+    var user = h("input", { name: "username", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true });
+    var pass = h("input", { name: "password", type: "password", autocomplete: "current-password", required: true });
+    var otp = h("input", { name: "otp", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "7", placeholder: "6자리" });
+    var otpField = h("label", { class: "field", hidden: true }, h("span", { text: "인증 코드" }), otp);
+    var go = h("button", { class: "btn primary", type: "submit", text: "로그인" });
+    var form = h("form", { onsubmit: function (e) {
+      e.preventDefault();
+      go.disabled = true; err.textContent = "";
+      var body = { username: user.value.trim(), password: pass.value };
+      if (needOtp && otp.value.trim()) body.otp = otp.value.trim();
+      api("POST", "/web/login", body).then(function (res) {
+        go.disabled = false;
+        if (res.ok) return boot();
+        if (res.data.error === "otp_required") {
+          needOtp = true; otpField.hidden = false; otp.focus();
+          err.textContent = "";
+          return;
+        }
+        err.textContent = word(res);
+        if (res.data.error === "otp_invalid") { otp.value = ""; otp.focus(); }
+      }).catch(function () { go.disabled = false; err.textContent = "서버에 연결할 수 없습니다."; });
+    } },
+      h("h1", { text: "signet" }),
+      h("label", { class: "field" }, h("span", { text: "아이디" }), user),
+      h("label", { class: "field" }, h("span", { text: "비밀번호" }), pass),
+      otpField, err, go);
+    setTimeout(function () { user.focus(); }, 0);
+    return h("div", { class: "login" }, form);
+  }
+
+  // ── 불러오기 ──
+  function loadStatus() {
+    clearTimeout(timers.status);
+    if (!S.me) return;
+    api("GET", "/status").then(function (res) {
+      if (!S.me) return;
+      var first = !S.status;
+      if (res.ok) { S.status = res.data; S.err = null; }
+      else if (res.status === 503) { S.err = "상태를 불러오는 중입니다."; }
+      if ((S.tab === "overview" || first) && !S.asking) draw();
+    }).catch(function () { S.err = "서버에 연결할 수 없습니다."; if (S.tab === "overview") draw(); })
+      .then(function () { timers.status = setTimeout(loadStatus, 30000); });
+  }
+  function loadDeploys() {
+    api("GET", "/deploys?limit=50").then(function (res) {
+      if (res.ok) { S.deploys = res.data.deploys || []; if (S.tab === "deploys") draw(); }
+    });
+  }
+  function loadSigners() {
+    api("GET", "/signers").then(function (res) {
+      if (res.ok) { S.signers = res.data; if (S.tab === "signers") draw(); }
+    });
+  }
+  function loadDetail(id) {
+    api("GET", "/deploys/" + encodeURIComponent(id)).then(function (res) {
+      S.detail[id] = res.ok ? res.data : { error: true };
+      if (S.tab === "deploys" && S.open === id) draw();
+    });
+  }
+  // 알림: 탭 하나에 연결 하나. 처음에는 최근 것을 한 번 받고, 그다음부터 새 것을 기다린다.
+  function pollEvents(first) {
+    clearTimeout(timers.events);
+    if (!S.me) return;
+    var q = first ? "/events?tail=1&limit=100" : "/events?since=" + encodeURIComponent(S.cursor) + "&wait=25";
+    var started = Date.now();
+    api("GET", q).then(function (res) {
+      if (!S.me) return;
+      if (!res.ok) throw new Error("events");
+      var evs = res.data.events || [];
+      if (res.data.cursor) S.cursor = res.data.cursor;
+      if (evs.length) {
+        S.events = evs.slice().reverse().concat(S.events).slice(0, 300);
+        if (!first) {
+          if (S.tab !== "events") S.unseen += evs.filter(function (e) { return e.severity === "critical"; }).length;
+          loadStatus();
+          if (S.deploys) loadDeploys();
+        }
+      }
+      S.live = true;
+      if (S.tab === "events" || evs.length) draw();
+      // 바로 빈 응답이 오면(기다리는 자리가 찼을 때) 1초 쉰다
+      timers.events = setTimeout(pollEvents, !evs.length && Date.now() - started < 1000 ? 1000 : 0);
+    }).catch(function () {
+      S.live = false;
+      if (S.tab === "events") draw();
+      timers.events = setTimeout(pollEvents, 8000);
+    });
+  }
+
+  // ── 스택에 하는 일 ──
+  function act(path, name, body, done) {
+    if (S.busy[name]) return;
+    S.busy[name] = true; S.asking = null; draw();
+    body = body || {}; body.name = name;
+    api("POST", path, body).then(function (res) {
+      S.busy[name] = false;
+      if (res.ok) { toast(done); setTimeout(loadStatus, 2500); setTimeout(loadStatus, 8000); }
+      else toast(word(res), true);
+      draw();
+    }).catch(function () { S.busy[name] = false; toast("서버에 연결할 수 없습니다.", true); draw(); });
+  }
+
+  // ── 그리기 ──
+  var STATE = {
+    idle: ["최신", "ok"], deploying: ["배포 중", "info run"], pending: ["대기", "info"], paused: ["일시정지", "warn"],
+    failed: ["실패", "bad"], rejected: ["거부", "bad"], skipped: ["건너뜀", "warn"], waiting_repo: ["저장소 대기", "idle"],
+    waiting_approval: ["승인 대기", "warn"]
+  };
+  var RESULT = { succeeded: ["성공", "ok"], failed: ["실패", "bad"], rejected: ["거부", "bad"], skipped: ["건너뜀", "warn"], observed: ["감지", "idle"] };
+  function badge(map, key) {
+    var m = map[key] || [key || "알 수 없음", "idle"];
+    return h("span", { class: "badge " + m[1], text: m[0] });
+  }
+
+  function stackRow(st, can) {
+    var sig = st.signature || {}, ci = st.ci || {}, last = st.last_deploy || {}, name = st.name;
+    var url = safeUrl(st.url);
+    var sigEl = !st.github_tip ? null :
+      sig.status === "valid" ? h("span", { class: "sig ok", text: "서명 " + (sig.principal || "") }) :
+      h("span", { class: "sig bad", text: sig.status === "none" ? "서명 없음" : (sig.note || "미등록 키") });
+    var ciText = { passed: "통과", failed: "실패", pending: "진행 중", none: "없음", unknown: "확인 불가" }[ci.state];
+    var why = (st.state === "failed" || st.state === "rejected" || st.state === "skipped") && last.reason
+      ? (last.failed_step ? last.failed_step + " · " : "") + last.reason
+      : st.state === "paused" && st.paused ? (st.paused.reason || "사유 없음") + " · " + (st.paused.by || "")
+      : st.state === "waiting_approval" && st.approval ? (st.approval.approvers ? "승인자 " + st.approval.approvers.join(", ") : "관리자 승인 필요") +
+        (st.approval.since ? " · " + ago(st.approval.since) : "") : null;
+
+    var actions = [], ap = st.approval;
+    var mayApprove = ap && ap.state === "pending" && can.approve &&
+      (ap.approvers ? ap.approvers.indexOf(S.me.account) >= 0 : S.me.role === "admin");
+    if (mayApprove && !(S.asking && S.asking.name === name)) {
+      actions.push(h("button", { class: "btn primary", disabled: !!S.busy[name], text: "승인", onclick: function () {
+        act("/deploys/approve", name, { commit: ap.commit, action: "approve" }, name + " 승인 요청됨");
+      } }));
+      actions.push(h("button", { class: "btn", disabled: !!S.busy[name], text: "거부", onclick: function () {
+        act("/deploys/approve", name, { commit: ap.commit, action: "reject" }, name + " 거부 요청됨");
+      } }));
+    }
+    if (S.asking && S.asking.name === name) {
+      var reason = h("input", { placeholder: "사유 (선택)", maxlength: "200", "aria-label": "일시정지 사유" });
+      actions.push(h("span", { class: "inline" }, reason,
+        h("button", { class: "btn danger", text: "일시정지", onclick: function () {
+          act("/stacks/pause", name, { reason: reason.value }, name + " 일시정지 요청됨");
+        } }),
+        h("button", { class: "btn quiet", text: "취소", onclick: function () { S.asking = null; draw(); } })));
+      setTimeout(function () { reason.focus(); }, 0);
+    } else {
+      if (can.redeploy && (st.state === "failed" || st.state === "skipped"))
+        actions.push(h("button", { class: "btn", disabled: !!S.busy[name], text: "재배포", onclick: function () {
+          act("/stacks/redeploy", name, null, name + " 재배포 요청됨");
+        } }));
+      if (can.pause && st.mode === "enforce" && st.paused)
+        actions.push(h("button", { class: "btn", disabled: !!S.busy[name], text: "재개", onclick: function () {
+          act("/stacks/resume", name, null, name + " 재개 요청됨");
+        } }));
+      else if (can.pause && st.mode === "enforce" && st.paused !== undefined)
+        actions.push(h("button", { class: "btn quiet", disabled: !!S.busy[name], text: "일시정지", onclick: function () {
+          S.asking = { name: name }; draw();
+        } }));
+    }
+
+    return h("tr", null,
+      h("td", null,
+        h("div", { class: "name" }, url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: name }) : name,
+          st.group ? h("span", { class: "tag", text: st.group }) : null,
+          st.mode !== "enforce" ? h("span", { class: "tag", text: "관찰" }) : null),
+        h("div", { class: "line2 mono repo", text: (st.repo || "") + " @ " + (st.branch || "") })),
+      h("td", { "data-label": "상태" }, badge(STATE, st.state), why ? h("div", { class: "line2", text: why }) : null),
+      h("td", { "data-label": "끝 커밋" },
+        h("div", null, h("span", { class: "mono", text: sha(st.github_tip) }), " ", sigEl),
+        h("div", { class: "line2 subject", title: st.github_tip_subject || "", text: st.github_tip_subject || "" })),
+      h("td", { "data-label": "CI", class: "nowrap" }, ciText ? h("span", { class: ci.state === "failed" ? "sig bad" : "", text: ciText }) : h("span", { class: "muted", text: "–" })),
+      h("td", { "data-label": "배포본", class: "nowrap" },
+        h("div", { class: "mono", text: sha(st.deployed_commit) }),
+        h("div", { class: "line2", text: st.deployed_at ? ago(st.deployed_at) : "" })),
+      h("td", { class: "actions" }, actions));
+  }
+
+  function overview() {
+    var s = S.status;
+    if (!s) return [S.err ? h("div", { class: "notice bad", text: S.err }) : null,
+      h("div", { class: "panel" }, h("div", { class: "skeleton" }), h("div", { class: "skeleton" }), h("div", { class: "skeleton" }))];
+    var stacks = s.stacks || [], host = s.host || {}, cont = s.containers || {};
+    var can = (S.me && S.me.can) || {};
+    var trouble = stacks.filter(function (x) { return x.state === "failed" || x.state === "rejected"; });
+    var unhealthy = cont.unhealthy || [];
+    var stale = (Date.now() - Date.parse(s.generated_at)) / 1000 > 180;
+    var disks = host.disk || [], worst = disks.reduce(function (m, d) { return Math.max(m, d.used_pct || 0); }, 0);
+    var certDays = host.cert_expires_at ? Math.floor((Date.parse(host.cert_expires_at) - Date.now()) / 86400000) : null;
+    var synced = stacks.filter(function (x) { return x.in_sync; }).length;
+
+    var issues = [];
+    if (stale) issues.push("상태 갱신 지연 · 마지막 갱신 " + ago(s.generated_at));
+    trouble.forEach(function (x) { issues.push(x.name + ": " + ((x.last_deploy || {}).reason || STATE[x.state][0])); });
+    unhealthy.forEach(function (n) { issues.push("컨테이너 비정상: " + n); });
+    if (s.github && s.github.token && s.github.token !== "ok") issues.push("GitHub 토큰 거부됨 · CI 확인 불가");
+    if (s.notify && s.notify.ok === false) issues.push("외부 알림 전송 실패");
+    if (host.reboot_required) issues.push("재부팅 필요");
+
+    function stat(label, value, small, cls, alert) {
+      return h("div", { class: "stat" + (cls ? " " + cls : "") }, h("dt", { text: label }),
+        h("dd", null, value, small ? h("small", { class: alert ? "alert" : "", text: small }) : null));
+    }
+    var out = [
+      h("div", { class: "head-row" },
+        h("div", null, h("h1", { text: "개요" }),
+          h("p", { class: "sub", text: "스택 " + stacks.length + "개 · 마지막 갱신 " + ago(s.generated_at) })),
+        null),
+      issues.length ? h("div", { class: "notice" + (trouble.length || unhealthy.length ? " bad" : "") },
+        h("b", { text: "주의 " + issues.length + "건" }), h("ul", null, issues.map(function (t) { return h("li", { text: t }); }))) : null,
+      h("dl", { class: "stats" },
+        stat("최신 스택", synced + " / " + stacks.length, trouble.length ? "문제 " + trouble.length : "", "", true),
+        stat("컨테이너", cont.running === undefined ? "–" : cont.running + " / " + cont.total, unhealthy.length ? "비정상 " + unhealthy.length : "", "", true),
+        stat("디스크 사용", disks.length ? worst + "%" : "–", disks.length > 1 ? "최대" : "", worst >= 90 ? "bad" : worst >= 80 ? "warn" : ""),
+        stat("인증서 만료", certDays === null ? "–" : certDays + "일", "", certDays !== null && certDays < 14 ? "bad" : certDays !== null && certDays < 30 ? "warn" : "")),
+      h("h2", { text: "스택" })
+    ];
+    out.push(stacks.length ? h("div", { class: "panel" }, h("table", { class: "stack" },
+      h("thead", null, h("tr", null, [["스택", "c-name"], ["상태", "c-state"], ["끝 커밋", ""], ["CI", "c-ci"], ["배포본", "c-dep"], ["", "c-act"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
+      h("tbody", null, stacks.map(function (x) { return stackRow(x, can); })))) :
+      h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "스택 없음" }), "sudo signet add-stack 으로 추가")));
+
+    var cards = [];
+    if (disks.length) cards.push(h("div", { class: "card" }, h("h3", { text: "디스크" }), disks.map(function (d) {
+      var p = d.used_pct || 0;
+      return h("div", null, h("div", { class: "kv" }, h("span", { class: "mono", text: d.mount }), h("span", { text: p + "% · " + d.free_gb + "GB 남음" })),
+        h("div", { class: "bar" + (p >= 90 ? " bad" : p >= 80 ? " warn" : "") }, h("i", { style: null, "data-w": String(p) })));
+    })));
+    var sys = [];
+    if (host.updates) sys.push(["업데이트", host.updates.pending + "건" + (host.updates.security ? " (보안 " + host.updates.security + ")" : "")]);
+    if (host.ups) sys.push(["UPS", (host.ups.status === "online" ? "전원" : host.ups.status === "on_battery" ? "배터리" : host.ups.status) + " · " + host.ups.charge_pct + "%"]);
+    if (host.ssh_banned) sys.push(["SSH 차단", host.ssh_banned.length + "건"]);
+    if (s.github) sys.push(["GitHub 토큰", s.github.token === "ok" ? "정상" : "거부됨"]);
+    if (s.notify) sys.push(["외부 알림", s.notify.ok ? "정상" + (s.notify.last_sent_at ? " · " + ago(s.notify.last_sent_at) : "") : "실패"]);
+    if (sys.length) cards.push(h("div", { class: "card" }, h("h3", { text: "서버" }), sys.map(function (r) { return h("div", { class: "kv" }, h("span", { text: r[0] }), h("span", { text: r[1] })); })));
+    var bk = s.backups || {}, bkNames = Object.keys(bk);
+    var ver = s.server_version || {};
+    cards.push(h("div", { class: "card" }, h("h3", { text: bkNames.length ? "백업 · 버전" : "버전" }),
+      bkNames.map(function (n) {
+        return h("div", { class: "kv" }, h("span", { text: n }), h("span", { class: bk[n].last_result === "ok" ? "" : "sig bad", text: bk[n].last_ok_at ? ago(bk[n].last_ok_at) : "기록 없음" }));
+      }),
+      h("div", { class: "kv" }, h("span", { text: "signet" }), h("span", { class: "mono", text: (ver.version || "?") + " · " + sha(ver.commit) })),
+      h("div", { class: "kv" }, h("span", { text: "코드 서명" }), h("span", { text: ver.signed ? "확인됨" : ver.dirty ? "미커밋 변경 포함" : "확인 안 됨" }))));
+    out.push(h("h2", { text: "서버 상태" }), h("div", { class: "grid" }, cards));
+    return out;
+  }
+
+  function deploysView() {
+    var list = S.deploys;
+    var head = [h("h1", { text: "배포 기록" }), h("p", { class: "sub", text: "최근 50건" })];
+    if (!list) return head.concat(h("div", { class: "panel" }, h("div", { class: "skeleton" }), h("div", { class: "skeleton" })));
+    if (!list.length) return head.concat(h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "배포 기록 없음" }))));
+    var rows = [];
+    list.forEach(function (d) {
+      var dur = d.started_at && d.finished_at ? Math.round((Date.parse(d.finished_at) - Date.parse(d.started_at)) / 1000) : null;
+      rows.push(h("tr", { class: "click", tabindex: "0", "aria-expanded": S.open === d.id ? "true" : "false",
+        onclick: function () { toggle(d.id); }, onkeydown: function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(d.id); } } },
+        h("td", { class: "nowrap" }, h("div", { text: ago(d.finished_at || d.started_at) }), h("div", { class: "line2", text: clock(d.finished_at || d.started_at) })),
+        h("td", { "data-label": "스택" }, h("span", { class: "name", text: d.stack || "" }), d.manual ? h("span", { class: "tag", text: "수동" }) : null,
+          d.rollback ? h("span", { class: "tag", text: "되돌림" }) : null),
+        h("td", { "data-label": "커밋" }, h("span", { class: "mono", text: sha(d.commit) }), h("div", { class: "line2 subject", title: d.subject || "", text: d.subject || "" })),
+        h("td", { "data-label": "서명자" }, d.signer || h("span", { class: "muted", text: "–" }),
+          d.approved_by ? h("div", { class: "line2", text: "승인 " + d.approved_by }) : null),
+        h("td", { "data-label": "결과" }, badge(RESULT, d.result), d.reason ? h("div", { class: "line2", text: (d.failed_step ? d.failed_step + " · " : "") + d.reason }) : null),
+        h("td", { "data-label": "소요", class: "nowrap" }, dur === null ? "" : secs(dur))));
+      if (S.open === d.id) {
+        var det = S.detail[d.id], steps = d.steps || [];
+        rows.push(h("tr", { class: "detail" }, h("td", { colspan: "6" },
+          rollbackBar(d),
+          steps.length ? h("ol", { class: "steps" }, steps.map(function (st) {
+            return h("li", { class: st.ok === false ? "fail" : "" }, h("span", { text: st.name || "" }), h("span", { text: st.ok === false ? "실패" : secs(st.seconds) }));
+          })) : null,
+          !det ? h("div", { class: "skeleton" }) :
+            det.error ? h("p", { class: "muted", text: "로그를 불러올 수 없습니다." }) :
+              h("pre", { class: "log", tabindex: "0", text: det.log || "로그 없음" }))));
+      }
+    });
+    return head.concat(h("div", { class: "panel" }, h("table", { class: "stack" },
+      h("thead", null, h("tr", null, [["시각", "d-time"], ["스택", "d-stack"], ["커밋", ""], ["서명자", "d-signer"], ["결과", "d-result"], ["소요", "d-dur"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
+      h("tbody", null, rows))));
+  }
+  // 성공했던 배포본으로 되돌리기. 서버가 되돌릴 수 있다고 알려 준 커밋에만 단추가 나온다.
+  function rollbackBar(d) {
+    var can = (S.me && S.me.can) || {}, stacks = (S.status && S.status.stacks) || [];
+    var st = stacks.filter(function (x) { return x.name === d.stack; })[0];
+    if (!can.rollback || !st || d.result !== "succeeded" || !(st.rollback_to || []).some(function (x) { return x.commit === d.commit; })) return null;
+    if (S.asking && S.asking.rollback === d.id)
+      return h("div", { class: "rollback" }, h("span", { text: d.stack + " 을(를) " + sha(d.commit) + " 로 되돌리고 일시정지합니다." }),
+        h("button", { class: "btn danger", text: "되돌리기", onclick: function () {
+          act("/stacks/rollback", d.stack, { commit: d.commit }, d.stack + " 되돌리기 요청됨");
+        } }),
+        h("button", { class: "btn quiet", text: "취소", onclick: function () { S.asking = null; draw(); } }));
+    return h("div", { class: "rollback" }, h("button", { class: "btn", disabled: !!S.busy[d.stack], text: "이 버전으로 되돌리기", onclick: function () {
+      S.asking = { rollback: d.id }; draw();
+    } }));
+  }
+  function toggle(id) {
+    S.open = S.open === id ? null : id;
+    if (S.open && !S.detail[id]) loadDetail(id);
+    try { history.replaceState(null, "", "#deploys" + (S.open ? "/" + encodeURIComponent(S.open) : "")); } catch (e) { /* 괜찮다 */ }
+    draw();
+  }
+
+  function eventsView() {
+    var head = h("div", { class: "head-row" },
+      h("div", null, h("h1", { text: "알림" })),
+      h("span", { class: "live" + (S.live ? "" : " off"), text: S.live ? "실시간" : "재연결 중" }));
+    if (!S.events.length) return [head, h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "알림 없음" })))];
+    return [head, h("div", { class: "panel" }, h("ul", { class: "events" }, S.events.map(function (e) {
+      return h("li", null, h("span", { class: "dot " + (e.severity || "info"), title: e.severity || "" }),
+        h("time", { datetime: e.at || "", title: clock(e.at), text: ago(e.at) }),
+        h("div", null, h("div", { class: "t", text: e.title || e.type || "" }), e.detail ? h("div", { class: "d", text: e.detail }) : null));
+    })))];
+  }
+
+  function signersView() {
+    var head = [h("h1", { text: "서명 키" }), h("p", { class: "sub", text: "등록된 키로 서명한 커밋만 배포됩니다." })];
+    var d = S.signers;
+    if (!d) return head.concat(h("div", { class: "panel" }, h("div", { class: "skeleton" })));
+    var out = head.slice(), pend = d.pending || [], list = d.signers || [];
+    if (pend.length) {
+      out.push(h("h2", { text: "승인 대기" }), h("div", { class: "panel" }, h("table", { class: "stack" },
+        h("thead", null, h("tr", null, ["이름", "지문", "요청"].map(function (t) { return h("th", { text: t }); }))),
+        h("tbody", null, pend.map(function (p) {
+          return h("tr", null, h("td", null, h("span", { class: "name", text: p.principal || "" })),
+            h("td", { "data-label": "지문" }, h("span", { class: "mono", text: p.fingerprint || "" })),
+            h("td", { "data-label": "요청" }, ago(p.requested_at)));
+        })))),
+        h("p", { class: "sub", text: "승인: sudo signet approve-signer <이름>" }));
+      out.push(h("h2", { text: "등록된 키" }));
+    }
+    out.push(list.length ? h("div", { class: "panel" }, h("table", { class: "stack" },
+      h("thead", null, h("tr", null, ["이름", "지문", "종류"].map(function (t) { return h("th", { text: t }); }))),
+      h("tbody", null, list.map(function (k) {
+        return h("tr", null, h("td", null, h("span", { class: "name", text: k.principal || "" })),
+          h("td", { "data-label": "지문" }, h("span", { class: "mono", text: k.fingerprint || "" })),
+          h("td", { "data-label": "종류" }, h("span", { class: "muted", text: k.key_type || "" })));
+      })))) : h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "등록된 키 없음" }), "키를 등록해야 배포할 수 있습니다.")));
+    return out;
+  }
+
+  var TABS = [["overview", "개요"], ["deploys", "배포"], ["events", "알림"], ["signers", "서명 키"]];
+  var ROLE = { admin: "관리", deployer: "배포", viewer: "조회" };
+  function draw() {
+    var keepY = window.scrollY, view;
+    if (!S.me) { root.replaceChildren(loginView()); return; }
+    var body = S.tab === "deploys" ? deploysView() : S.tab === "events" ? eventsView() : S.tab === "signers" ? signersView() : overview();
+    view = [
+      h("header", { class: "top" }, h("div", { class: "top-in" },
+        h("div", { class: "brand" }, "signet", S.status && S.status.server_name ? h("small", { text: S.status.server_name }) : null),
+        h("nav", { class: "tabs", role: "tablist" }, TABS.map(function (t) {
+          return h("button", { class: "tab", role: "tab", "aria-selected": S.tab === t[0] ? "true" : "false", onclick: function () { go(t[0]); } },
+            t[1], t[0] === "events" && S.unseen ? h("span", { class: "count", text: String(S.unseen) }) : null);
+        })),
+        h("div", { class: "who" }, h("span", null, h("b", { text: S.me.account }), " · " + (ROLE[S.me.role] || S.me.role)),
+          h("button", { class: "btn quiet", text: "로그아웃", onclick: function () {
+            api("POST", "/web/logout").then(signedOut, signedOut);
+          } })))),
+      h("main", null, body), toastBox
+    ];
+    root.replaceChildren.apply(root, view);
+    // 막대의 너비는 스타일 속성 대신 여기서 넣는다(화면의 보안 정책이 인라인 스타일을 막는다)
+    root.querySelectorAll(".bar i").forEach(function (el) { el.style.width = Math.min(100, Number(el.getAttribute("data-w")) || 0) + "%"; });
+    window.scrollTo(0, keepY);
+  }
+  function go(tab) {
+    S.tab = tab; S.asking = null;
+    if (tab === "events") S.unseen = 0;
+    if (tab === "deploys") loadDeploys();
+    if (tab === "signers") loadSigners();
+    try { history.replaceState(null, "", "#" + tab); } catch (e) { /* 주소를 못 바꿔도 화면은 된다 */ }
+    draw(); window.scrollTo(0, 0);
+  }
+
+  function boot() {
+    api("GET", "/web/me").then(function (res) {
+      if (!res.ok) { S.me = null; draw(); return; }
+      S.me = res.data;
+      var parts = (location.hash || "").slice(1).split("/"), want = parts[0];
+      if (TABS.some(function (t) { return t[0] === want; })) S.tab = want;
+      if (want === "deploys" && parts[1]) {          // 배포 하나를 가리키는 주소로 열었을 때
+        try { S.open = decodeURIComponent(parts[1]); loadDetail(S.open); } catch (e) { S.open = null; }
+      }
+      draw(); loadStatus(); pollEvents(true);
+      if (S.tab === "deploys") loadDeploys();
+      if (S.tab === "signers") loadSigners();
+    }).catch(function () { S.me = null; draw(); });
+  }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && S.me) loadStatus(); });
+  boot();
+})();

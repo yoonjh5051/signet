@@ -18,7 +18,8 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 
 # 창구가 받는 POST 경로(PREFIX 뒤). 창구와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
 OPS_PREFIX = "/ops/v1"
-OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy")
+OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
+            "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -81,6 +82,107 @@ def gh_owner(refresh=False):
     return cur
 
 
+LIMITS = {"signers": 8, "pending_signers": 8, "accounts": 16, "remote_stacks": 16, "sessions": 8,
+          "web_sessions": 16}
+SIGNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")     # allowed_signers 의 이름(서명자)
+OWNER_KEYS = ("signers", "group", "approval", "approvers")           # 서버 설정에서만 정하는 스택 항목(원격 요청이 정하지 못한다)
+
+
+def limits(bad=None):
+    """projects.toml 의 [limits]. 1~256 을 벗어나거나 숫자가 아니면 기본값을 쓴다(bad 를 주면 그 이름을 담는다)."""
+    out = dict(LIMITS)
+    try:
+        with open(f"{ETC}/projects.toml", "rb") as f:
+            lim = tomllib.load(f).get("limits")
+    except (OSError, ValueError):
+        lim = None
+    for k, v in (lim if isinstance(lim, dict) else {}).items():
+        if k in out and isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 256:
+            out[k] = v
+        elif bad is not None:
+            bad.append(k)
+    return out
+
+
+def paused(name):
+    """일시정지한 스택이면 {"by", "at", "reason"}, 아니면 None. 표시 파일은 state/deploy/<스택>.paused"""
+    p = read_json(f"{STATE}/deploy/{name}.paused")
+    return p if isinstance(p, dict) else None
+
+
+def approval_path(name):
+    return f"{STATE}/deploy/{name}.approval.json"
+
+
+def approval_hours(cfg):
+    """[approval] timeout_hours (1~720, 기본 72): 승인을 이만큼 기다리다 건너뛴다."""
+    a = cfg.get("approval") if isinstance(cfg.get("approval"), dict) else {}
+    h = a.get("timeout_hours")
+    return h if isinstance(h, int) and not isinstance(h, bool) and 1 <= h <= 720 else 72
+
+
+def can_approve(st, account, role):
+    """그 스택의 배포를 승인할 수 있는 계정인가. approvers 를 적었으면 거기 있는 계정, 아니면 admin. viewer 는 못 한다."""
+    if role not in ("deployer", "admin") or not isinstance(account, str):
+        return False
+    ap = st.get("approvers")
+    return account in ap if ap else role == "admin"
+
+
+def rollback_opts(cfg):
+    """반환: (원격 되돌리기를 받는가, 되돌릴 수 있는 배포본 개수). [ops] remote_rollback, rollback_depth(1~20, 기본 5)"""
+    ops = cfg.get("ops") if isinstance(cfg.get("ops"), dict) else {}
+    n = ops.get("rollback_depth")
+    return ops.get("remote_rollback") is True, n if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 20 else 5
+
+
+def rollback_candidates(name, depth, current=None):
+    """그 스택에서 성공으로 끝난 적이 있는 커밋을 최근 것부터 depth 개. 지금 배포본은 뺀다."""
+    out, seen = [], {current}
+    try:
+        with open(f"{STATE}/deploys.jsonl", encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return out
+    for ln in reversed(lines):
+        try:
+            r = json.loads(ln)
+        except ValueError:
+            continue
+        cm = r.get("commit") if isinstance(r, dict) else None
+        if r.get("stack") != name or r.get("result") != "succeeded" or not isinstance(cm, str) or not SHA_RE.match(cm):
+            continue
+        if cm in seen:
+            continue
+        seen.add(cm)
+        out.append({"commit": cm, "subject": r.get("subject"), "finished_at": r.get("finished_at")})
+        if len(out) >= depth:
+            break
+    return out
+
+
+def server_id():
+    """이 서버의 무작위 식별자(설치할 때 만든다). 없으면 None"""
+    try:
+        with open(f"{ETC}/server-id", encoding="ascii") as f:
+            v = f.read().strip()
+        return v if re.fullmatch(r"[0-9a-f]{32}", v) else None
+    except OSError:
+        return None
+
+
+def owners(cfg):
+    """원격으로 추가할 수 있는 저장소의 소유자: gh-token 의 주인과 [remote_stacks] owners. 설정에 적힌 표기 그대로."""
+    out = []
+    me = gh_owner()
+    if me:
+        out.append(me)
+    for o in (cfg.get("remote_stacks") or {}).get("owners") or []:
+        if isinstance(o, str) and OWNER_RE.match(o) and o.lower() not in [x.lower() for x in out]:
+            out.append(o)
+    return out
+
+
 def load_config(include_removed=False):
     with open(f"{ETC}/projects.toml", "rb") as f:
         cfg = tomllib.load(f)
@@ -110,11 +212,18 @@ def load_config(include_removed=False):
             if isinstance(st, dict) and fn[:-5] not in cfg["stacks"]:
                 st["managed"] = True
                 # 요청으로 만든 스택이 정할 수 없는 것들. 서버 설정에서만 온다.
-                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed"):
+                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed") + OWNER_KEYS:
                     st.pop(k, None)
                 du = (cfg.get("remote_stacks") or {}).get("deploy_user")
                 if isinstance(du, str) and NAME_RE.match(du):
                     st["deploy_user"] = du
+                rsig = (cfg.get("remote_stacks") or {}).get("signers")
+                if rsig is not None:               # 원격 스택에 두루 적용할 서명자
+                    st["signers"] = rsig
+                for k in ("approval", "approvers"):    # 원격 스택에 두루 적용할 승인 설정
+                    rv = (cfg.get("remote_stacks") or {}).get(k)
+                    if rv is not None:
+                        st[k] = rv
                 cfg["stacks"][fn[:-5]] = st
     for name in list(cfg["stacks"]):
         if os.path.exists(f"{STACKS_D}/{name}.removed"):
@@ -134,6 +243,17 @@ def load_config(include_removed=False):
             raise ValueError(f"저장소 이름이 올바르지 않다: {st['repo']!r}")
         if not re.match(r"^[A-Za-z0-9._/-]+$", st["branch"]):
             raise ValueError(f"브랜치 이름이 올바르지 않다: {st['branch']!r}")
+        sg = st.get("signers")
+        if sg is not None and not (isinstance(sg, list) and sg and all(
+                isinstance(x, str) and SIGNER_NAME_RE.match(x) for x in sg)):
+            raise ValueError(f"스택 {name}: signers 는 서명자 이름의 목록이다 (예: [\"alice\", \"build-pc\"]). 비워 둘 수 없다")
+        if st.get("approval") not in (None, "required"):
+            raise ValueError(f"스택 {name}: approval 은 \"required\" 만 적을 수 있다")
+        ap = st.get("approvers")
+        if ap is not None and not (isinstance(ap, list) and ap and all(isinstance(x, str) and SIGNER_NAME_RE.match(x) for x in ap)):
+            raise ValueError(f"스택 {name}: approvers 는 계정 이름의 목록이어야 한다")
+        if st.get("group") is not None and not (isinstance(st["group"], str) and NAME_RE.match(st["group"])):
+            raise ValueError(f"스택 {name}: group 형식이 올바르지 않다")
         al = st.get("allow")
         if al is not None:
             # TOML 에서는 [stacks.x.allow] 아래에 적은 줄이 전부 allow 의 것이 된다. 스택의 다른 항목(mode,
@@ -142,6 +262,9 @@ def load_config(include_removed=False):
             if extra:
                 raise ValueError(f"스택 {name}: [stacks.{name}.allow] 에 둘 수 없는 항목 {', '.join(extra)} "
                                  f"(스택의 다른 항목은 allow 표보다 위에 적는다)")
+    hn = (cfg.get("host") or {}).get("name")
+    if hn is not None and not (isinstance(hn, str) and NAME_RE.match(hn)):
+        raise ValueError("[host] name 형식이 올바르지 않다 (영문·숫자·._- 64자까지)")
     return cfg
 
 

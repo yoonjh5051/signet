@@ -1,0 +1,172 @@
+"""앱 밖 알림: 사건을 Discord·Slack·ntfy 나 임의의 주소로 내보낸다. PC 가 꺼져 있어도 긴급 사건을 받게 한다.
+
+전용 계정(signet-notify)으로 1분마다 돈다. events.jsonl 을 읽기만 하고, 서버에서 밖으로 나가는 요청만 한다.
+들어오는 길은 늘지 않는다. 알림이 막혀도 다른 부품은 영향받지 않는다.
+
+    /etc/signet/projects.toml      [notify] format = "discord" | "slack" | "ntfy" | "json",  min_severity = "critical"
+    /etc/signet/notify-url         보낼 주소 한 줄 (root:signet-notify 640). https 만 받는다. 없으면 아무것도 하지 않는다
+    /var/lib/signet/notify/cursor  어디까지 보냈는지
+    /var/lib/signet/notify/health.json   마지막 결과. 수집 부품이 읽어 notify_failed 사건을 낸다
+
+사건의 내용(제목·설명·시각·서버 이름)이 그 서비스로 나간다. ip 와 지문은 json 형식에만 싣는다.
+"""
+import calendar
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+from . import common as c
+
+DIR = f"{c.VAR}/notify"
+SEV = ("info", "warning", "critical")
+FORMATS = ("discord", "slack", "ntfy", "json")
+BATCH = 20                   # 한 번에 보내는 한도
+MAX_AGE = 86400              # 이보다 오래된 사건은 버린다
+SKIP = ("notify_failed", "notify_ok")     # 알림 자신의 상태는 밖으로 보내지 않는다
+MARK = {"critical": "🔴", "warning": "🟠", "info": "🔵"}
+
+
+def settings():
+    """반환: {format, min_severity, name, url} 또는 None(주소가 없거나 쓸 수 없음)"""
+    try:
+        import tomllib
+        with open(f"{c.ETC}/projects.toml", "rb") as f:
+            cfg = tomllib.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    n = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    try:
+        with open(f"{c.ETC}/notify-url", encoding="utf-8") as f:
+            url = f.read().strip()
+    except OSError:
+        return None
+    ok = url.startswith("https://") or (os.environ.get("SIGNET_NOTIFY_ALLOW_HTTP") == "1" and url.startswith("http://127.0.0.1"))
+    if not ok or any(ch.isspace() for ch in url):
+        return None
+    name = (cfg.get("host") or {}).get("name") if isinstance(cfg.get("host"), dict) else None
+    return {"format": n.get("format") if n.get("format") in FORMATS else "json",
+            "min_severity": n.get("min_severity") if n.get("min_severity") in SEV else "critical",
+            "name": name if isinstance(name, str) else None, "url": url}
+
+
+def build(ev, s):
+    """반환: (본문 bytes, 헤더 dict)"""
+    head = f"[{s['name']}] " if s["name"] else ""
+    title, detail = str(ev.get("title") or ""), str(ev.get("detail") or "")
+    sev = ev.get("severity") if ev.get("severity") in SEV else "info"
+    if s["format"] == "ntfy":
+        hd = {"Title": (head + title).encode("utf-8").decode("latin-1", "ignore") or "signet",
+              "Priority": {"critical": "urgent", "warning": "high", "info": "default"}[sev],
+              "Content-Type": "text/plain; charset=utf-8"}
+        return (head + title + ("\n" + detail if detail else "")).encode("utf-8"), hd
+    if s["format"] in ("discord", "slack"):
+        text = f"{MARK[sev]} {head}{title}" + (f"\n{detail}" if detail else "")
+        body = {"content": text[:1900], "allowed_mentions": {"parse": []}} if s["format"] == "discord" else {"text": text[:3000]}
+    else:
+        body = {"server": s["name"], "event": ev}
+    return json.dumps(body, ensure_ascii=False).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}
+
+
+def send(ev, s):
+    body, hd = build(ev, s)
+    req = urllib.request.Request(s["url"], data=body, method="POST", headers={"User-Agent": "signet-notify", **hd})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        if not 200 <= r.status < 300:
+            raise OSError(f"HTTP {r.status}")
+
+
+def read_events():
+    out = []
+    try:
+        with open(c.EVENTS, encoding="utf-8") as f:
+            for ln in f:
+                try:
+                    ev = json.loads(ln)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict) and isinstance(ev.get("id"), str):
+                    out.append(ev)
+    except OSError:
+        pass
+    return out
+
+
+def _age(ev):
+    try:
+        return time.time() - calendar.timegm(time.strptime(ev["at"], "%Y-%m-%dT%H:%M:%SZ"))
+    except (KeyError, ValueError, TypeError):
+        return 0
+
+
+def _write(name, text):
+    tmp = f"{DIR}/{name}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, f"{DIR}/{name}")
+
+
+def health(ok, error=None, sent=0):
+    old = c.read_json(f"{DIR}/health.json", {}) or {}
+    cur = {"ok": ok, "error": error, "checked_at": c.now(),
+           "last_sent_at": c.now() if sent else old.get("last_sent_at"),
+           "since": old.get("since") if old.get("ok") is ok else c.now()}
+    _write("health.json", json.dumps(cur, ensure_ascii=False) + "\n")
+
+
+def main():
+    s = settings()
+    if not s:
+        return 0
+    os.makedirs(DIR, mode=0o755, exist_ok=True)
+    evs = read_events()
+    try:
+        with open(f"{DIR}/cursor", encoding="ascii") as f:
+            cursor = f.read().strip()
+    except OSError:
+        cursor = None
+    last = evs[-1]["id"] if evs else "000000"
+    if cursor is None or cursor > last:          # 처음이거나 기록이 초기화됨: 과거는 보내지 않고 지금 위치부터
+        _write("cursor", last + "\n")
+        return 0
+    floor = SEV.index(s["min_severity"])
+    todo = [e for e in evs if e["id"] > cursor]
+    sent = 0
+    for ev in todo:
+        want = (ev.get("type") not in SKIP and SEV.index(ev.get("severity") if ev.get("severity") in SEV else "info") >= floor
+                and _age(ev) <= MAX_AGE)
+        if want:
+            if sent >= BATCH:
+                break                             # 나머지는 다음 주기에
+            try:
+                send(ev, s)
+            except (OSError, urllib.error.URLError, ValueError) as e:
+                health(False, f"{type(e).__name__}: {str(e)[:150]}", sent)
+                print(f"알림 실패: {type(e).__name__}: {e}", file=sys.stderr)
+                return 1                          # 커서를 넘기지 않는다. 다음 주기에 이 사건부터 다시 보낸다
+            sent += 1
+        cursor = ev["id"]
+        _write("cursor", cursor + "\n")
+    health(True, None, sent)
+    return 0
+
+
+def test():
+    """signet notify-test: 시험 알림을 하나 보낸다(root 가 직접)."""
+    s = settings()
+    if not s:
+        raise ValueError(f"보낼 주소가 없습니다. {c.ETC}/notify-url 에 https 주소 한 줄을 적어 주세요 "
+                         "(sudo install -o root -g signet-notify -m 640 /dev/null /etc/signet/notify-url 로 만든 뒤 편집).")
+    try:
+        send({"id": "000000", "at": c.now(), "severity": "info", "type": "notify_test",
+              "title": "signet 알림 시험", "detail": "이 글이 보이면 알림이 통합니다."}, s)
+    except (OSError, urllib.error.URLError, ValueError) as e:
+        raise ValueError(f"보내지 못했습니다: {type(e).__name__}: {e}") from None
+    return f"시험 알림을 보냈습니다 (형식 {s['format']}, {s['min_severity']} 이상을 보냅니다)."
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -72,6 +72,26 @@ def check_signature(repo, sha):
     return res
 
 
+def stack_signature(repo, sha, st):
+    """check_signature 에 스택의 서명자 제한(signers)을 더한 판정. 배포·검증·사전 확인이 모두 이것을 쓴다.
+
+    서명은 유효하지만 그 스택에 허락된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 까닭을 적는다.
+    principal 과 fingerprint 는 그대로 둔다(누가 서명했는지는 보여야 한다).
+    """
+    sig = check_signature(repo, sha)
+    allowed = st.get("signers") if isinstance(st, dict) else None
+    if sig["status"] == "valid" and allowed is not None and sig["principal"] not in allowed:
+        sig["status"] = "untrusted"
+        sig["note"] = "이 스택에 허락되지 않은 서명자"
+    return sig
+
+
+def reject_reason(sig):
+    if sig["status"] == "none":
+        return "서명 없음"
+    return f"{sig['note']} ({sig.get('principal')})" if sig.get("note") else "등록되지 않은 서명 키"
+
+
 def process(name, st, cfg):
     repo_dir = f"{c.INTAKE}/{c.repo_key(st['repo'])}.git"
     ref = f"refs/signet/{name}"
@@ -111,7 +131,7 @@ def process(name, st, cfg):
 
     _, info, _ = git(repo_dir, "log", "-1", "--format=%s%x00%an%x00%cI", tip)
     subject, author, committed = (info.strip().split("\x00") + ["", "", ""])[:3]
-    sig = check_signature(repo_dir, tip)
+    sig = stack_signature(repo_dir, tip, st)
 
     ff = None
     if prev_tip and c.SHA_RE.match(prev_tip) and prev_tip != tip:
@@ -137,7 +157,7 @@ def process(name, st, cfg):
         c.emit("commit_seen", "info", f"{name} 서명 확인",
                f"{sig['principal']} · {short}", stack=name, commit=tip, signature="valid")
     else:
-        why = "서명 없음" if sig["status"] == "none" else "등록되지 않은 서명 키"
+        why = "서명 없음" if sig["status"] == "none" else (sig.get("note") or "등록되지 않은 서명 키")
         c.emit("signature_rejected", "warning" if mode == "observe" else "critical",
                f"{name} {why}", f"{short}{tail}", stack=name, commit=tip,
                signature=sig["status"])

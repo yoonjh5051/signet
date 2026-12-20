@@ -107,7 +107,7 @@ def record(rec):
 
 
 def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, steps=None,
-           manual=False, severity=None, title=None):
+           manual=False, severity=None, title=None, extra=None):
     """한 커밋에 대한 결론을 기록한다. 같은 커밋으로 다시 시도하지 않는다."""
     at = c.now()
     if result == "failed" and not why:
@@ -120,6 +120,7 @@ def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, st
            "started_at": started, "finished_at": at, "result": result,
            "failed_step": step if result != "succeeded" else None,
            "reason": why or None, "steps": steps or [], "manual": manual}
+    rec.update(extra or {})         # approved_by·approved_via, rollback
     record(rec)
     d.update({"attempt": tip, "result": result, "failed_step": rec["failed_step"],
               "reason": why or None, "finished_at": at, "last_id": did})
@@ -185,6 +186,87 @@ def ci_gate(name, st, tip, d):
             return ("skip", f"CI 상태 확인 불가 ({CI_WAIT_MIN}분) · gh-token 확인")
         return ("skip", f"CI 대기 시간 초과 ({CI_WAIT_MIN}분)")
     return "wait"
+
+
+def approval_gate(name, st, cfg, tip, d, s):
+    """관리자의 승인을 받도록 한 스택에서, 서명·이력·CI 를 지난 커밋을 올려도 되는지 본다.
+
+    반환: None(승인을 요구하지 않음) | {"approved_by", "approved_via"} | "wait" | ("skip", 이유)
+    승인은 커밋 하나에 대한 것이다. 기다리는 동안 새 커밋이 오면 그 커밋은 새로 승인받는다.
+    """
+    if st.get("approval") != "required":
+        return None
+    a = c.read_json(c.approval_path(name))
+    if isinstance(a, dict) and a.get("commit") == tip:
+        if a.get("decision") == "approve":
+            return {"approved_by": a.get("by"), "approved_via": a.get("via")}
+        if a.get("decision") == "reject":
+            return ("skip", f"승인 거부: {a.get('by') or '?'}")
+    now = int(time.time())
+    w = d.get("waiting") or {}
+    if w.get("commit") != tip or w.get("approval") != "pending":
+        w = {"commit": tip, "since": w.get("since", now) if w.get("commit") == tip else now,
+             "approval": "pending", "approval_since": now, "ci_passed": True}
+        d["waiting"] = w
+        c.write_json(dstate_path(name), d)
+        c.emit("deploy_approval_pending", "warning", f"{name} 승인 대기",
+               f"{tip[:7]} {(s.get('tip_subject') or '')[:80]}".strip(), stack=name, commit=tip)
+    if (now - w.get("approval_since", now)) / 3600 > c.approval_hours(cfg):
+        return ("skip", f"승인 대기 시간 초과 ({c.approval_hours(cfg)}시간)")
+    return "wait"
+
+
+def set_paused(name, by, reason):
+    os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
+    c.write_json(f"{c.STATE}/deploy/{name}.paused", {"by": by, "at": c.now(), "reason": reason})
+
+
+def rollback(name, st, cfg, d, s, path):
+    """되돌리기 요청(요청 처리 부품이 권한을 확인하고 내려놓은 것)을 실행한다.
+
+    이력 확인을 건너뛰는 유일한 길이므로 조건을 여기서 다시 본다: 켜 둔 서버인가, 이 스택에서 성공한 적이
+    있는 최근 배포본인가, 그 커밋의 서명이 지금도 유효한가. 되돌린 스택은 같이 일시정지한다
+    (그러지 않으면 다음 주기에 끝 커밋이 다시 올라간다).
+    """
+    req = c.read_json(path, {}) or {}
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    target, who = req.get("commit"), str(req.get("by") or "?")[:80]
+
+    def refuse(why):
+        c.emit("rollback_rejected", "warning", f"{name} 되돌리기 거부", f"{why} · {who}", stack=name)
+
+    on, depth = c.rollback_opts(cfg)
+    old = current_deployed(st, d)
+    if not req.get("local") and not on:
+        return refuse("원격 되돌리기 꺼짐")
+    if not (isinstance(target, str) and c.SHA_RE.match(target)):
+        return refuse("커밋 형식 오류")
+    if target == old:
+        return refuse("이미 그 배포본임")
+    if target not in [x["commit"] for x in c.rollback_candidates(name, depth, old)]:
+        return refuse(f"되돌릴 수 있는 배포본이 아님 ({target[:7]})")
+    err = precheck(name, st)
+    if err:
+        return refuse(err)
+    repo_dir = f"{c.INTAKE}/{c.repo_key(st['repo'])}.git"
+    rc, _, _ = v.git(repo_dir, "cat-file", "-e", f"{target}^{{commit}}")
+    if rc != 0:
+        return refuse(f"커밋을 찾을 수 없음 ({target[:7]})")
+    sig = v.stack_signature(repo_dir, target, st)
+    if sig["status"] != "valid":            # 그 뒤에 키를 폐기했거나 서명자에서 뺐으면 되돌리지 못한다
+        return refuse(f"{v.reject_reason(sig)} ({target[:7]})")
+    rc, out, _ = v.git(repo_dir, "log", "-1", "--format=%s", target)
+    subject = out.strip()[:200] if rc == 0 else None
+    set_paused(name, who, f"되돌림 {target[:7]}")
+    c.emit("deploy_rollback", "critical", f"{name} 되돌리기", f"{(old or '?')[:7]} → {target[:7]} · {who} · 일시정지됨",
+           stack=name, commit=target, account=req.get("account"))
+    d["attempt"] = target
+    d.pop("waiting", None)
+    return execute(name, st, d, {"tip": target, "tip_subject": subject, "signature": sig}, target, old,
+                   extra={"rollback": True, "rollback_by": who})
 
 
 def env_secrets(deploy_dir):
@@ -476,7 +558,7 @@ def restore_files(repo_dir, name, st, old, tip, log, steps):
     return ok
 
 
-def execute(name, st, d, s, tip, old, *, manual=False):
+def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
     repo_dir = f"{c.INTAKE}/{c.repo_key(st['repo'])}.git"
     did = f"{int(time.time())}-{name}"
     started = c.now()
@@ -506,7 +588,7 @@ def execute(name, st, d, s, tip, old, *, manual=False):
         d.pop("running", None)
         log.close()
         return finish(name, st, d, s, tip, result, step, why, did=did, started=started,
-                      steps=steps, manual=manual)
+                      steps=steps, manual=manual, extra=extra)
     try:
         t = time.time()
         log.w("── 체크아웃")
@@ -677,6 +759,11 @@ def tick(name, st, cfg):
         interrupted(name, st, d, s, run)
     if c.stack_mode(cfg, st) != "enforce":
         return
+    rb = f"{c.STATE}/deploy/{name}.rollback"
+    if os.path.exists(rb):  # 일시정지보다 먼저 본다(멈춰 둔 스택도 되돌릴 수 있어야 한다)
+        return rollback(name, st, cfg, d, s, rb)
+    if c.paused(name):      # 일시정지: 감시와 서명 판정은 계속 돌고, 배포만 멈춘다. 재개하면 그때의 끝 커밋을 판정한다
+        return
     tip = s.get("tip")
     if not tip or not c.SHA_RE.match(tip):
         return
@@ -689,6 +776,10 @@ def tick(name, st, cfg):
         if d.get("attempt") == tip and d.get("result") in ("failed", "skipped"):
             d.pop("attempt", None)
             d.pop("waiting", None)
+            try:                        # 다시 여는 커밋은 승인도 새로 받는다
+                os.unlink(c.approval_path(name))
+            except OSError:
+                pass
     if tip == old or d.get("attempt") == tip:
         return
     # 첫 배포: 원격으로 추가한 스택이거나, 서버에서 추가했고 배포 폴더가 아직 비어 있는 스택.
@@ -699,10 +790,9 @@ def tick(name, st, cfg):
         return finish(name, st, d, s, tip, "failed", "설정", err)
     repo_dir = f"{c.INTAKE}/{c.repo_key(st['repo'])}.git"
 
-    sig = v.check_signature(repo_dir, tip)
+    sig = v.stack_signature(repo_dir, tip, st)
     if sig["status"] != "valid":
-        why = "서명 없음" if sig["status"] == "none" else "등록되지 않은 서명 키"
-        return finish(name, st, d, s, tip, "rejected", "서명", why)
+        return finish(name, st, d, s, tip, "rejected", "서명", v.reject_reason(sig))
     s["signature"] = sig
     if first:
         err = prepare_new_dir(st) or perm_problem(st)
@@ -723,17 +813,24 @@ def tick(name, st, cfg):
         if rc != 0 or len(shas) > 2000:
             return finish(name, st, d, s, tip, "rejected", "서명", "커밋 목록 확인 불가 (2000개 초과 등)")
         for sha in shas[1:]:
-            if v.check_signature(repo_dir, sha)["status"] != "valid":
+            if v.stack_signature(repo_dir, sha, st)["status"] != "valid":
                 return finish(name, st, d, s, tip, "rejected", "서명",
                               f"서명이 없거나 모르는 키로 서명한 커밋 포함: {sha[:7]}")
-    gate = ci_gate(name, st, tip, d)
+    w = d.get("waiting") or {}
+    # 승인을 기다리는 동안(사흘까지) 주기마다 GitHub 에 CI 를 다시 묻지 않는다
+    gate = "go" if w.get("commit") == tip and w.get("ci_passed") else ci_gate(name, st, tip, d)
     if gate == "wait":
         return
     if gate != "go":
         return finish(name, st, d, s, tip, "skipped", "CI", gate[1],
                       severity=gate[2] if len(gate) > 2 else None)
+    ap = approval_gate(name, st, cfg, tip, d, s)
+    if ap == "wait":
+        return
+    if isinstance(ap, tuple):
+        return finish(name, st, d, s, tip, "skipped", "승인", ap[1])
     d["attempt"] = tip
-    return execute(name, st, d, s, tip, old)
+    return execute(name, st, d, s, tip, old, extra=ap)
 
 
 def load_opts(cfg):
@@ -787,6 +884,8 @@ def manual(argv):
     ap.add_argument("--commit")
     ap.add_argument("--force", action="store_true", required=True,
                     help="서명·이력·CI 확인 없이 배포한다(root 가 서버에서 직접 판단)")
+    ap.add_argument("--pause", action="store_true",
+                    help="배포한 뒤 이 스택을 일시정지한다(옛 커밋으로 되돌릴 때: 그러지 않으면 다음 주기에 끝 커밋이 다시 올라간다)")
     a = ap.parse_args(argv)
     cfg = c.load_config()
     load_opts(cfg)
@@ -811,6 +910,9 @@ def manual(argv):
             rc, _, _ = v.git(repo_dir, "cat-file", "-e", f"{old}^{{commit}}")
             old = old if rc == 0 else None
         d["attempt"] = tip
+        if a.pause:
+            set_paused(a.stack, "서버에서 명령으로", f"되돌림 {tip[:7]}")
+            c.emit("stack_paused", "warning", f"{a.stack} 배포 일시정지", f"되돌림 {tip[:7]} · 서버에서 명령으로", stack=a.stack)
         rec = execute(a.stack, st, d, s, tip, old, manual=True)
     print(f"{rec['result']}: {rec['id']}  (기록 {c.STATE}/deploy-logs/{rec['id']}.log)")
     return 0 if rec["result"] == "succeeded" else 1

@@ -8,6 +8,26 @@ cd signet-server && sudo ./install.sh --require-signed
 sudo signet doctor
 ```
 
+## 0.10.0
+
+손볼 필요 없음. 지금 있는 계정은 전부 `admin`으로 읽혀 하던 일을 그대로 합니다.
+
+- 계정 역할(`viewer`·`deployer`·`admin`): `signet set-role`, `signet add-account <이름> --role`, `[accounts] default_role`·`web_roles`
+- 스택 추가·제외·재배포와 키 등록의 사건에 계정 이름(`account`)이 남습니다
+- 로그인 응답에 `account`·`role`·`can`이 더해졌습니다. 옛 앱은 무시합니다
+- 지운 계정의 세션이 만료를 기다리지 않고 바로 끊깁니다
+- 스택별 서명자: 스택의 `signers`, 앱에서 추가한 스택에는 `[remote_stacks] signers`
+- 개수 한도를 `[limits]`로 바꿀 수 있습니다
+- 조직 저장소: `[remote_stacks] owners`
+- 서버 이름 `[host] name`, 스택 묶음 `group`. `/status`에 `server_id`·`server_name`이 더해졌습니다
+- 일시정지와 재개: `signet pause-stack`·`resume-stack`, `POST /stacks/pause`·`/stacks/resume`
+- 앱 밖 알림: `/etc/signet/notify-url`, `[notify]`, `signet notify-test`. 새 계정 `signet-notify`와 유닛 `signet-notify.timer`가 생깁니다. 주소 파일이 없으면 아무것도 보내지 않습니다
+- 웹 화면: `[ops] web = true`를 적은 서버에서만 `/ops/ui/`가 열립니다
+- 관리자 승인: 스택에 `approval = "required"`를 적은 경우에만 배포 전에 승인을 기다립니다. `signet approve-deploy`·`reject-deploy`·`list-approvals`, `POST /deploys/approve`
+- 되돌리기: `signet rollback-stack`. 원격(`POST /stacks/rollback`)은 `[ops] remote_rollback = true`를 적은 서버만 받습니다. `run.py deploy --force --commit`에 `--pause`가 생겼습니다
+
+프록시에서 `/ops/v1`의 경로를 골라 넘기는 서버는, 쓰려는 기능에 맞춰 `POST /ops/v1/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve`·`/web/login`·`/web/logout`과 `GET /ops/ui/*`를 더해야 합니다. 더하지 않으면 그 기능만 프록시에서 막히고 나머지는 그대로 돕니다.
+
 ## 0.9.0
 
 리버스 프록시와 분리하고, 배포 경로와 창구를 조인 버전입니다. 기본값이 조여졌으므로 **올리기 전에 아래를 맞추지 않으면 배포가 멈춥니다.**

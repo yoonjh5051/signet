@@ -32,7 +32,8 @@ MAX_STREAMS = 16
 _waiting = threading.BoundedSemaphore(MAX_STREAMS)
 
 
-SESSION_TTL, SESSION_MAX = 600, 8
+SESSION_TTL = 600
+LIMITS = dict(c.LIMITS)          # main 에서 [limits] 로 덮는다. 바꾸면 창구를 다시 시작해야 반영된다
 FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
 FAIL_KEYS = 4096      # 틀린 시도를 세는 주소·계정의 한도
 KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})$")
@@ -41,6 +42,21 @@ STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
+# ── 기본 웹 페이지([ops] web = true 일 때만). 꺼져 있으면 아래 경로는 전부 404 다 ──
+WEB = {"on": False, "ttl": 3600, "require_otp": False}
+ROLLBACK = {"on": False}        # [ops] remote_rollback
+WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+UI = "/ops/ui"
+# 주소에서 파일 경로를 만들지 않는다. 주소 셋을 파일 셋에 고정한다.
+UI_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+            "/app.css": ("app.css", "text/css; charset=utf-8")}
+UI_HEADERS = (
+    ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                                "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store"))
+COOKIE = "__Secure-signet_web"
+COOKIE_RE = re.compile(r"(?:^|;\s*)" + re.escape(COOKIE) + r"=(sgw_[A-Za-z0-9_-]{20,100})(?:;|$)")
+_web = {}             # sha256(웹 세션) → (만료 시각, 계정, OTP 를 확인했는지). 앱의 관리 세션과 다른 표다
 _lock = threading.Lock()
 _sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지). 메모리에만 둔다 — 다시 뜨면 사라진다
 _fails = {}           # "ip:…" / "acct:…" → [실패 시각]
@@ -231,6 +247,65 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in getattr(self, "extra_headers", None) or ():
+            self.send_header(k, v)
+        self.extra_headers = None
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    # ── 웹 세션 ──
+
+    def web_session(self):
+        """쿠키의 웹 세션. 반환: (계정, OTP 확인 여부, 역할) 또는 None. 쓸 때마다 계정과 역할을 다시 본다."""
+        if not WEB["on"]:
+            return None
+        m = COOKIE_RE.search(self.headers.get("Cookie", ""))
+        if not m:
+            return None
+        now = time.time()
+        with _lock:
+            for k in [k for k, v in _web.items() if v[0] <= now]:
+                del _web[k]
+            hit = _web.get(hashlib.sha256(m.group(1).encode()).hexdigest())
+        if not hit:
+            return None
+        rec = accounts.load().get(hit[1])
+        if rec is None:
+            return None
+        return hit[1], hit[2], accounts.role_of(rec)
+
+    def web_post_ok(self):
+        """쿠키로 인증하는 POST 가 이 화면의 스크립트에서 온 것인가.
+
+        다른 사이트의 폼이나 단순 요청은 X-Signet-Web 헤더를 붙이지 못하고, JSON 본문도 보내지 못한다.
+        Origin 이 있으면 이 요청이 온 호스트와 같아야 한다.
+        """
+        if self.headers.get("X-Signet-Web") != "1":
+            return False
+        if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+            return False
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host", "")
+        return origin is None or origin in (f"https://{host}", f"http://{host}")
+
+    def cookie(self, value, max_age):
+        return (f"{COOKIE}={value}; HttpOnly; Secure; SameSite=Strict; Path=/ops; Max-Age={max_age}")
+
+    def static(self, path):
+        hit = UI_FILES.get(path[len(UI):])
+        if not WEB["on"] or not hit:
+            return self.send(404, {"error": "not_found"})
+        try:
+            with open(os.path.join(WEB_DIR, hit[0]), "rb") as f:
+                body = f.read()
+        except OSError:
+            return self.send(404, {"error": "not_found"})
+        self.send_response(200)
+        self.send_header("Content-Type", hit[1])
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in UI_HEADERS:
+            self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -347,15 +422,55 @@ class H(BaseHTTPRequestHandler):
             for k in [k for k, v in _sessions.items() if v[0] <= now]:
                 del _sessions[k]
             hit = _sessions.get(hashlib.sha256(m.group(1).encode()).hexdigest())
-        return (hit[1], hit[2]) if hit else None
+        if not hit:
+            return None
+        # 세션에 역할을 넣어 두지 않는다. 쓸 때마다 계정이 아직 있는지와 지금 역할을 다시 본다.
+        # 그래야 계정을 지우거나 역할을 내리면 로그인해 있던 세션에도 바로 반영된다.
+        rec = accounts.load().get(hit[1])
+        if rec is None:
+            return None
+        return hit[1], hit[2], accounts.role_of(rec)
 
     def do_POST(self):
         u = urlsplit(self.path)
         path = u.path[len(PREFIX):] if u.path.startswith(PREFIX + "/") else ""
         acc = accounts.load()
-        if not acc or path not in c.OPS_POST:
+        if not acc or path not in c.OPS_POST or (path.startswith("/web/") and not WEB["on"]):
             self.close_connection = True          # 본문을 읽지 않고 끊는다
             return self.send(404, {"error": "not_found"})
+
+        if path.startswith("/web/"):
+            if not self.web_post_ok():
+                self.close_connection = True
+                return self.send(403, {"error": "forbidden"})
+            if path == "/web/logout":
+                m = COOKIE_RE.search(self.headers.get("Cookie", ""))
+                if m:
+                    with _lock:
+                        _web.pop(hashlib.sha256(m.group(1).encode()).hexdigest(), None)
+                self.close_connection = True
+                self.extra_headers = [("Set-Cookie", self.cookie("", 0))]
+                return self.send(200, {"status": "ok"})
+            b = self.body()
+            if b is None:
+                self.close_connection = True
+                return self.send(400, {"error": "bad_request"})
+            got = self.login(acc, b)
+            if not got:
+                return
+            if WEB["require_otp"] and not got[1]:
+                return self.send(403, {"error": "otp_setup_required"})
+            token = "sgw_" + secrets.token_urlsafe(32)
+            now = time.time()
+            with _lock:
+                for k in [k for k, v in _web.items() if v[0] <= now]:
+                    del _web[k]
+                while len(_web) >= LIMITS["web_sessions"]:
+                    del _web[next(iter(_web))]
+                _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1])
+            # 세션 값은 쿠키로만 준다(스크립트가 읽지 못한다). 본문에는 싣지 않는다.
+            self.extra_headers = [("Set-Cookie", self.cookie(token, WEB["ttl"]))]
+            return self.send(200, {"status": "ok"})
 
         if path == "/session/end":
             m = SESSION_RE.match(self.headers.get("Authorization", ""))
@@ -365,11 +480,26 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.send(200, {"status": "ok"})
 
-        if path.startswith("/stacks"):
+        if path == "/stacks/rollback" and not ROLLBACK["on"]:
+            self.close_connection = True
+            return self.send(404, {"error": "not_found"})
+        if path.startswith("/stacks") or path == "/deploys/approve":
             who = self.session()
+            # 웹 화면에서는 재배포, 일시정지·재개, 승인, 되돌리기를 받는다. 스택 추가·제외는 앱에서 한다.
+            if not who and path in ("/stacks/redeploy", "/stacks/pause", "/stacks/resume", "/stacks/rollback",
+                                    "/deploys/approve"):
+                who = self.web_session()
+                if who and not self.web_post_ok():
+                    self.close_connection = True
+                    return self.send(403, {"error": "forbidden"})
             if not who:
                 self.close_connection = True
                 return self.send(401, {"error": "session_required"})
+            via = "session" if self.session() else "web"
+            if not accounts.can(who[2], "stacks" if path in ("/stacks", "/stacks/remove", "/stacks/rollback")
+                                else "redeploy"):
+                self.close_connection = True
+                return self.send(403, {"error": "forbidden"})
         b = self.body()
         if b is None:
             self.close_connection = True
@@ -381,6 +511,8 @@ class H(BaseHTTPRequestHandler):
             got = self.login(acc, b)
             if not got:
                 return
+            if not accounts.can(accounts.role_of(acc.get(got[0])), "signer"):
+                return self.send(403, {"error": "forbidden"})     # viewer 는 서명 키를 등록하지 못한다
             if not SIGNER_RE.match(text("name")):
                 return self.send(400, {"error": "invalid_name"})
             m = KEY_RE.match(" ".join(text("public_key").split()[:2]))
@@ -415,17 +547,20 @@ class H(BaseHTTPRequestHandler):
             with _lock:
                 for k in [k for k, v in _sessions.items() if v[0] <= now]:
                     del _sessions[k]
-                while len(_sessions) >= SESSION_MAX:
+                while len(_sessions) >= LIMITS["sessions"]:
                     del _sessions[next(iter(_sessions))]
                 _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0], got[1])
             try:                                   # 저장소 목록을 새로 받아 두게 한다(실패해도 로그인은 된다)
                 drop({"action": "repos_refresh", "ip": ip, "account": got[0], "at": at})
             except OSError:
                 pass
-            return self.send(200, {"status": "ok", "session": token, "expires_in": SESSION_TTL})
+            role = accounts.role_of(acc.get(got[0]))
+            return self.send(200, {"status": "ok", "session": token, "expires_in": SESSION_TTL, "account": got[0],
+                                   "role": role, "can": {k: accounts.can(role, k) for k in accounts.NEEDS}})
 
-        action = {"/stacks": "stack_add", "/stacks/remove": "stack_remove",
-                  "/stacks/redeploy": "stack_redeploy"}[path]
+        action = {"/stacks": "stack_add", "/stacks/remove": "stack_remove", "/stacks/redeploy": "stack_redeploy",
+                  "/stacks/pause": "stack_pause", "/stacks/resume": "stack_resume",
+                  "/stacks/rollback": "stack_rollback", "/deploys/approve": "deploy_approve"}[path]
         if not STACK_RE.match(text("name")):
             return self.send(400, {"error": "invalid_name"})
         req = {"action": action, "name": text("name"), "ip": ip, "otp": who[1], "account": who[0], "at": at}
@@ -436,6 +571,16 @@ class H(BaseHTTPRequestHandler):
             if not BRANCH_RE.match(branch) or ".." in branch:
                 return self.send(400, {"error": "invalid_branch"})
             req.update(repo=repo, branch=branch, template="compose")
+        if action in ("stack_rollback", "deploy_approve"):
+            if not c.SHA_RE.match(text("commit")):
+                return self.send(400, {"error": "invalid_commit"})
+            req["commit"] = text("commit")
+        if action == "deploy_approve":
+            if text("action") not in ("approve", "reject"):
+                return self.send(400, {"error": "bad_request"})
+            req.update(decision=text("action"), via=via)
+        if action == "stack_pause":
+            req["reason"] = "".join(ch for ch in text("reason") if ch.isprintable())[:200]
         try:
             drop(req)
         except OSError:
@@ -445,12 +590,30 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlsplit(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == UI and WEB["on"]:
+            self.send_response(308)
+            self.send_header("Location", UI + "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if u.path.startswith(UI + "/"):
+            return self.static(u.path)
         if not u.path.startswith(PREFIX + "/"):
             return self.send(404, {"error": "not_found"})
-        if not self.authed():
+        path = u.path[len(PREFIX):]
+        web = None if self.authed() else self.web_session()
+        if path == "/web/me" and WEB["on"]:
+            if not web:
+                return self.send(401, {"error": "unauthorized"})
+            return self.send(200, {"account": web[0], "role": web[2], "otp": web[1],
+                                   "can": {"redeploy": accounts.can(web[2], "redeploy"),
+                                           "pause": accounts.can(web[2], "redeploy"),
+                                           "approve": accounts.can(web[2], "redeploy"),
+                                           "rollback": ROLLBACK["on"] and accounts.can(web[2], "stacks")}})
+        # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
+        if not self.authed() and not (web and path != "/repos"):
             time.sleep(0.5)
             return self.send(401, {"error": "unauthorized"})
-        path = u.path[len(PREFIX):]
 
         if path == "/status":
             st = read_json("status.json")
@@ -496,6 +659,8 @@ class H(BaseHTTPRequestHandler):
         def fresh():
             evs = read_lines("events.jsonl")
             cursor = evs[-1]["id"] if evs else "000000"
+            if q.get("tail") == "1":   # 최근 것부터 보여 줄 화면용: 마지막 limit 건과 지금 위치
+                return evs[-limit:], cursor, True
             if since == "":            # 처음 연결: 과거는 건너뛰고 지금 위치만 알려 준다
                 return [], cursor, True
             new = [e for e in evs if e.get("id", "") > since]
@@ -528,6 +693,12 @@ def main():
         with open("/etc/signet/projects.toml", "rb") as f:
             ops = tomllib.load(f).get("ops", {})
         listen = ops.get("listen", "127.0.0.1:3300")
+        LIMITS.update(c.limits())
+        WEB["on"] = ops.get("web") is True
+        wm = ops.get("web_session_minutes")
+        WEB["ttl"] = 60 * (wm if isinstance(wm, int) and not isinstance(wm, bool) and 5 <= wm <= 720 else 60)
+        WEB["require_otp"] = ops.get("web_require_otp") is True
+        ROLLBACK["on"] = ops.get("remote_rollback") is True
         for t in ops.get("trusted_proxies", []) or []:
             try:
                 TRUSTED.append(ipaddress.ip_network(t, strict=False))

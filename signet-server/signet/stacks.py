@@ -33,6 +33,18 @@ def _ip(req):
     return req["ip"] if isinstance(req.get("ip"), str) and IP_RE.match(req["ip"]) else "?"
 
 
+def _who(req):
+    """요청한 계정. 사건에 싣는다. 창구가 적어 넘긴 값이다."""
+    from . import accounts
+    w = req.get("account")
+    return w if isinstance(w, str) and accounts.NAME_RE.match(w) else None
+
+
+def _by(req):
+    w = _who(req)
+    return f"{_ip(req)} · 계정 {w}" if w else _ip(req)
+
+
 def ensure_watch_key(repo):
     """저장소의 읽기 전용 배포 키. 없으면 만든다. 반환: 공개 키 한 줄"""
     key = f"{c.ETC}/watch/{c.repo_key(repo)}_ed25519"
@@ -70,11 +82,12 @@ def add(req):
     root = (cfg.get("remote_stacks") or {}).get("deploy_root")
     if not (isinstance(root, str) and root.startswith("/") and ".." not in root.split("/")):
         raise Rejected("원격 스택 추가가 꺼져 있음 ([remote_stacks] deploy_root 미설정)")
-    owner = c.gh_owner()
-    if not owner:
+    allowed = c.owners(cfg)          # gh-token 의 주인과 [remote_stacks] owners
+    if not allowed:
         raise Rejected("허용 소유자 확인 불가 (gh-token 없음 또는 미조회)")
-    if m.group(1).lower() != owner.lower():
-        raise Rejected(f"허용되지 않은 소유자: {m.group(1)} (허용: {owner})")
+    owner = next((o for o in allowed if o.lower() == m.group(1).lower()), None)
+    if not owner:
+        raise Rejected(f"허용되지 않은 소유자: {m.group(1)} (허용: {', '.join(allowed)})")
     repo = f"{owner}/{m.group(2)}"
 
     stacks = cfg["stacks"]
@@ -84,7 +97,7 @@ def add(req):
         if cur.get("removed") and same:
             os.unlink(f"{c.STACKS_D}/{name}.removed")      # 제외했던 것을 되살린다
             c.emit("stack_added", "critical", f"{name} 스택 복구",
-                   f"{repo}@{branch} · {_ip(req)}", stack=name, repo=repo, ip=_ip(req))
+                   f"{repo}@{branch} · {_by(req)}", stack=name, repo=repo, ip=_ip(req), account=_who(req))
             return
         raise Rejected(f"이미 있는 스택 이름: {name}")
     for n, st in stacks.items():
@@ -94,8 +107,9 @@ def add(req):
     for n, st in stacks.items():
         if (st.get("deploy_dir") or "").rstrip("/") == dd:
             raise Rejected(f"다른 스택의 배포 폴더와 겹침: {n}")
-    if sum(1 for st in stacks.values() if st.get("managed")) >= MAX_REMOTE:
-        raise Rejected(f"원격 추가 스택이 이미 {MAX_REMOTE}개")
+    cap = c.limits()["remote_stacks"]
+    if sum(1 for st in stacks.values() if st.get("managed")) >= cap:
+        raise Rejected(f"원격 추가 스택이 이미 {cap}개")
 
     pub = ensure_watch_key(repo)
     os.makedirs(c.STACKS_D, mode=0o755, exist_ok=True)
@@ -103,8 +117,8 @@ def add(req):
           "template": template, "added_at": c.now(), "added_from": _ip(req)}
     c.write_json(f"{c.STACKS_D}/{name}.json", st, 0o644)
     c.emit("stack_added", "critical", f"{name} 스택 추가",
-           f"{repo}@{branch} → {dd} · {_ip(req)}", stack=name, repo=repo, ip=_ip(req),
-           deploy_key=pub)
+           f"{repo}@{branch} → {dd} · {_by(req)}", stack=name, repo=repo, ip=_ip(req),
+           deploy_key=pub, account=_who(req))
 
 
 def remove(req):
@@ -122,8 +136,92 @@ def remove(req):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"{c.now()} {_ip(req)}\n")
     c.emit("stack_removed", "critical", f"{name} 스택 제외",
-           f"{st['repo']}@{st['branch']} 의 자동 배포를 멈췄습니다. 폴더와 컨테이너는 그대로입니다 · {_ip(req)}", stack=name,
-           repo=st["repo"], ip=_ip(req))
+           f"{st['repo']}@{st['branch']} 의 자동 배포를 멈췄습니다. 폴더와 컨테이너는 그대로입니다 · {_by(req)}", stack=name,
+           repo=st["repo"], ip=_ip(req), account=_who(req))
+
+
+def _clean(text, n=200):
+    return "".join(ch for ch in str(text or "") if ch.isprintable())[:n].strip()
+
+
+def pause(req, by=None):
+    """배포를 멈춘다. 감시와 서명 판정은 계속 돈다. by: 서버에서 명령으로 했을 때의 표시"""
+    name = req.get("name")
+    if not (isinstance(name, str) and c.NAME_RE.match(name)) or name not in c.load_config()["stacks"]:
+        raise Rejected(f"없는 스택: {str(name)[:40]}")
+    reason = _clean(req.get("reason"))
+    who = by or _who(req) or "?"
+    os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
+    c.write_json(f"{c.STATE}/deploy/{name}.paused", {"by": who, "at": c.now(), "reason": reason})
+    c.emit("stack_paused", "warning", f"{name} 배포 일시정지",
+           (f"{reason} · " if reason else "") + (by or _by(req)), stack=name, account=_who(req),
+           ip=None if by else _ip(req))
+
+
+def resume(req, by=None):
+    name = req.get("name")
+    if not (isinstance(name, str) and c.NAME_RE.match(name)) or name not in c.load_config()["stacks"]:
+        raise Rejected(f"없는 스택: {str(name)[:40]}")
+    try:
+        os.unlink(f"{c.STATE}/deploy/{name}.paused")
+    except FileNotFoundError:
+        raise Rejected(f"일시정지한 스택이 아님: {name}") from None
+    c.emit("stack_resumed", "warning", f"{name} 배포 재개",
+           by or _by(req), stack=name, account=_who(req),
+           ip=None if by else _ip(req))
+
+
+def approve(req, by=None):
+    """기다리는 배포를 승인하거나 거부한다. 승인만으로는 배포되지 않는다(그 커밋은 서명·이력·CI 를 이미 지난 것이다).
+
+    req: {"name", "commit"(없으면 지금의 끝 커밋), "decision": "approve"|"reject", "account", "via"}
+    by: 서버에서 명령으로 했을 때의 표시(이때는 계정을 보지 않는다)
+    """
+    from . import accounts
+    name, decision = req.get("name"), req.get("decision")
+    st = c.load_config()["stacks"].get(name) if isinstance(name, str) and c.NAME_RE.match(name) else None
+    if not st:
+        raise Rejected(f"없는 스택: {str(name)[:40]}")
+    if st.get("approval") != "required":
+        raise Rejected(f"승인을 받는 스택이 아님: {name}")
+    if decision not in ("approve", "reject"):
+        raise Rejected("처리할 수 없는 요청")
+    who = by
+    if not by:
+        who = _who(req)
+        rec = accounts.load().get(who) if who else None
+        if rec is None or not c.can_approve(st, who, accounts.role_of(rec)):
+            raise Rejected(f"{name} 의 승인자가 아님: {who or '?'}")
+    tip = (c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}).get("tip")
+    commit = req.get("commit") or tip
+    if not (isinstance(commit, str) and c.SHA_RE.match(commit)) or commit != tip:
+        raise Rejected("지난 커밋에 대한 승인")        # 승인은 지금의 끝 커밋 하나에 대한 것이다
+    os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
+    c.write_json(c.approval_path(name), {"commit": commit, "decision": decision, "by": who,
+                                         "via": "server" if by else (req.get("via") or "session"), "at": c.now()})
+    if decision == "approve":
+        c.emit("deploy_approved", "info", f"{name} 배포 승인", f"{commit[:7]} · {by or _by(req)}", stack=name,
+               commit=commit, account=_who(req))
+    else:
+        c.emit("deploy_approval_declined", "warning", f"{name} 승인 거부", f"{commit[:7]} · {by or _by(req)}",
+               stack=name, commit=commit, account=_who(req))
+
+
+def rollback(req, by=None):
+    """이전 배포본으로 되돌려 달라는 요청을 적어 둔다. 조건 확인과 실행은 배포 부품이 한다."""
+    name, commit = req.get("name"), req.get("commit")
+    cfg = c.load_config()
+    if not (isinstance(name, str) and c.NAME_RE.match(name)) or name not in cfg["stacks"]:
+        raise Rejected(f"없는 스택: {str(name)[:40]}")
+    if not by and not c.rollback_opts(cfg)[0]:
+        raise Rejected("원격 되돌리기 꺼짐")
+    if not (isinstance(commit, str) and c.SHA_RE.match(commit)):
+        raise Rejected("커밋 형식 오류")
+    if commit not in [x["commit"] for x in c.rollback_candidates(name, c.rollback_opts(cfg)[1])]:
+        raise Rejected(f"되돌릴 수 있는 배포본이 아님 ({commit[:7]})")
+    os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
+    c.write_json(f"{c.STATE}/deploy/{name}.rollback", {"commit": commit, "by": by or _by(req), "account": _who(req),
+                                                      "local": bool(by), "at": c.now()})
 
 
 def redeploy(req):
@@ -134,4 +232,5 @@ def redeploy(req):
     os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
     fd = os.open(f"{c.STATE}/deploy/{name}.retry", os.O_WRONLY | os.O_CREAT, 0o640)
     os.close(fd)
-    c.emit("deploy_retry", "info", f"{name} 재배포 요청", f"앱에서 다시 배포를 요청했습니다 · {req.get('ip') or '?'}", stack=name)
+    c.emit("deploy_retry", "info", f"{name} 재배포 요청", f"앱에서 다시 배포를 요청했습니다 · {_by(req)}", stack=name,
+           account=_who(req))

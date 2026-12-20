@@ -1,0 +1,7 @@
+{
+  "events": [
+    {"id": "000412", "at": "2026-12-21T02:10:04Z", "severity": "warning", "type": "stack_paused", "title": "shop 배포 일시정지", "detail": "DB 점검 · 198.51.100.7 · 계정 alice", "stack": "shop", "account": "alice", "ip": "198.51.100.7"},
+    {"id": "000415", "at": "2026-12-21T02:41:30Z", "severity": "warning", "type": "stack_resumed", "title": "shop 배포 재개", "detail": "198.51.100.7 · 계정 alice", "stack": "shop", "account": "alice", "ip": "198.51.100.7"}
+  ],
+  "cursor": "000415"
+}
