@@ -4,19 +4,17 @@ GitHub에 올라온 커밋 가운데 **등록해 둔 키로 서명된 것만** �
 
 Python 표준 라이브러리만 써서 따로 설치할 패키지가 없고, systemd 유닛으로 돕니다. 웹훅은 쓰지 않습니다. 서버가 1분마다 GitHub를 조회하는 방식이라 GitHub에서 서버로 들어오는 연결이 없습니다. GitHub 계정이나 저장소가 뚫리더라도 서명 키가 없으면 서버에는 아무것도 배포되지 않습니다.
 
-문서가 길어서 차례를 적어 둡니다. 처음 설치한다면 "설치 따라 하기"부터 "배포 켜기"까지 순서대로 읽으면 됩니다.
+왜 이렇게 만들었는지와 무엇을 막고 무엇을 막지 못하는지는 [저장소 첫 문서](../README.md)에 적었습니다. 이 문서는 설치하고 운영하는 사람이 보는 설명서입니다.
 
-- [동작 흐름](#동작-흐름)과 [구성 요소](#구성-요소): 어떻게 생긴 프로그램인지
-- [설치 따라 하기](#설치-따라-하기): 받기, 설치, 배포 키, `projects.toml`, 서명 키, 확인
-- [GitHub 토큰](#github-토큰): 언제 필요하고, 어떻게 발급해서 어디에 두는지
-- [조회 창구 열기](#조회-창구-열기)
-- [배포 켜기](#배포-켜기): 배포 폴더, 배포 절차, 첫 배포, `enforce`
-- [배포가 처리되는 과정](#배포가-처리되는-과정): 판정 순서, 단계, 파일 반영, 기록, 실패와 되돌리기
-- [저장소의 signet.config.toml](#저장소의-signetconfigtoml)
-- [주소 열기 (리버스 프록시)](#주소-열기-리버스-프록시)
-- [보안 설정](#보안-설정): 배포 폴더의 주인, compose 정책 검사, 되돌리기, 서명 키 승인·폐기, 로그인 시도 제한
-- [앱에서 등록하고 스택 관리하기](#앱에서-등록하고-스택-관리하기-선택)
-- [운영](#운영), [파일 위치](#파일-위치), [보안 설계](#보안-설계)
+문서가 길어서 차례를 적어 둡니다. 처음 설치한다면 "설치 따라 하기"부터 "보안 설정"까지 순서대로 읽으면 됩니다. 나머지는 필요할 때 찾아보면 됩니다.
+
+| 묶음 | 절 |
+|---|---|
+| 어떤 프로그램인지 | [동작 흐름](#동작-흐름) · [구성 요소](#구성-요소) |
+| 서버에 올리기 | [설치 따라 하기](#설치-따라-하기) → [배포 켜기](#배포-켜기) → [보안 설정](#보안-설정) |
+| 배포 | [배포가 처리되는 과정](#배포가-처리되는-과정) · [프로젝트 저장소에서 일하는 방식](#프로젝트-저장소에서-일하는-방식) · [저장소의 signet.config.toml](#저장소의-signetconfigtoml) · [주소 열기 (리버스 프록시)](#주소-열기-리버스-프록시) |
+| 밖과 잇기 | [GitHub 토큰](#github-토큰) · [조회 창구 열기](#조회-창구-열기) · [앱에서 등록하고 스택 관리하기](#앱에서-등록하고-스택-관리하기-선택) |
+| 돌리기 | [운영](#운영) · [파일 위치](#파일-위치) · [보안 설계](#보안-설계) |
 
 ## 동작 흐름
 
@@ -72,7 +70,7 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없고, sy
 
 아래 예시는 저장소 `octocat/myapp`의 `main` 브랜치를 `/srv/myapp`에 배포하는 경우입니다. 이름은 자기 것으로 바꿔서 따라 하세요.
 
-### 빠른 길: 명령 네 개
+### 빠른 길: 명령으로 하기
 
 아래 일곱 단계를 손으로 하는 대신 명령으로 할 수 있습니다. 하는 일은 같고, 각 단계가 무엇을 하는지 알고 싶으면 이어지는 설명을 읽으면 됩니다.
 
@@ -197,22 +195,6 @@ GitHub 문서의 "GitHub's SSH key fingerprints"에 나온 ED25519 지문과 같
 
 서버 설정은 `/etc/signet/projects.toml`에 있습니다(root 소유). 설치가 넣어 둔 예시를 고쳐서 스택을 적습니다.
 
-**스택마다 파일 하나로 적을 수도 있습니다.** `/etc/signet/stacks.d/<이름>.toml`에 그 스택의 항목을 머리글(`[stacks.myapp]`) 없이 적습니다. 표는 `[allow]` 하나뿐입니다. `signet add-stack`이 만드는 것이 이 파일입니다. 스택을 더하고 빼는 일이 파일 하나를 놓고 지우는 일이 되고, 한 스택을 고치다 다른 스택의 설정을 건드릴 일이 없습니다. 같은 이름을 `projects.toml`과 양쪽에 적으면 설정 오류입니다.
-
-```toml
-# /etc/signet/stacks.d/myapp.toml
-repo = "octocat/myapp"
-branch = "main"
-deploy_dir = "/srv/myapp"
-template = "compose"
-mode = "enforce"
-require = [".env"]
-url = "https://myapp.example.com"
-
-[allow]
-binds = ["/srv/myapp-data"]
-```
-
 ```bash
 sudoedit /etc/signet/projects.toml
 ```
@@ -262,6 +244,22 @@ template = "compose"             # 배포 절차. 아래 "배포 켜기" 참고
 
 전체 예시는 [etc/projects.example.toml](etc/projects.example.toml)에 있습니다.
 
+**스택마다 파일 하나로 적을 수도 있습니다.** `/etc/signet/stacks.d/<이름>.toml`에 그 스택의 항목을 머리글(`[stacks.myapp]`) 없이 적습니다. 표는 `[allow]` 하나뿐입니다. `signet add-stack`이 만드는 것이 이 파일입니다. 스택을 더하고 빼는 일이 파일 하나를 놓고 지우는 일이 되고, 한 스택을 고치다 다른 스택의 설정을 건드릴 일이 없습니다. 같은 이름을 `projects.toml`과 양쪽에 적으면 설정 오류입니다.
+
+```toml
+# /etc/signet/stacks.d/myapp.toml
+repo = "octocat/myapp"
+branch = "main"
+deploy_dir = "/srv/myapp"
+template = "compose"
+mode = "enforce"
+require = [".env"]
+url = "https://myapp.example.com"
+
+[allow]
+binds = ["/srv/myapp-data"]
+```
+
 고친 내용은 다음 주기에 바로 읽으니 서비스를 다시 시작할 필요가 없습니다. 예외는 `[ops] listen`을 바꿨을 때의 `signet-ops` 하나입니다.
 
 다만 문법이 틀리면 모든 부품이 멈춥니다. 저장한 뒤에 한 번 읽혀 보는 습관을 들이면 좋습니다.
@@ -306,112 +304,6 @@ journalctl -u signet-watch -u signet-verify -n 20
 
 여기까지가 관찰 모드입니다. 서명을 판정해서 기록하고 사건을 낼 뿐, 배포는 하지 않습니다.
 
-## GitHub 토큰
-
-먼저 오해하기 쉬운 것부터 적습니다. **저장소 내용을 받는 데는 토큰을 쓰지 않습니다.** 그 일은 위에서 만든 배포 키가 합니다. 토큰(fine-grained PAT)은 GitHub API를 읽는 데만 쓰고, 아래 기능을 쓸 때만 필요합니다.
-
-| 기능 | 읽는 것 | 필요한 권한 |
-|---|---|---|
-| 스택의 `ci_workflow` (CI 통과를 기다림) | 그 커밋의 워크플로 실행 결과 | **Actions: Read-only** |
-| 앱의 저장소 목록과 원격 스택 추가 | 토큰 주인의 아이디, 저장소 목록 | Metadata: Read-only (자동으로 붙습니다) |
-| 앱에서 브랜치 고르기 | 저장소의 브랜치 목록 | **Contents: Read-only** |
-
-이 기능들을 쓰지 않는다면 이 절은 건너뛰어도 됩니다.
-
-### 발급
-
-1. GitHub 오른쪽 위 프로필 → **Settings** → 왼쪽 맨 아래 **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**으로 들어갑니다.
-2. **Token name**에는 나중에 알아볼 이름을 적습니다(예: `signet-server`). **Expiration**에서 만료일을 정합니다.
-3. **Resource owner**는 저장소를 가진 자기 계정으로 둡니다.
-4. **Repository access**는 **Only select repositories**를 고르고, 배포할 저장소만 고릅니다.
-5. **Permissions → Repository permissions**에서 위 표의 권한만 **Read-only**로 줍니다. 쓰기 권한은 하나도 주지 않습니다. Account permissions는 건드리지 않습니다.
-6. **Generate token**을 누르고 나온 값(`github_pat_…`)을 복사합니다. 이 화면을 벗어나면 다시 볼 수 없습니다.
-
-GitHub 화면의 메뉴 이름은 가끔 바뀝니다. 위와 조금 다르더라도 fine-grained 토큰을 만들고, 고른 저장소에 읽기 권한만 준다는 점만 맞추면 됩니다.
-
-### 두는 곳
-
-`/etc/signet/gh-token`에 토큰 한 줄만 넣습니다. root만 읽을 수 있게(600) 만듭니다.
-
-```bash
-sudo install -o root -g root -m 600 /dev/null /etc/signet/gh-token
-sudoedit /etc/signet/gh-token          # 토큰을 붙여 넣고 저장합니다
-```
-
-`echo <토큰> > …`처럼 명령줄에 토큰을 직접 적지 마세요. 셸 기록에 남습니다.
-
-### 확인
-
-```bash
-sudo systemctl start signet-collect
-cat /etc/signet/gh-owner               # 토큰 주인의 GitHub 아이디가 나오면 정상입니다
-```
-
-수집 부품이 토큰 주인의 아이디를 조회해서 `gh-owner`에 적어 둡니다. 토큰 파일이 바뀌면 다시 조회합니다.
-
-토큰이 만료되면 CI 상태가 `unknown`이 됩니다. 그러면 `ci_workflow`를 적은 스택은 60분을 기다린 뒤 배포를 건너뜁니다. 새 토큰을 같은 파일에 덮어쓰면 해결됩니다.
-
-만료는 따로 알려 줍니다. GitHub이 토큰을 거부하면(만료·폐기) `GitHub 토큰 거부됨` 사건(warning)을 한 번 내고, `/status`의 `github.token`이 `rejected`로 바뀝니다. 수집 부품이 6시간에 한 번씩 토큰이 통하는지 물어보므로, 다음 push를 기다리지 않고 알 수 있습니다. 새 토큰을 넣어 다시 통하면 `GitHub 토큰 정상` 사건이 납니다.
-
-앱의 저장소 목록에는 이 토큰이 볼 수 있는 저장소만 나옵니다. 그리고 원격 스택 추가는 토큰 주인 계정의 저장소만 받습니다.
-
-## 조회 창구 열기
-
-창구는 서버 상태와 배포 기록을 HTTP로 보여 줍니다. 계정을 만들기 전에는 GET만 받습니다. 기본으로는 `127.0.0.1:3300`에서만 듣고, 주소는 `/ops/v1/…`입니다.
-
-### 1. 조회 토큰 발급
-
-창구에 접속할 때 쓰는 토큰입니다. 앞 절의 GitHub 토큰과는 전혀 다른 것이니 섞지 마세요.
-
-```bash
-cd /opt/signet/signet-server
-sudo ./token.sh add my-pc              # sgt_… 가 한 번만 출력됩니다. 서버에는 해시만 남습니다
-sudo ./token.sh list
-sudo ./token.sh revoke my-pc
-```
-
-### 2. 서버 안에서 확인
-
-```bash
-curl -H "Authorization: Bearer <토큰>" http://127.0.0.1:3300/ops/v1/status
-```
-
-### 3. 밖에서 보게 하기
-
-리버스 프록시(HTTPS)에서 `/ops/*`를 창구로 넘깁니다. Caddy라면 이렇게 씁니다.
-
-```
-@ops path /ops/*
-handle @ops {
-	reverse_proxy 127.0.0.1:3300
-}
-```
-
-조회만 쓸 거라면 `GET`·`HEAD`가 아닌 요청을 프록시에서 끊어 두어도 됩니다(`@write not method GET HEAD` / `respond @write 405`). [앱에서 등록·스택 관리](#앱에서-등록하고-스택-관리하기-선택)를 쓰려면 `POST`도 창구까지 가야 합니다.
-
-조회와 창구가 받는 POST 경로만 넘기고 나머지는 프록시에서 끊어 두기를 권합니다. 받는 POST 경로는 [명세](../docs/ops-api-spec.md)에 있습니다. 이 블록은 signet이 써 주지 않습니다. 직접 적습니다.
-
-프록시가 컨테이너 안에 있으면 `127.0.0.1`로는 붙을 수 없습니다. 이럴 때는 창구가 그 docker 네트워크의 게이트웨이 주소에서 듣게 하고, 그 대역을 허용해 줍니다. 아래 주소는 docker 기본 브리지의 값입니다. 자기 네트워크의 값으로 바꿔서 쓰세요(`docker network inspect <네트워크>`로 볼 수 있습니다).
-
-```toml
-# /etc/signet/projects.toml
-[ops]
-listen = "172.17.0.1:3300"
-```
-
-```ini
-# /etc/systemd/system/signet-ops.service.d/local.conf
-[Service]
-IPAddressAllow=172.17.0.0/16
-```
-
-```bash
-sudo systemctl daemon-reload && sudo systemctl restart signet-ops
-curl -H "Authorization: Bearer <토큰>" https://example.com/ops/v1/status
-```
-
-응답 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)에, 응답 예시는 [../docs/examples](../docs/examples/)에 있습니다.
-
 ## 배포 켜기
 
 관찰 모드에서 서명이 `valid`로 나오는 것을 확인한 다음에 하세요.
@@ -425,7 +317,7 @@ sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin de
 sudo install -d -o deploy -g deploy -m 755 /srv/myapp
 ```
 
-파일은 그 계정과 그 계정의 기본 그룹으로 씁니다. 그룹 이름이 계정 이름과 달라도 됩니다.
+파일은 그 계정과 그 계정의 기본 그룹으로 씁니다. 그룹 이름이 계정 이름과 달라도 됩니다. `signet init`을 했다면 전용 계정 `signet-deploy`가 이미 있으니 그것을 쓰면 됩니다. 폴더의 주인이 지켜야 하는 조건은 [배포 폴더의 주인](#배포-폴더의-주인)에 있습니다.
 
 저장소에 올리지 않는 파일은 이 폴더에 직접 만들어 둡니다. `.env`와 compose override 파일(`docker-compose.override.yml` 등)이 그런 것들인데, 이 파일들은 저장소에 같은 이름이 있더라도 덮어쓰지 않습니다. 이런 파일이 없을 때는 아예 배포하지 않게 하고 싶다면 스택에 `require = [".env"]`를 적어 두세요.
 
@@ -490,6 +382,94 @@ ci_workflow = "ci.yml"     # 선택. 이 워크플로 통과를 기다립니다
 이때부터 서명된 새 커밋이 올라오면 보통 2분 안쪽으로 배포가 시작됩니다(감시 1분, 배포 30초 주기). 서명 없는 커밋은 배포되지 않고 `deploy_rejected` 사건이 납니다.
 
 기존에 쓰던 배포 수단(GitHub Actions 러너 등)이 있으면 꼭 끄세요. 둘이 같이 배포하면 안 됩니다.
+
+## 보안 설정
+
+스택을 `enforce`로 바꾸기 전에 한 번 읽어 두세요. 여기 적은 것들은 기본으로 조여 있고, 풀려면 서버 설정에 적어야 합니다. 무엇이 걸릴지는 `sudo signet check <스택>`으로 배포하지 않고 미리 볼 수 있습니다.
+
+### 배포 폴더의 주인
+
+signet은 배포 폴더에서 `docker compose`를 root로 돌립니다. 그 폴더의 주인은 compose 파일과 `.env`를 바꿔치기할 수 있으므로, 서명을 확인하는 의미가 있으려면 폴더의 주인이 아무나여서는 안 됩니다. 배포 전에 아래를 확인하고, 어긋나면 컨테이너를 건드리기 전에 `설정` 단계에서 실패합니다.
+
+- 배포 폴더의 주인은 root이거나 **로그인할 수 없는 계정**(셸이 `nologin`·`false`)입니다.
+- 배포 폴더, compose 파일, `.env`, compose override를 그룹이나 다른 계정이 쓸 수 없습니다.
+- `.env`와 override의 주인은 root이거나 배포 폴더의 주인입니다.
+
+전용 계정을 만들어 쓰는 것을 권합니다.
+
+```bash
+sudo useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent --no-create-home signet-deploy
+sudo chown signet-deploy: /srv/myapp && sudo chmod 755 /srv/myapp
+sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
+```
+
+앱으로 추가하는 스택의 폴더 주인은 `[remote_stacks] deploy_user = "signet-deploy"`로 정합니다. 적지 않으면 `deploy_root`의 주인을 따릅니다. 폴더 주인을 믿을 수 있어서 이 검사가 필요 없다면 스택에 `trust_deploy_owner = true`를 적습니다.
+
+### compose 정책 검사
+
+정해진 절차(`template = "compose"`)를 쓰는 스택은 빌드하기 전에 `정책 검사` 단계를 거칩니다. `docker compose config`의 결과, 곧 저장소의 파일과 서버의 override·`.env`를 합친 값을 보고 호스트에 손을 뻗는 설정을 막습니다. 서명한 커밋이라도 마찬가지입니다. `profiles`로 꺼 둔 서비스도 전부 봅니다.
+
+| 기본으로 막는 것 | 허락하는 곳 |
+|---|---|
+| 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`, `build.ssh`의 키 파일) | `binds` |
+| `cap_add` | `cap_add` |
+| `devices` | `devices` |
+| `security_opt` (`no-new-privileges` 말고 전부) | `security_opt` |
+| `privileged`, `device_cgroup_rules`, `use_api_socket`, `post_start`·`pre_stop`의 `privileged`, `build.privileged`·`build.entitlements` | `privileged` (서비스 이름) |
+| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`, 이름이 `host`인 네트워크, 다른 컨테이너에 붙기(`container:`) | `host` (서비스 이름) |
+| 배포 폴더 밖의 빌드 컨텍스트 | 허락하지 않습니다 |
+| `provider` 서비스 (호스트에서 프로그램을 실행합니다) | 허락하지 않습니다 |
+
+```toml
+[stacks.myapp.allow]
+binds = ["/srv/myapp-data"]         # 이 경로와 그 아래
+cap_add = ["NET_BIND_SERVICE"]
+```
+
+걸리면 배포 기록에 무엇이 어느 서비스에서 걸렸는지 나옵니다. 앱으로 추가한 스택에는 허락 목록이 없습니다. 필요하면 그 스택을 `projects.toml`로 옮겨 적으세요. Dockerfile의 `RUN`은 빌드 샌드박스 안에서 돌므로 검사하지 않습니다.
+
+알아 둘 것이 몇 가지 있습니다.
+
+- compose 파일에서 쓸 수 있는 변수는 서버의 `.env`에 적은 것뿐입니다. `SIGNET_COMMIT` 같은 배포 변수는 compose에 넘기지 않습니다. 검사할 때와 올릴 때 파일의 내용이 달라지지 않게 하려는 것입니다.
+- `signet.config.toml`의 `[deploy] before`·`after`에 적은 서비스는 compose 파일에 있는 서비스여야 합니다.
+- `env_file`이 읽는 경로는 `docker compose config --no-env-resolution`을 아는 compose에서만 검사합니다. 모르는 옛 버전이면 배포 기록에 검사하지 못했다고 남깁니다.
+- 스택끼리는 가르지 않습니다. 다른 스택의 볼륨이나 네트워크를 `external`로 붙이는 것, 다른 스택이 쓰는 이미지 이름으로 빌드하는 것은 막지 않습니다. 서로 믿지 못하는 프로젝트라면 서버를 나누세요.
+
+### 실패한 배포는 되돌립니다
+
+배포가 실패하면 반영했던 파일을 이전 배포본으로 되돌립니다(`파일 되돌림` 단계). 새 커밋이 더한 파일도 지워서, 배포 폴더는 늘 마지막으로 성공한 커밋과 같습니다.
+
+컨테이너까지 되돌리려면 스택에 `rollback = true`를 적습니다. 배포 전에 도는 컨테이너들의 이미지를 붙잡아 두었다가, 실패하면 그 이미지로 다시 올립니다(`컨테이너 되돌림` 단계). 기본은 꺼져 있습니다. `[deploy] before`의 마이그레이션이 이미 돌았다면 옛 코드가 새 스키마와 맞지 않을 수 있기 때문입니다. 되돌릴 수 있는 마이그레이션만 쓰는 프로젝트에서 켜세요.
+
+### 서명 키와 계정
+
+- **새 서명 키는 OTP를 확인한 요청일 때만 바로 허락됩니다.** OTP를 켜지 않은 계정이 보낸 키는 대기 목록에 들어가고 `signer_pending` 알림이 옵니다. 앱도 등록 화면에서 승인을 기다린다고 알려 줍니다. 서버에서 `sudo signet approve-signer <이름>`을 해야 그 키로 서명한 커밋이 배포됩니다. 모든 키를 서버에서 승인하려면 `[accounts] signer_requires = "approve"`를 적습니다.
+- **키를 빼려면** `sudo signet remove-signer <이름 또는 지문>`입니다. 뺀 키는 `/etc/signet/revoked_signers`에 올라가고, 허용 목록에 다시 들어가더라도 그 키의 서명은 받지 않습니다. 조회 토큰만 빼려면 `sudo signet revoke-token <기기>`, 지금 상태는 `signet list-signers`로 봅니다.
+- **스택 추가·제외·재배포는 로그인한 계정이면 됩니다.** OTP는 켠 계정에만 묻습니다. 앱에서 제외할 수 있는 것은 앱으로 추가한 스택뿐이고, `projects.toml`에 적은 스택까지 앱에서 다루려면 `[remote_stacks] manage_all = true`를 적습니다.
+- **모든 커밋의 서명을 요구하려면** 스택에 `require_signed = "all"`을 적습니다. 기본은 끝 커밋만 봅니다. 끝 커밋에 서명한 사람이 그 안의 변경 전체를 보증한다는 뜻입니다. 남의 서명 없는 커밋을 병합하면 그 내용도 보증한 것이 됩니다.
+
+### 로그인 시도
+
+- 틀린 시도는 주소당 10분에 5번, 계정당 20번까지입니다. 이미 등록한 PC의 앱은 자기 조회 토큰을 같이 보내므로 계정 단위 제한에 걸리지 않습니다. 남이 틀린 비밀번호를 계속 보내도 주인의 PC에서는 로그인됩니다.
+- 틀린 시도가 3번 쌓이면 `login_failed` 알림이 옵니다(같은 대상은 10분에 한 번).
+- 비밀번호는 맞았는데 OTP가 틀리면 `otp_failed`(긴급) 알림이 옵니다. 비밀번호가 새어 나갔다는 뜻일 수 있습니다. 5번 이어지면 그 계정의 OTP 확인을 10분 잠그고, 잠글 때마다 두 배로 늘려 하루까지 갑니다.
+
+### 창구에 닿는 길
+
+- 창구는 `X-Forwarded-For`를 **이 서버 자신과 `[ops] trusted_proxies`에 적은 주소**가 붙였을 때만 믿습니다. 프록시가 컨테이너라면 그 주소를 꼭 적으세요. 적지 않으면 모든 요청이 프록시 주소 하나로 세어져 시도 제한이 한꺼번에 걸립니다.
+- systemd의 `IPAddressAllow`와 방화벽도 그 프록시 주소 하나로 좁히세요. 대역 전체를 열면 같은 docker 네트워크의 다른 컨테이너가 프록시의 제한을 건너뛰고 창구에 직접 닿습니다.
+
+```toml
+[ops]
+listen = "172.17.0.1:3300"
+trusted_proxies = ["172.17.0.5"]    # 리버스 프록시 컨테이너의 고정 주소
+```
+
+### 배포 기록에 담기는 것
+
+- 배포 폴더 `.env`의 값(8자 이상)과 같은 문자열은 배포 기록에서 `***`로 가립니다.
+- 배포가 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이라 무엇이 찍힐지 모릅니다. 그래서 창구로 나가는 배포 기록에 싣지 않고 `/var/lib/signet/deploy-private/<배포 id>.log`(root만 읽음)에 둡니다. 앱에서도 보고 싶으면 `[ops] expose_container_logs = true`를 적습니다.
+- 배포 로그는 90일, 배포 기록은 1000건을 남깁니다. `[retention] deploy_logs_days`, `deploys_keep`으로 바꿉니다.
 
 ## 배포가 처리되는 과정
 
@@ -610,6 +590,52 @@ sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force --c
 
 주의할 점이 있습니다. **`enforce`인 스택은 되돌린 뒤 다음 주기에 브랜치 끝 커밋을 다시 배포합니다.** 끝 커밋이 되돌린 커밋의 후속 커밋이라 조건에 맞기 때문입니다. 되돌린 상태로 두려면 먼저 그 스택을 `mode = "observe"`로 바꾸거나, 되돌리는 커밋(revert)을 서명해서 push하세요.
 
+## 프로젝트 저장소에서 일하는 방식
+
+배포되는 프로젝트 쪽에서 알아 둘 것을 모았습니다.
+
+### 저장소가 갖출 것
+
+- 정해진 절차를 쓰려면 저장소 최상위에 compose 파일이 있어야 합니다.
+- 서버마다 다른 값은 compose 파일에 변수로 적고, 값은 서버 배포 폴더의 `.env`에 둡니다. `.env`는 저장소에 있더라도 반영하지 않습니다.
+- "떴다"고 말할 수 있는 조건은 compose의 `healthcheck`에 적습니다. signet은 그것이 통과할 때까지 기다립니다.
+- 배포 전후에 돌릴 단계(마이그레이션 등)가 있으면 [signet.config.toml](#저장소의-signetconfigtoml)에 적습니다.
+- 호스트에 손을 뻗는 설정은 서버에서 허락해 두어야 통과합니다([compose 정책 검사](#compose-정책-검사)).
+
+### 브랜치 끝은 서명한 커밋으로
+
+서버는 브랜치 끝 커밋의 서명을 봅니다. 그래서 감시하는 브랜치에 마지막으로 올라가는 커밋은 등록된 키로 서명한 것이어야 합니다.
+
+**PR은 로컬에서 병합합니다.** GitHub의 병합 단추(merge, squash, rebase)는 GitHub가 커밋을 새로 만듭니다. 그 커밋은 등록된 키로 서명한 것이 아니라서 `untrusted`나 `none`으로 판정되고 배포가 거부됩니다. 로컬에서 병합해서 올리세요.
+
+```bash
+git switch main && git pull --ff-only
+git merge --no-ff feature        # 병합 커밋이 내 키로 서명됩니다
+git push origin main
+```
+
+PR의 커밋이 대상 브랜치에 들어오면 GitHub가 그 PR을 병합된 것으로 닫아 줍니다. 앞으로 감기(fast-forward)로 끝나는 병합이라면 끝 커밋이 이미 서명돼 있는지만 보면 됩니다.
+
+**거부된 뒤에는 서명한 커밋을 하나 더 올립니다.** 한 커밋에는 결론을 한 번만 내므로, 거부된 커밋을 그대로 두고 기다려도 달라지지 않습니다. 내용을 바꿀 것이 없으면 빈 커밋(`git commit --allow-empty`)이어도 됩니다.
+
+끝 커밋에 서명하는 것은 그 아래의 변경 전체를 보증한다는 뜻입니다. 모든 커밋에 서명을 요구하려면 스택에 `require_signed = "all"`을 적습니다([서명 키와 계정](#서명-키와-계정)).
+
+### 이력을 다시 썼을 때
+
+강제 푸시(rebase, amend, 이력 정리)로 브랜치의 이력을 바꾸면 `강제 푸시 감지` 사건(critical)이 나고, 새 끝 커밋은 `rejected` · `이력`("배포본(…)의 후속 커밋이 아님")으로 거부됩니다. 서버가 기억하는 배포본이 새 이력에 없기 때문에, 그 뒤에 무엇을 올려도 같은 까닭으로 거부됩니다.
+
+의도한 것이 맞다면 서버에서 그 스택을 한 번 손으로 배포합니다. 그 커밋이 새 기준이 되고, 그다음부터는 평소대로 배포됩니다.
+
+```bash
+sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force
+```
+
+앱의 "재배포…"는 실패하거나 건너뛴 배포만 다시 시도하므로 이 경우에는 쓸 수 없습니다. 의도하지 않은 강제 푸시였다면 배포하지 말고 저장소부터 살펴보세요. 누군가 옛 버전으로 되돌려 놓으려 한 것일 수 있습니다.
+
+### 브랜치 여러 개
+
+한 저장소의 `main`과 `dev`를 다른 폴더에 올리려면 스택을 둘 적습니다. 배포 키는 저장소에 하나면 됩니다. 배포 전후 단계가 브랜치마다 다르면 `signet.config.toml`의 `[branch.<브랜치>.deploy]`에 다른 항목만 다시 적습니다.
+
 ## 저장소의 signet.config.toml
 
 정해진 배포 절차 사이에 끼울 단계는 프로젝트 저장소 최상위의 `signet.config.toml`에 둡니다. 없어도 됩니다. 없으면 compose 파일을 그대로 빌드해 올립니다. signet이 저장소에서 읽는 설정은 이 `[deploy]`가 전부입니다. 이 파일은 **서명한 커밋에 든 값만** 적용됩니다.
@@ -717,6 +743,115 @@ deploy_dir = "/srv/blog"
 url = "https://blog.example.com"
 ```
 
+## GitHub 토큰
+
+먼저 오해하기 쉬운 것부터 적습니다. **저장소 내용을 받는 데는 토큰을 쓰지 않습니다.** 그 일은 위에서 만든 배포 키가 합니다. 토큰(fine-grained PAT)은 GitHub API를 읽는 데만 쓰고, 아래 기능을 쓸 때만 필요합니다.
+
+| 기능 | 읽는 것 | 필요한 권한 |
+|---|---|---|
+| 스택의 `ci_workflow` (CI 통과를 기다림) | 그 커밋의 워크플로 실행 결과 | **Actions: Read-only** |
+| 앱의 저장소 목록과 원격 스택 추가 | 토큰 주인의 아이디, 저장소 목록 | Metadata: Read-only (자동으로 붙습니다) |
+| 앱에서 브랜치 고르기 | 저장소의 브랜치 목록 | **Contents: Read-only** |
+
+이 기능들을 쓰지 않는다면 이 절은 건너뛰어도 됩니다.
+
+### 발급
+
+1. GitHub 오른쪽 위 프로필 → **Settings** → 왼쪽 맨 아래 **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**으로 들어갑니다.
+2. **Token name**에는 나중에 알아볼 이름을 적습니다(예: `signet-server`). **Expiration**에서 만료일을 정합니다.
+3. **Resource owner**는 저장소를 가진 자기 계정으로 둡니다.
+4. **Repository access**는 **Only select repositories**를 고르고, 배포할 저장소만 고릅니다.
+5. **Permissions → Repository permissions**에서 위 표의 권한만 **Read-only**로 줍니다. 쓰기 권한은 하나도 주지 않습니다. Account permissions는 건드리지 않습니다.
+6. **Generate token**을 누르고 나온 값(`github_pat_…`)을 복사합니다. 이 화면을 벗어나면 다시 볼 수 없습니다.
+
+GitHub 화면의 메뉴 이름은 가끔 바뀝니다. 위와 조금 다르더라도 fine-grained 토큰을 만들고, 고른 저장소에 읽기 권한만 준다는 점만 맞추면 됩니다.
+
+### 두는 곳
+
+`/etc/signet/gh-token`에 토큰 한 줄만 넣습니다. root만 읽을 수 있게(600) 만듭니다.
+
+```bash
+sudo install -o root -g root -m 600 /dev/null /etc/signet/gh-token
+sudoedit /etc/signet/gh-token          # 토큰을 붙여 넣고 저장합니다
+```
+
+`echo <토큰> > …`처럼 명령줄에 토큰을 직접 적지 마세요. 셸 기록에 남습니다.
+
+### 확인
+
+```bash
+sudo systemctl start signet-collect
+cat /etc/signet/gh-owner               # 토큰 주인의 GitHub 아이디가 나오면 정상입니다
+```
+
+수집 부품이 토큰 주인의 아이디를 조회해서 `gh-owner`에 적어 둡니다. 토큰 파일이 바뀌면 다시 조회합니다.
+
+토큰이 만료되면 CI 상태가 `unknown`이 됩니다. 그러면 `ci_workflow`를 적은 스택은 60분을 기다린 뒤 배포를 건너뜁니다. 새 토큰을 같은 파일에 덮어쓰면 해결됩니다.
+
+만료는 따로 알려 줍니다. GitHub이 토큰을 거부하면(만료·폐기) `GitHub 토큰 거부됨` 사건(warning)을 한 번 내고, `/status`의 `github.token`이 `rejected`로 바뀝니다. 수집 부품이 6시간에 한 번씩 토큰이 통하는지 물어보므로, 다음 push를 기다리지 않고 알 수 있습니다. 새 토큰을 넣어 다시 통하면 `GitHub 토큰 정상` 사건이 납니다.
+
+앱의 저장소 목록에는 이 토큰이 볼 수 있는 저장소만 나옵니다. 그리고 원격 스택 추가는 토큰 주인 계정의 저장소만 받습니다.
+
+## 조회 창구 열기
+
+창구는 서버 상태와 배포 기록을 HTTP로 보여 줍니다. 계정을 만들기 전에는 GET만 받습니다. 기본으로는 `127.0.0.1:3300`에서만 듣고, 주소는 `/ops/v1/…`입니다.
+
+### 1. 조회 토큰 발급
+
+창구에 접속할 때 쓰는 토큰입니다. 앞 절의 GitHub 토큰과는 전혀 다른 것이니 섞지 마세요.
+
+```bash
+cd /opt/signet/signet-server
+sudo ./token.sh add my-pc              # sgt_… 가 한 번만 출력됩니다. 서버에는 해시만 남습니다
+sudo ./token.sh list
+sudo ./token.sh revoke my-pc
+```
+
+### 2. 서버 안에서 확인
+
+```bash
+curl -H "Authorization: Bearer <토큰>" http://127.0.0.1:3300/ops/v1/status
+```
+
+### 3. 밖에서 보게 하기
+
+리버스 프록시(HTTPS)에서 `/ops/*`를 창구로 넘깁니다. Caddy라면 이렇게 씁니다.
+
+```
+@ops path /ops/*
+handle @ops {
+	reverse_proxy 127.0.0.1:3300
+}
+```
+
+조회만 쓸 거라면 `GET`·`HEAD`가 아닌 요청을 프록시에서 끊어 두어도 됩니다(`@write not method GET HEAD` / `respond @write 405`). [앱에서 등록·스택 관리](#앱에서-등록하고-스택-관리하기-선택)를 쓰려면 `POST`도 창구까지 가야 합니다.
+
+조회와 창구가 받는 POST 경로만 넘기고 나머지는 프록시에서 끊어 두기를 권합니다. 받는 POST 경로는 [명세](../docs/ops-api-spec.md)에 있습니다. 이 블록은 signet이 써 주지 않습니다. 직접 적습니다.
+
+프록시가 컨테이너 안에 있으면 `127.0.0.1`로는 붙을 수 없습니다. 이럴 때는 창구가 그 docker 네트워크의 게이트웨이 주소에서 듣게 하고, 프록시 컨테이너의 주소를 허용해 줍니다. `sudo signet init`이 이 값들을 찾아서 맞춰 줍니다. 손으로 한다면 아래처럼 적습니다. 주소는 docker 기본 브리지의 예이니 자기 네트워크의 값으로 바꿔서 쓰세요(`docker network inspect <네트워크>`로 볼 수 있습니다).
+
+```toml
+# /etc/signet/projects.toml
+[ops]
+listen = "172.17.0.1:3300"
+trusted_proxies = ["172.17.0.5"]     # 프록시 컨테이너의 고정 주소
+```
+
+```ini
+# /etc/systemd/system/signet-ops.service.d/local.conf
+[Service]
+IPAddressAllow=172.17.0.5
+```
+
+대역 전체가 아니라 프록시 주소 하나만 엽니다. 까닭은 [창구에 닿는 길](#창구에-닿는-길)에 있습니다.
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl restart signet-ops
+curl -H "Authorization: Bearer <토큰>" https://example.com/ops/v1/status
+```
+
+응답 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)에, 응답 예시는 [../docs/examples](../docs/examples/)에 있습니다.
+
 ## 앱에서 등록하고 스택 관리하기 (선택)
 
 [signet-client](../signet-client/)에서 서명 키를 등록하고 스택을 추가·제외·재배포하려면, 요청한 사람이 누구인지 확인할 **계정**이 있어야 합니다. 계정은 signet이 직접 가지고 확인합니다. 다른 프로그램이나 웹 서비스가 필요하지 않습니다.
@@ -749,7 +884,7 @@ sudo signet list-accounts
 - 계정을 만들거나 바꾸면 사건(`account_added` 등)으로 남아 앱에 알림이 갑니다.
 - signet에는 웹 화면이 없습니다. 명령만 쓰면 인터넷 쪽에서 계정을 만들거나 비밀번호·OTP를 바꾸는 길이 없습니다. 브라우저에서 관리하고 싶으면 [아래](#계정-관리를-자기-웹-화면에-맡기기-선택)처럼 직접 만든 화면을 붙일 수 있습니다.
 
-창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 프록시가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다). 이 값은 창구에 바로 붙은 쪽이 이 서버 자신이거나 사설 대역(docker 네트워크 등)일 때만 믿습니다. 바깥에서 곧바로 온 요청이 적어 보낸 값은 쓰지 않고, 붙은 주소를 그대로 봅니다. 같은 docker 네트워크의 다른 컨테이너가 창구에 직접 붙어 이 값을 지어내는 것까지는 가려내지 못하니, 창구가 듣는 대역에는 프록시와 믿는 컨테이너만 두세요.
+창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 믿기로 한 프록시(이 서버 자신과 `[ops] trusted_proxies`에 적은 주소)가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다). 그 밖의 상대가 적어 보낸 값은 쓰지 않고, 붙은 주소를 그대로 봅니다. 프록시가 컨테이너라면 그 주소를 적어 두어야 합니다([창구에 닿는 길](#창구에-닿는-길)).
 
 지키는 것은 이렇습니다.
 
@@ -761,6 +896,14 @@ sudo signet list-accounts
 ### 계정 관리를 자기 웹 화면에 맡기기 (선택)
 
 이미 로그인 기능이 있는 자기 웹 앱(관리 화면)이 있다면, 그 화면에서 signet 계정을 만들고 지우게 할 수 있습니다. 로그인·키 등록은 여전히 창구가 signet 계정으로 직접 확인합니다. 화면이 하는 일은 `signet add-account` 같은 명령을 대신 내는 것뿐입니다. 이 저장소에 그런 화면은 들어 있지 않습니다.
+
+기본은 꺼져 있습니다. 켜지 않은 서버에서는 요청을 거부하고 그 까닭을 결과에 남깁니다.
+
+```toml
+# /etc/signet/projects.toml
+[accounts]
+web_requests = true
+```
 
 | 경로 | 쓰임 | 주인 |
 |---|---|---|
@@ -833,7 +976,8 @@ sudo ./token.sh revoke <기기>
 | 증상 | 볼 곳 |
 |---|---|
 | 새 커밋이 안 잡힌다 | `journalctl -u signet-watch`. 배포 키와 `known_hosts`를 확인합니다 |
-| `signature.status`가 `untrusted` | `allowed_signers`에 그 키가 없습니다 |
+| `signature.status`가 `untrusted` | `allowed_signers`에 그 키가 없습니다. GitHub의 병합 단추로 만든 커밋도 이렇게 나옵니다 ([브랜치 끝은 서명한 커밋으로](#브랜치-끝은-서명한-커밋으로)) |
+| `rejected` · `이력` · "배포본(…)의 후속 커밋이 아님" | 브랜치의 이력이 다시 쓰였습니다. 의도한 것이면 손으로 한 번 배포합니다 ([이력을 다시 썼을 때](#이력을-다시-썼을-때)) |
 | 배포가 시작되지 않는다 | 스택의 `mode`, 그리고 `/var/lib/signet/state/deploy/<스택>.json`의 `waiting`과 `result` |
 | `rejected` · `이력` · "현재 배포 커밋 확인 불가" | 손으로 한 번 배포합니다 ([배포 켜기 3](#3-손으로-한-번-배포)) |
 | `failed` · `설정` | `deploy_dir`, `require`, 배포 스크립트의 소유와 권한 |
@@ -881,94 +1025,6 @@ sudo signet doctor
 | `/var/lib/signet/state` | `status.json`, `events.jsonl`, `deploys.jsonl`, `signers.json`, `stacks/`, `deploy/`, `deploy-logs/` | root 쓰기, `signet-ops` 읽기 |
 
 서버마다 다른 것은 `/etc/signet`과 `signet-ops.service.d/local.conf`뿐입니다. 이 설정의 사본은 저장소에 올리지 않습니다. PC에도 두고 싶으면 `local/`(올라가지 않는 폴더) 아래에 두세요. 위치는 `.signet.env`의 `SIGNET_SITE_DIR`로 정합니다.
-
-## 보안 설정
-
-배포를 켜기 전에 한 번 읽어 두세요. 여기 적은 것들은 기본으로 조여 있고, 풀려면 서버 설정에 적어야 합니다.
-
-### 배포 폴더의 주인
-
-signet은 배포 폴더에서 `docker compose`를 root로 돌립니다. 그 폴더의 주인은 compose 파일과 `.env`를 바꿔치기할 수 있으므로, 서명을 확인하는 의미가 있으려면 폴더의 주인이 아무나여서는 안 됩니다. 배포 전에 아래를 확인하고, 어긋나면 컨테이너를 건드리기 전에 `설정` 단계에서 실패합니다.
-
-- 배포 폴더의 주인은 root이거나 **로그인할 수 없는 계정**(셸이 `nologin`·`false`)입니다.
-- 배포 폴더, compose 파일, `.env`, compose override를 그룹이나 다른 계정이 쓸 수 없습니다.
-- `.env`와 override의 주인은 root이거나 배포 폴더의 주인입니다.
-
-전용 계정을 만들어 쓰는 것을 권합니다.
-
-```bash
-sudo useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent --no-create-home signet-deploy
-sudo chown signet-deploy: /srv/myapp && sudo chmod 755 /srv/myapp
-sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
-```
-
-앱으로 추가하는 스택의 폴더 주인은 `[remote_stacks] deploy_user = "signet-deploy"`로 정합니다. 적지 않으면 `deploy_root`의 주인을 따릅니다. 폴더 주인을 믿을 수 있어서 이 검사가 필요 없다면 스택에 `trust_deploy_owner = true`를 적습니다.
-
-### compose 정책 검사
-
-정해진 절차(`template = "compose"`)를 쓰는 스택은 빌드하기 전에 `정책 검사` 단계를 거칩니다. `docker compose config`의 결과, 곧 저장소의 파일과 서버의 override·`.env`를 합친 값을 보고 호스트에 손을 뻗는 설정을 막습니다. 서명한 커밋이라도 마찬가지입니다. `profiles`로 꺼 둔 서비스도 전부 봅니다.
-
-| 기본으로 막는 것 | 허락하는 곳 |
-|---|---|
-| 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`, `build.ssh`의 키 파일) | `binds` |
-| `cap_add` | `cap_add` |
-| `devices` | `devices` |
-| `security_opt` (`no-new-privileges` 말고 전부) | `security_opt` |
-| `privileged`, `device_cgroup_rules`, `use_api_socket`, `post_start`·`pre_stop`의 `privileged`, `build.privileged`·`build.entitlements` | `privileged` (서비스 이름) |
-| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`, 이름이 `host`인 네트워크, 다른 컨테이너에 붙기(`container:`) | `host` (서비스 이름) |
-| 배포 폴더 밖의 빌드 컨텍스트 | 허락하지 않습니다 |
-| `provider` 서비스 (호스트에서 프로그램을 실행합니다) | 허락하지 않습니다 |
-
-```toml
-[stacks.myapp.allow]
-binds = ["/srv/myapp-data"]         # 이 경로와 그 아래
-cap_add = ["NET_BIND_SERVICE"]
-```
-
-걸리면 배포 기록에 무엇이 어느 서비스에서 걸렸는지 나옵니다. 앱으로 추가한 스택에는 허락 목록이 없습니다. 필요하면 그 스택을 `projects.toml`로 옮겨 적으세요. Dockerfile의 `RUN`은 빌드 샌드박스 안에서 돌므로 검사하지 않습니다.
-
-알아 둘 것이 몇 가지 있습니다.
-
-- compose 파일에서 쓸 수 있는 변수는 서버의 `.env`에 적은 것뿐입니다. `SIGNET_COMMIT` 같은 배포 변수는 compose에 넘기지 않습니다. 검사할 때와 올릴 때 파일의 내용이 달라지지 않게 하려는 것입니다.
-- `signet.config.toml`의 `[deploy] before`·`after`에 적은 서비스는 compose 파일에 있는 서비스여야 합니다.
-- `env_file`이 읽는 경로는 `docker compose config --no-env-resolution`을 아는 compose에서만 검사합니다. 모르는 옛 버전이면 배포 기록에 검사하지 못했다고 남깁니다.
-- 스택끼리는 가르지 않습니다. 다른 스택의 볼륨이나 네트워크를 `external`로 붙이는 것, 다른 스택이 쓰는 이미지 이름으로 빌드하는 것은 막지 않습니다. 서로 믿지 못하는 프로젝트라면 서버를 나누세요.
-
-### 실패한 배포는 되돌립니다
-
-배포가 실패하면 반영했던 파일을 이전 배포본으로 되돌립니다(`파일 되돌림` 단계). 새 커밋이 더한 파일도 지워서, 배포 폴더는 늘 마지막으로 성공한 커밋과 같습니다.
-
-컨테이너까지 되돌리려면 스택에 `rollback = true`를 적습니다. 배포 전에 도는 컨테이너들의 이미지를 붙잡아 두었다가, 실패하면 그 이미지로 다시 올립니다(`컨테이너 되돌림` 단계). 기본은 꺼져 있습니다. `[deploy] before`의 마이그레이션이 이미 돌았다면 옛 코드가 새 스키마와 맞지 않을 수 있기 때문입니다. 되돌릴 수 있는 마이그레이션만 쓰는 프로젝트에서 켜세요.
-
-### 서명 키와 계정
-
-- **새 서명 키는 OTP를 확인한 요청일 때만 바로 허락됩니다.** OTP를 켜지 않은 계정이 보낸 키는 대기 목록에 들어가고 `signer_pending` 알림이 옵니다. 앱도 등록 화면에서 승인을 기다린다고 알려 줍니다. 서버에서 `sudo signet approve-signer <이름>`을 해야 그 키로 서명한 커밋이 배포됩니다. 모든 키를 서버에서 승인하려면 `[accounts] signer_requires = "approve"`를 적습니다.
-- **키를 빼려면** `sudo signet remove-signer <이름 또는 지문>`입니다. 뺀 키는 `/etc/signet/revoked_signers`에 올라가고, 허용 목록에 다시 들어가더라도 그 키의 서명은 받지 않습니다. 조회 토큰만 빼려면 `sudo signet revoke-token <기기>`, 지금 상태는 `signet list-signers`로 봅니다.
-- **스택 추가·제외·재배포는 로그인한 계정이면 됩니다.** OTP는 켠 계정에만 묻습니다. 앱에서 제외할 수 있는 것은 앱으로 추가한 스택뿐이고, `projects.toml`에 적은 스택까지 앱에서 다루려면 `[remote_stacks] manage_all = true`를 적습니다.
-- **모든 커밋의 서명을 요구하려면** 스택에 `require_signed = "all"`을 적습니다. 기본은 끝 커밋만 봅니다. 끝 커밋에 서명한 사람이 그 안의 변경 전체를 보증한다는 뜻입니다. 남의 서명 없는 커밋을 병합하면 그 내용도 보증한 것이 됩니다.
-
-### 로그인 시도
-
-- 틀린 시도는 주소당 10분에 5번, 계정당 20번까지입니다. 이미 등록한 PC의 앱은 자기 조회 토큰을 같이 보내므로 계정 단위 제한에 걸리지 않습니다. 남이 틀린 비밀번호를 계속 보내도 주인의 PC에서는 로그인됩니다.
-- 틀린 시도가 3번 쌓이면 `login_failed` 알림이 옵니다(같은 대상은 10분에 한 번).
-- 비밀번호는 맞았는데 OTP가 틀리면 `otp_failed`(긴급) 알림이 옵니다. 비밀번호가 새어 나갔다는 뜻일 수 있습니다. 5번 이어지면 그 계정의 OTP 확인을 10분 잠그고, 잠글 때마다 두 배로 늘려 하루까지 갑니다.
-
-### 창구에 닿는 길
-
-- 창구는 `X-Forwarded-For`를 **이 서버 자신과 `[ops] trusted_proxies`에 적은 주소**가 붙였을 때만 믿습니다. 프록시가 컨테이너라면 그 주소를 꼭 적으세요. 적지 않으면 모든 요청이 프록시 주소 하나로 세어져 시도 제한이 한꺼번에 걸립니다.
-- systemd의 `IPAddressAllow`와 방화벽도 그 프록시 주소 하나로 좁히세요. 대역 전체를 열면 같은 docker 네트워크의 다른 컨테이너가 프록시의 제한을 건너뛰고 창구에 직접 닿습니다.
-
-```toml
-[ops]
-listen = "172.17.0.1:3300"
-trusted_proxies = ["172.17.0.5"]    # 리버스 프록시 컨테이너의 고정 주소
-```
-
-### 배포 기록에 담기는 것
-
-- 배포 폴더 `.env`의 값(8자 이상)과 같은 문자열은 배포 기록에서 `***`로 가립니다.
-- 배포가 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이라 무엇이 찍힐지 모릅니다. 그래서 창구로 나가는 배포 기록에 싣지 않고 `/var/lib/signet/deploy-private/<배포 id>.log`(root만 읽음)에 둡니다. 앱에서도 보고 싶으면 `[ops] expose_container_logs = true`를 적습니다.
-- 배포 로그는 90일, 배포 기록은 1000건을 남깁니다. `[retention] deploy_logs_days`, `deploys_keep`으로 바꿉니다.
 
 ## 보안 설계
 
