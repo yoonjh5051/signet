@@ -438,7 +438,7 @@ def main():
             if not fn.endswith(".json") or fn.startswith("."):
                 continue
             path = os.path.join(ENROLL, fn)
-            action = None
+            action = req = None
             try:
                 req = read_request(path)
                 action = req.get("action") if isinstance(req, dict) else None
@@ -480,13 +480,16 @@ def main():
             except Exception as e:
                 rc_all = 1
                 print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
+                # 어느 스택의 요청이었는지 실어 준다(앱과 웹 화면이 자기 요청의 답을 가려낸다)
+                nm = req.get("name") if isinstance(req, dict) else None
+                on = nm if isinstance(nm, str) and c.NAME_RE.match(nm) else None
                 if action == "web_admin":
                     c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200])
                 elif action == "deploy_approve":
-                    c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200])
+                    c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200], stack=on)
                 elif action in ("stack_add", "stack_remove", "stack_redeploy", "stack_pause", "stack_resume",
                                 "stack_rollback"):
-                    c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200])
+                    c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200], stack=on)
                 elif action is None:
                     c.emit("signer_rejected", "warning", "서명 키 등록 거부", str(e)[:200])
             finally:
