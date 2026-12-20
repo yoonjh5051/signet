@@ -707,7 +707,8 @@ def rollback_stack(argv):
     cfg = c.load_config()
     if argv[0] not in cfg["stacks"]:
         raise Fail(f"없는 스택: {argv[0]}")
-    cands = c.rollback_candidates(argv[0], c.rollback_opts(cfg)[1])
+    now = (c.read_json(f"{c.STATE}/deploy/{argv[0]}.json", {}) or {}).get("deployed_commit")
+    cands = c.rollback_candidates(argv[0], c.rollback_opts(cfg)[1], now)      # 지금 배포본은 뺀다
     if len(argv) == 1:
         return "\n".join(f"  {x['commit'][:12]}  {x.get('finished_at') or ''}  {(x.get('subject') or '')[:60]}" for x in cands) \
             or "되돌릴 수 있는 배포본이 없습니다."
