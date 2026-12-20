@@ -20,6 +20,7 @@ root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인�
 """
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -39,6 +40,7 @@ PROTECT = (".env",) + edge.OVERRIDES     # 서버에만 있는 파일. 저장소
 CI_WAIT_MIN = 60        # CI 가 끝나기를 기다리는 한도
 CI_NONE_MIN = 15        # CI 가 아예 돌지 않는 커밋(예: 모바일만 바뀜)으로 보는 시점
 SCRIPT_TIMEOUT = 40 * 60
+DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
 def dstate_path(name):
@@ -85,7 +87,7 @@ def record(rec):
 
 
 def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, steps=None,
-           manual=False, severity=None):
+           manual=False, severity=None, title=None):
     """한 커밋에 대한 결론을 기록한다. 같은 커밋으로 다시 시도하지 않는다."""
     at = c.now()
     if result == "failed" and not why:
@@ -106,15 +108,37 @@ def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, st
         d.update({"deployed_commit": tip, "deployed_at": at})
     c.write_json(dstate_path(name), d)
     short = f"{tip[:7]} {(rec['subject'] or '')[:80]}".strip()
-    kind, sev, title = {
+    kind, sev, label = {
         "succeeded": ("deploy_succeeded", "info", "배포 완료"),
         "failed": ("deploy_failed", "critical", "배포 실패"),
         "rejected": ("deploy_rejected", "critical", "배포 거부"),
         "skipped": ("deploy_skipped", "warning", "배포 건너뜀"),
     }[result]
-    c.emit(kind, severity or sev, f"{name} {title}", f"{why + ' · ' if why else ''}{short}",
+    c.emit(kind, severity or sev, f"{name} {title or label}", f"{why + ' · ' if why else ''}{short}",
            stack=name, commit=tip, deploy_id=did)
     return rec
+
+
+def interrupted(name, st, d, s, run):
+    """배포 도중 꺼졌다(재부팅 등). 그 배포를 실패로 적는다.
+
+    같은 커밋을 저절로 다시 돌리지는 않는다. 실패로 남아 있어야 앱의 재배포 요청이 통하고,
+    상태도 '대기'가 아니라 '실패'로 보인다.
+    """
+    run = run if isinstance(run, dict) else {}
+    tip = run.get("commit") or d.get("attempt")
+    if not (isinstance(tip, str) and c.SHA_RE.match(tip)):
+        c.write_json(dstate_path(name), d)       # 무엇을 배포하던 중인지 알 수 없다. 표시만 지운다
+        return
+    did = run.get("id")
+    if not (isinstance(did, str) and DID_RE.match(did)):
+        did = None
+    if did:
+        log = Log(did)
+        log.w("배포가 끝나기 전에 멈췄습니다. 실패로 기록합니다.")
+        log.close()
+    finish(name, st, d, s, tip, "failed", "중단", "배포 도중 멈춤 (서버 재시작 등)",
+           did=did, started=run.get("started_at"), title="배포 중단")
 
 
 def ci_gate(name, st, tip, d):
@@ -137,6 +161,8 @@ def ci_gate(name, st, tip, d):
     if state == "none" and waited > CI_NONE_MIN:
         return ("skip", f"CI 실행 없음 ({wf})", "info")
     if waited > CI_WAIT_MIN:
+        if state == "unknown":          # CI 가 느린 것이 아니라 GitHub 에 묻지 못한 것이다
+            return ("skip", f"CI 상태 확인 불가 ({CI_WAIT_MIN}분) · gh-token 확인")
         return ("skip", f"CI 대기 시간 초과 ({CI_WAIT_MIN}분)")
     return "wait"
 
@@ -407,19 +433,16 @@ def precheck(name, st, first=False):
 
 
 def tick(name, st, cfg):
+    s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
+    d = c.read_json(dstate_path(name), {}) or {}
+    run = d.pop("running", None)
+    if run:                 # 관찰 모드 스택도 손으로 배포하다 꺼졌을 수 있으니 mode 보다 먼저 본다
+        interrupted(name, st, d, s, run)
     if c.stack_mode(cfg, st) != "enforce":
         return
-    s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
     tip = s.get("tip")
     if not tip or not c.SHA_RE.match(tip):
         return
-    d = c.read_json(dstate_path(name), {}) or {}
-    if d.pop("running", None):
-        # 배포 도중 꺼졌다(재부팅 등). 같은 커밋을 저절로 다시 돌리지 않는다.
-        r_tip = d.get("attempt")
-        c.emit("deploy_failed", "critical", f"{name} 배포 중단",
-               "배포가 중간에 멈췄습니다. 직접 다시 배포해야 합니다.", stack=name, commit=r_tip)
-        c.write_json(dstate_path(name), d)
     old = current_deployed(st, d)
     retry = f"{c.STATE}/deploy/{name}.retry"
     if os.path.exists(retry):

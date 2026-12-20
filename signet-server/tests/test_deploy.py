@@ -161,6 +161,65 @@ class DeployTest(unittest.TestCase):
         d = self.tick()
         self.assertEqual((d["result"], d["deployed_commit"]), ("skipped", b))
 
+    def test_ci_unknown_says_so(self):
+        """GitHub 에 묻지 못해 건너뛴 것은 'CI 가 느려서'와 구별해 적는다."""
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.commit({"a.txt": "2"})
+        self.st["ci_workflow"] = "ci.yml"
+        self.addCleanup(setattr, c, "ci_workflow_state", c.ci_workflow_state)
+        c.ci_workflow_state = lambda repo, wf, sha: "unknown"
+        d = self.tick()
+        self.assertEqual((d.get("result"), d["waiting"]["ci"]), (None, "unknown"))
+        d["waiting"]["since"] -= (deploy.CI_WAIT_MIN + 1) * 60
+        c.write_json(deploy.dstate_path("s"), d)
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("skipped", a))
+        self.assertIn("gh-token", d["reason"])
+
+    def test_interrupted_deploy(self):
+        """배포 도중 꺼진 스택: 실패로 남고, 저절로 다시 돌지 않고, 재배포 요청은 통한다."""
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        b = self.commit({"a.txt": "2"})
+        self.assertEqual(self.tick()["result"], "succeeded")          # 직전 결과가 성공인 상태에서
+        e = self.commit({"a.txt": "3"})
+        d = c.read_json(deploy.dstate_path("s"))
+        d.update({"attempt": e, "running": {"id": "1700000000-s", "commit": e,
+                                            "started_at": "2026-01-01T00:00:00Z"}})
+        c.write_json(deploy.dstate_path("s"), d)                      # 배포를 시작한 뒤 서버가 꺼진 모습
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d["deployed_commit"], d.get("running")),
+                         ("failed", "중단", b, None))
+        recs = [json.loads(l) for l in open(f"{c.STATE}/deploys.jsonl")]
+        self.assertEqual((recs[-1]["id"], recs[-1]["commit"], recs[-1]["result"], recs[-1]["started_at"]),
+                         ("1700000000-s", e, "failed", "2026-01-01T00:00:00Z"))
+        self.assertEqual(self.events()[-1], "deploy_failed")
+        self.assertIn("멈췄습니다", open(f"{c.STATE}/deploy-logs/1700000000-s.log").read())
+        self.tick()                                                   # 저절로 다시 돌리지 않는다
+        self.assertEqual(len(open(f"{c.STATE}/deploys.jsonl").readlines()), len(recs))
+        open(f"{c.STATE}/deploy/s.retry", "w").close()                # 앱의 재배포 요청
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", e))
+        self.assertEqual(open(f"{self.d}/dest/ran.txt").read(), "3")
+
+    def test_interrupted_without_commit(self):
+        """무엇을 배포하던 중인지 알 수 없으면 표시만 지우고 평소대로 이어 간다."""
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a, "running": True})
+        d = self.tick()
+        self.assertEqual((d.get("running"), d.get("result")), (None, None))
+        self.assertEqual(self.events(), [])
+
+    def test_interrupted_manual_deploy_in_observe(self):
+        """관찰 모드 스택을 손으로 배포하다 꺼진 것도 '배포 중'으로 남지 않는다."""
+        a = self.commit({"a.txt": "1"})
+        self.st["mode"] = "observe"
+        c.write_json(deploy.dstate_path("s"), {"attempt": a, "running": {"id": "1700000001-s", "commit": a}})
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d.get("running")), ("failed", "중단", None))
+        self.assertFalse(os.path.exists(f"{self.d}/dest/a.txt"))      # 관찰 모드라 배포는 하지 않는다
+
 
 if __name__ == "__main__":
     unittest.main()

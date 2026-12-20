@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from http.server import ThreadingHTTPServer
 
@@ -35,12 +36,14 @@ class AccountsTest(unittest.TestCase):
         self.srv.server_close()
         self.tmp.cleanup()
 
-    def post(self, path, body=None, auth=None, raw=None):
+    def post(self, path, body=None, auth=None, raw=None, xff=None):
         h = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=10)
         data = raw if raw is not None else json.dumps(body or {}).encode()
         hd = {"Content-Type": "application/json"}
         if auth:
             hd["Authorization"] = f"Bearer {auth}"
+        if xff:
+            hd["X-Forwarded-For"] = xff
         h.request("POST", f"/ops/v1{path}", data, hd)
         r = h.getresponse()
         res = r.status, json.loads(r.read() or b"{}")
@@ -243,6 +246,53 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(codes, [401] * serve.FAIL_IP + [429])
         self.assertEqual(self.post("/signers", dict(b, password=PW))[0], 429)   # 맞는 비밀번호도 막힌다
         self.assertEqual(self.dropped(), [])
+
+    def test_throttle_by_forwarded_address(self):
+        """프록시(여기서는 127.0.0.1)가 붙인 주소별로 센다. IPv6 는 /64 단위로 묶는다."""
+        admin.add_account("alice", PW)
+        b = {"username": "alice", "password": "wrong password", "name": "pc", "public_key": KEY}
+        for i in range(serve.FAIL_IP):
+            self.assertEqual(self.post("/signers", b, xff=f"2001:4860:4860::{i + 1}")[0], 401)
+        self.assertEqual(self.post("/signers", b, xff="2001:4860:4860::ffff")[0], 429)     # 같은 /64
+        self.assertEqual(self.post("/signers", b, xff="2001:4860:4860:1::1")[0], 401)      # 다른 /64
+        self.assertEqual(self.post("/signers", b, xff="2001:4860:4860::1, 8.8.8.8")[0], 401)   # 마지막 값을 본다
+        self.assertEqual(sorted(k for k in serve._fails if k.startswith("ip:")),
+                         ["ip:2001:4860:4860:1::/64", "ip:2001:4860:4860::/64", "ip:8.8.8.8"])
+
+    def test_forwarded_header_only_from_proxy(self):
+        """X-Forwarded-For 는 바로 붙은 쪽이 프록시일 수 있는 주소일 때만 믿는다."""
+        def peer(direct, xff=None):
+            return serve.H.peer(types.SimpleNamespace(
+                client_address=(direct, 1), headers={"X-Forwarded-For": xff} if xff else {}))
+        self.assertEqual(peer("127.0.0.1", "8.8.8.8"), "8.8.8.8")
+        self.assertEqual(peer("172.17.0.2", "1.1.1.1, 8.8.8.8"), "8.8.8.8")
+        self.assertEqual(peer("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(peer("9.9.9.9", "8.8.8.8"), "9.9.9.9")             # 바깥에서 곧바로 온 요청
+        self.assertEqual(peer("2001:4860:4860::8888", "8.8.8.8"), "2001:4860:4860::8888")
+        self.assertEqual(peer("::ffff:9.9.9.9", "8.8.8.8"), "9.9.9.9")      # IPv4 를 감싼 IPv6
+        self.assertEqual(peer("127.0.0.1", "1.2.3.4; rm -rf"), "?")         # 주소가 아닌 값은 기록에 남기지 않는다
+        self.assertEqual(serve.rate_key("?"), "ip:?")
+        self.assertEqual(serve.rate_key("::ffff:9.9.9.9"), "ip:9.9.9.9")
+
+    def test_throttle_full_table_refuses(self):
+        """세는 표가 가득 차면 처음 보는 쪽의 시도는 받지 않는다. 세지 못한 채 통과시키지 않는다."""
+        admin.add_account("alice", PW)
+        b = {"username": "alice", "password": PW, "name": "pc", "public_key": KEY}
+        self.addCleanup(setattr, serve, "FAIL_KEYS", serve.FAIL_KEYS)
+        serve.FAIL_KEYS = 8
+        now = time.time()
+        serve._fails.update({f"ip:10.0.0.{i}": [now] for i in range(8)})
+        self.assertEqual(self.post("/signers", b)[0], 429)                  # 맞는 비밀번호여도
+        self.assertEqual(self.dropped(), [])
+        serve._fails.update({"ip:127.0.0.1": [now], "acct:alice": [now]})   # 이미 세고 있는 쪽은
+        self.assertEqual(self.post("/signers", dict(b, password="wrong password"))[0], 401)
+        self.assertEqual(len(serve._fails["ip:127.0.0.1"]), 2)              # 가득 차도 계속 세고
+        self.assertEqual(self.post("/signers", b)[0], 202)                  # 한도 안이면 받는다
+        serve._fails.update({f"ip:10.0.1.{i}": [now - serve.FAIL_WINDOW - 1] for i in range(8)})
+        serve._fails.pop("ip:127.0.0.1")
+        for i in range(8):
+            serve._fails.pop(f"ip:10.0.0.{i}")
+        self.assertEqual(self.post("/signers", b)[0], 202)                  # 시간이 지난 기록은 자리를 비운다
 
 
 if __name__ == "__main__":

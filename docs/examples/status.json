@@ -173,6 +173,10 @@
       "state": "idle"
     }
   ],
+  "github": {
+    "token": "ok",
+    "since": "2026-12-19T06:22:06Z"
+  },
   "containers": {
     "running": 17,
     "total": 18,

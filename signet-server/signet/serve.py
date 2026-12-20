@@ -10,6 +10,7 @@ import base64
 import secrets
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import os
@@ -32,13 +33,13 @@ _waiting = threading.BoundedSemaphore(MAX_STREAMS)
 
 SESSION_TTL, SESSION_MAX = 600, 8
 FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
+FAIL_KEYS = 4096      # 틀린 시도를 세는 주소·계정의 한도
 KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})$")
 SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
-IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}$")
 _lock = threading.Lock()
 _sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지). 메모리에만 둔다 — 다시 뜨면 사라진다
 _fails = {}           # "ip:…" / "acct:…" → [실패 시각]
@@ -52,15 +53,37 @@ def throttled(*keys):
             _fails[k] = [t for t in _fails[k] if now - t < FAIL_WINDOW]
             if not _fails[k]:
                 del _fails[k]
+        if len(_fails) >= FAIL_KEYS and any(k not in _fails for k in keys):
+            return True       # 표가 가득 차서 더 셀 수 없다. 세지 못하는 시도는 받지 않는다
         return any(len(_fails.get(k, [])) >= (FAIL_IP if k.startswith("ip:") else FAIL_ACCOUNT)
                    for k in keys)
 
 
 def note_fail(*keys):
+    now = time.time()
     with _lock:
-        if len(_fails) < 4096:
-            for k in keys:
-                _fails.setdefault(k, []).append(time.time())
+        for k in keys:                # 이미 세고 있는 쪽은 표가 가득 차도 계속 센다
+            if k in _fails or len(_fails) < FAIL_KEYS:
+                _fails.setdefault(k, []).append(now)
+
+
+def addr(text):
+    """주소 문자열을 읽는다. IPv4 를 감싼 IPv6(::ffff:1.2.3.4)는 IPv4 로 본다. 주소가 아니면 None."""
+    try:
+        a = ipaddress.ip_address(text.strip())
+    except (ValueError, AttributeError):
+        return None
+    return (a.ipv4_mapped or a) if a.version == 6 else a
+
+
+def rate_key(ip):
+    """시도 횟수를 세는 단위. IPv6 는 회선 하나가 /64 를 통째로 쓰므로 그 단위로 묶는다."""
+    a = addr(ip)
+    if a is None:
+        return "ip:?"
+    if a.version == 6:
+        return f"ip:{ipaddress.IPv6Network((int(a) >> 64 << 64, 64))}"
+    return f"ip:{a}"
 
 
 def drop(obj):
@@ -144,8 +167,8 @@ class H(BaseHTTPRequestHandler):
     timeout = 40
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s %s\n" % (self.headers.get("X-Forwarded-For", "-") if
-                                      getattr(self, "headers", None) else "-", fmt % args))
+        sys.stderr.write("%s %s\n" % (self.peer() if getattr(self, "headers", None) else "-",
+                                      fmt % args))
 
     def send(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode()
@@ -173,10 +196,19 @@ class H(BaseHTTPRequestHandler):
     # ── 계정이 필요한 요청 ──
 
     def peer(self):
-        """요청한 쪽 주소. 앞에 프록시가 있으면 그 프록시가 붙인 마지막 값."""
-        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
-        ip = xff or self.client_address[0]
-        return ip if IP_RE.match(ip) else "?"
+        """요청한 쪽 주소.
+
+        바로 붙은 쪽이 프록시일 수 있는 주소(이 서버 자신이나 사설 대역)일 때만 그쪽이 붙인
+        X-Forwarded-For 의 마지막 값을 쓴다. 바깥에서 곧바로 온 요청이 적어 보낸 값은 믿지 않는다.
+        """
+        direct = addr(self.client_address[0])
+        if direct is None:
+            return "?"
+        xff = self.headers.get("X-Forwarded-For")
+        if xff and (direct.is_loopback or direct.is_private):
+            fwd = addr(xff.split(",")[-1])
+            return str(fwd) if fwd else "?"
+        return str(direct)
 
     def body(self):
         try:
@@ -195,7 +227,7 @@ class H(BaseHTTPRequestHandler):
         """계정 확인. OTP 는 켠 계정에만 묻는다. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
         ip = self.peer()
         name = b.get("username") if isinstance(b.get("username"), str) else ""
-        keys = (f"ip:{ip}", f"acct:{name[:32]}")
+        keys = (rate_key(ip), f"acct:{name[:32]}")
         if throttled(*keys):
             self.send_response(429)
             self.send_header("Retry-After", str(FAIL_WINDOW))

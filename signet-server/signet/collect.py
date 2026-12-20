@@ -224,11 +224,22 @@ def stacks(cfg, prev):
     return res
 
 
+def gh_probe():
+    """토큰이 아직 통하는지 몇 시간에 한 번 물어본다. 만료를 다음 push 전에 알리려는 것이다."""
+    if not os.path.exists(c.GH_TOKEN_FILE):
+        return
+    _, fresh = c.cache_get("gh_probe", 6 * 3600)
+    if not fresh:
+        c.gh_get("user")                  # 결과는 gh_get 이 적어 둔다
+        c.cache_put("gh_probe", True)
+
+
 def main():
     cfg = c.load_config()
     os.makedirs(c.STATE, mode=0o750, exist_ok=True)
     prev = c.read_json(f"{c.STATE}/status.json", {}) or {}
     first = not prev
+    gh_probe()
 
     st = {
         "generated_at": c.now(),
@@ -240,6 +251,7 @@ def main():
             "templates": ["compose"],
         },
         "stacks": stacks(cfg, prev),
+        "github": c.gh_status(),                    # 토큰을 두지 않았으면 None
         "containers": containers(),
         "host": {
             "disk": disks(cfg),

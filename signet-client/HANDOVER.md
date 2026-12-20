@@ -308,7 +308,7 @@ curl.exe -s -X POST -H "Content-Type: application/json" -d $body https://example
 | 400 | `bad_request`, `invalid_name`, `invalid_key`, `invalid_repo`, `invalid_branch` | 입력 확인 |
 | 404 | `not_found` | 없는 경로, 없는 배포 id, 또는 서버에서 요청 창구가 꺼짐 |
 | 405 | (본문 없음) | 허용되지 않은 메서드 |
-| 429 | `rate_limited` | `Retry-After: 600` — 같은 주소에서 10분에 10번 틀림 |
+| 429 | `rate_limited` | `Retry-After: 600` — 같은 주소에서 10분에 5번 틀림 |
 | 500 / 503 | `unavailable` / `not_ready` | 잠시 뒤 다시 |
 
 ### 9.4 조회 응답의 뼈대

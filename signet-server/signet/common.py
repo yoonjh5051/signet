@@ -169,22 +169,82 @@ GH_TOKEN_FILE = f"{ETC}/gh-token"   # fine-grained PAT, Actions 읽기 전용 (r
 
 
 def gh_get(path):
-    """GitHub API 를 읽기 전용 토큰으로 조회한다. 실패하면 None."""
+    """GitHub API 를 읽기 전용 토큰으로 조회한다. 실패하면 None.
+
+    토큰이 거부되면(만료·폐기) 그 사실을 적어 두고 사건으로 알린다(gh_note).
+    네트워크 오류나 권한 밖의 요청(403·404)은 토큰 탓인지 알 수 없으므로 적지 않는다.
+    """
+    import urllib.error
     import urllib.request
     try:
         with open(GH_TOKEN_FILE, encoding="ascii") as f:
-            token = f.read().strip()
-        if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
-            return None
-        req = urllib.request.Request(
-            "https://api.github.com/" + path,
-            headers={"Authorization": f"Bearer {token}", "User-Agent": "signet-server",
-                     "Accept": "application/vnd.github+json",
-                     "X-GitHub-Api-Version": "2022-11-28"})
+            token = f.read(4096).strip()
+    except OSError:
+        return None                       # 토큰을 두지 않은 서버
+    except ValueError:
+        token = "?"                       # 글자부터 토큰이 아니다
+    if not token:
+        return None                       # 파일만 만들어 두고 아직 토큰을 넣지 않았다
+    if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
+        gh_note("invalid")
+        return None
+    req = urllib.request.Request(
+        "https://api.github.com/" + path,
+        headers={"Authorization": f"Bearer {token}", "User-Agent": "signet-server",
+                 "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28"})
+    try:
         with urllib.request.urlopen(req, timeout=20) as r:
-            return json.loads(r.read(2_000_000))
+            body = r.read(2_000_000)
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            gh_note("rejected")
+        return None
     except (OSError, ValueError):
         return None
+    gh_note("ok")
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
+
+
+def gh_health_path():
+    return f"{STATE}/.gh.json"
+
+
+def gh_note(state):
+    """토큰의 상태(ok | rejected | invalid)를 적는다. 달라졌을 때만 쓰고, 그때만 사건을 낸다."""
+    path = gh_health_path()
+    try:
+        if (read_json(path) or {}).get("token") == state:
+            return
+        with Lock("gh"):                  # 여러 부품이 같은 때에 알아채도 사건은 한 번만
+            was = (read_json(path) or {}).get("token")
+            if was == state:
+                return
+            if state == "rejected":
+                emit("gh_token_rejected", "warning", "GitHub 토큰 거부됨",
+                     "토큰이 만료됐거나 폐기됐습니다. 새 토큰을 넣기 전까지 "
+                     "CI 통과를 기다리는 스택은 배포되지 않습니다.")
+            elif state == "invalid":
+                emit("gh_token_rejected", "warning", "GitHub 토큰 형식 오류",
+                     "gh-token 파일의 내용이 토큰 형식이 아닙니다. 토큰 한 줄만 들어 있어야 합니다.")
+            elif was:
+                emit("gh_token_ok", "info", "GitHub 토큰 정상", "토큰이 다시 통합니다.")
+            write_json(path, {"token": state, "since": now()}, 0o600)
+    except OSError:
+        return                # 기록할 수 없는 자리에서 불렸다. 조회 결과에는 영향을 주지 않는다
+
+
+def gh_status():
+    """/status 에 싣는 토큰 상태. 토큰을 두지 않았거나 아직 써 본 적이 없으면 None."""
+    if not os.path.exists(GH_TOKEN_FILE):
+        return None
+    h = read_json(gh_health_path()) or {}
+    if h.get("token") not in ("ok", "rejected", "invalid"):
+        return None
+    return {"token": h["token"], "since": h.get("since")}
 
 
 def ci_workflow_state(repo, workflow, sha):

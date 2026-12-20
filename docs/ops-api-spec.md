@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.7, 2026-12-20)
+# signet 운영 창구 — 인터페이스 (v0.7.1, 2026-12-20)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -97,6 +97,7 @@
 | `stacks[].last_deploy` | 객체/null | `{id, commit, result, failed_step, reason, finished_at}` — signet 의 마지막 판정 |
 | `stacks[].deploying` | bool | 지금 배포 중 |
 | `stacks[].waiting_ci` | 문자열/null | CI 를 기다리는 중이면 그 상태(`pending`/`none`/`unknown`) |
+| `github` | 객체/null | 서버의 GitHub 토큰 상태 `{token, since}`. `token` 은 `ok` / `rejected`(만료·폐기) / `invalid`(파일 내용이 토큰이 아님). 토큰을 두지 않았거나 아직 써 본 적이 없으면 `null`. 없는 필드로 와도(옛 서버) `null` 로 본다 |
 | `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
 | `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
 | `host.updates` | 숫자 또는 `null` | 1시간마다 갱신 |
@@ -230,7 +231,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `stack_rejected` | warning | | 스택 요청 거부 — `detail` 에 사유 |
 | `deploy_started` | info | `stack`, `commit`, `deploy_id` | signet 이 배포를 시작 |
 | `deploy_succeeded` | info | `stack`, `commit`, `deploy_id` | 배포 완료 |
-| `deploy_failed` | critical | `stack`, `commit`, `deploy_id` | 배포 단계 실패 — `detail` 앞머리에 사유 |
+| `deploy_failed` | critical | `stack`, `commit`, `deploy_id` | 배포 단계 실패 — `detail` 앞머리에 사유. 배포 도중 서버가 꺼졌으면 제목이 `배포 중단`, 기록의 `failed_step` 이 `중단` |
 | `deploy_rejected` | critical | `stack`, `commit`, `deploy_id` | 서명·이력 조건에 걸려 배포하지 않음 |
 | `deploy_skipped` | warning/info | `stack`, `commit`, `deploy_id` | CI 실패·시간 초과(warning), CI 대상 아닌 변경(info) |
 | `container_unhealthy` | warning | `container` | 컨테이너가 비정상·재시작 반복 |
@@ -251,6 +252,8 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
+| `gh_token_rejected` | warning | — | GitHub 이 서버의 토큰을 거부함(만료·폐기) 또는 토큰 파일 형식 오류. 상태가 바뀔 때 한 번 |
+| `gh_token_ok` | info | — | 거부되던 토큰이 다시 통함 |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
 
 나중에 추가: `deploy_started`, `deploy_succeeded`, `deploy_failed`. **모르는 `type` 은 `title` 과 `detail` 을 그대로 보여 주면 된다.**
@@ -291,7 +294,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
 | 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
-| 429 | `{"error": "rate_limited"}` + `Retry-After: 600` | 같은 주소에서 10분에 10번 틀림. 10분 뒤에 |
+| 429 | `{"error": "rate_limited"}` + `Retry-After: 600` | 같은 주소에서 10분에 5번(계정당 20번) 틀림, 또는 서버가 시도를 더 셀 수 없음. 10분 뒤에 |
 | 404 | `{"error": "not_found"}` | 서버에서 등록 창구가 꺼져 있음 |
 | 500 | `{"error": "unavailable"}` | 잠시 뒤 다시 |
 
@@ -554,3 +557,5 @@ v0.2 (v0.1 초안 대비):
 v0.6: 계정을 signet 에 둘 수 있다(`signet add-account`, `signet set-otp`, 또는 직접 만든 관리 화면). 그러면 5·6절의 `POST` 를 창구가 직접 받는다. 요청·응답 형식은 그대로다. 사건 `account_added`·`account_changed`·`account_removed` 추가. 요청 파일과 키 등록 사건의 설명에 계정 이름이 붙는다.
 
 v0.7: OTP 는 선택이다. OTP 를 켜지 않은 계정도 로그인해서 스택을 관리할 수 있다. `otp_setup_required`(403)는 더 이상 나오지 않는다. OTP 를 켠 계정은 지금처럼 코드를 확인한다.
+
+v0.7.1: 요청·응답 형식은 그대로다. `/status` 에 `github`(토큰 상태), 사건 `gh_token_rejected`·`gh_token_ok` 추가. 배포 도중 서버가 꺼진 스택은 `pending` 으로 남지 않고 `failed`(`failed_step` = `중단`)가 되어 6.9 의 재배포 요청이 통한다. GitHub 에 CI 결과를 묻지 못해 건너뛴 배포의 `reason` 은 `CI 상태 확인 불가 (60분) · gh-token 확인`. 틀린 시도는 IPv6 를 `/64` 단위로 세고, 429 의 조건을 실제 값(주소당 5번)으로 바로잡았다.
