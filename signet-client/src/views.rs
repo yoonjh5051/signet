@@ -7,6 +7,7 @@ use signet::settings::ThemeMode;
 use signet::{paths, settings};
 
 use crate::app::{Action, App, Conn, DeployLogView, LogState, RegStatus, ScrollId, View};
+use crate::net::StackOp;
 use crate::gfx::{font, glyph, Align, Btn, Color, Rect, Tone, Ui};
 
 const LIST_W: f32 = 322.0;
@@ -174,6 +175,8 @@ fn state_label(s: StackState) -> (&'static str, Tone) {
         StackState::Rejected => ("배포 거부됨", Tone::Danger),
         StackState::Skipped => ("배포 건너뜀", Tone::Warn),
         StackState::WaitingRepo => ("저장소 대기", Tone::Warn),
+        StackState::Paused => ("일시정지", Tone::Warn),
+        StackState::WaitingApproval => ("승인 대기", Tone::Warn),
         StackState::Unknown => ("알 수 없음", Tone::Neutral),
     }
 }
@@ -184,7 +187,7 @@ fn stack_state(s: &Stack) -> (&'static str, Tone) {
         return ("배포 중", Tone::Accent);
     }
     match s.state {
-        StackState::Deploying | StackState::Failed | StackState::Rejected | StackState::Skipped | StackState::WaitingRepo => state_label(s.state),
+        StackState::Deploying | StackState::Failed | StackState::Rejected | StackState::Skipped | StackState::WaitingRepo | StackState::Paused | StackState::WaitingApproval => state_label(s.state),
         _ if s.waiting_ci.is_some() => ("CI 대기", Tone::Accent),
         _ if s.in_sync => ("최신", Tone::Neutral),
         other => state_label(other),
@@ -706,10 +709,16 @@ fn deploy_log_pane(ui: &mut Ui, app: &App, lv: &DeployLogView, r: Rect) {
 }
 
 fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32, w: f32) -> f32 {
-    let (sig_text, sig_tone) = sig_label(s.signature.status);
+    let (mut sig_text, sig_tone) = sig_label(s.signature.status);
+    // 키는 등록돼 있지만 이 스택에 허락되지 않은 서명자다 (v0.10). "허용되지 않은 키"와는 다른 일이다.
+    if s.signature.status == SigStatus::Untrusted && s.signature.note.is_some() {
+        sig_text = "허락되지 않은 서명자";
+    }
     y = header(ui, x, y, w, glyph::PACKAGE, sig_tone, &s.name, &format!("{} · {}", s.repo.as_deref().unwrap_or("?"), s.branch.as_deref().unwrap_or("?")));
     let (st_text, st_tone) = if s.deploying {
         ("배포 중", Tone::Accent)
+    } else if matches!(s.state, StackState::Paused | StackState::WaitingApproval) {
+        state_label(s.state)
     } else if s.waiting_ci.is_some() {
         ("CI 대기", Tone::Accent)
     } else {
@@ -736,10 +745,49 @@ fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32, w: f32) -
             y += 26.0 + 24.0;
         }
     }
-    // 실패했거나 건너뛴 마지막 커밋은 한 번 더 시도하게 할 수 있다. 서명 때문에 거부된 것은 다시 시도하지 않는다.
+    let controls = app.has_controls();
+    let open = |op: StackOp| Action::StackOpOpen(op, s.name.clone());
+    // 관리자의 승인을 기다리는 배포 (v0.10). 승인은 서버가 기다리는 그 커밋 하나에 대한 것이다.
+    if let Some(ap) = s.approval.as_ref().filter(|a| a.pending_commit().is_some()) {
+        let who = match ap.approvers.as_deref().filter(|a| !a.is_empty()) {
+            Some(list) => list.join(", "),
+            None => "admin 계정".to_string(),
+        };
+        let since = ap.since.as_deref().map(|t| format!(" · {}", fmt_relative_str(t))).unwrap_or_default();
+        y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &format!("승인 대기 · {}{since} · 승인자 {who}", short_hash(ap.commit.as_deref().unwrap_or(""))));
+        if controls {
+            let bw = ui.button_auto(x, y - 6.0, "승인…", Btn::Primary, open(StackOp::Approve), true);
+            ui.button_auto(x + bw + 8.0, y - 6.0, "거부…", Btn::Secondary, open(StackOp::Reject), true);
+            y += 26.0 + 24.0;
+        }
+    }
+    if let Some(p) = &s.paused {
+        let mut text = "배포 일시정지".to_string();
+        for part in [p.reason.as_deref(), p.by.as_deref()].into_iter().flatten().filter(|v| !v.trim().is_empty()) {
+            text.push_str(&format!(" · {part}"));
+        }
+        if let Some(at) = &p.at {
+            text.push_str(&format!(" · {}", fmt_relative_str(at)));
+        }
+        y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &text);
+    }
+    // 스택에 보내는 요청. 실패했거나 건너뛴 마지막 커밋은 한 번 더 시도하게 할 수 있다(서명 때문에 거부된 것은 아니다).
+    // 일시정지·재개·되돌리기는 0.10 서버부터 받는다. 배포하는 스택(enforce)에만 뜻이 있다.
+    let mut bx = x;
     if app.remote_stacks().is_some() && !s.deploying && s.last_deploy.as_ref().is_some_and(|d| matches!(d.result, DeployResult::Failed | DeployResult::Skipped)) {
-        let bw = ui.button_auto(x, y - 6.0, "재배포…", Btn::Secondary, Action::StackRedeployOpen(s.name.clone()), true);
-        ui.text(Rect::new(x + bw + 14.0, y - 6.0, w - bw - 14.0, 32.0), "마지막 커밋의 배포를 한 번 더 시도합니다.", font(12.5), ui.t.text2);
+        bx += ui.button_auto(bx, y - 6.0, "재배포…", Btn::Secondary, Action::StackRedeployOpen(s.name.clone()), true) + 8.0;
+    }
+    if controls && s.mode == Mode::Enforce {
+        if s.paused.is_some() {
+            bx += ui.button_auto(bx, y - 6.0, "재개…", Btn::Secondary, open(StackOp::Resume), true) + 8.0;
+        } else {
+            bx += ui.button_auto(bx, y - 6.0, "일시정지…", Btn::Secondary, open(StackOp::Pause), true) + 8.0;
+        }
+        if app.status.as_ref().is_some_and(|st| st.remote_rollback) && !s.rollback_to.is_empty() && !s.deploying {
+            bx += ui.button_auto(bx, y - 6.0, "되돌리기…", Btn::Secondary, open(StackOp::Rollback), true) + 8.0;
+        }
+    }
+    if bx > x {
         y += 26.0 + 24.0;
     }
     // 저장소의 signet.config.toml 로 연 주소. 서버가 준 값이라 https 주소로 쓸 수 있는 것만 링크로 보여 준다.
@@ -788,6 +836,13 @@ fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32, w: f32) -
             SigKind::Unknown => "알 수 없음",
         }));
     }
+    // 서명은 유효하지만 이 스택에 허락되지 않은 서명자일 때 서버가 적어 주는 까닭 (v0.10).
+    if let Some(note) = &s.signature.note {
+        sig.push(f("판정", note.clone()).wrap());
+    }
+    if let Some(list) = s.signers.as_deref().filter(|l| !l.is_empty()) {
+        sig.push(f("허락된 서명자", list.join(", ")).wrap());
+    }
     y = group(ui, x, y, w, Some("서명"), &sig);
 
     let mut dep = vec![match &s.deployed_commit {
@@ -814,6 +869,15 @@ fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32, w: f32) -
     }
     if s.managed {
         dep.push(f("등록", "앱에서 추가한 스택"));
+    }
+    if let Some(g) = &s.group {
+        dep.push(f("묶음", g.clone()));
+    }
+    if let Some(ap) = &s.approval {
+        dep.push(f("승인", match ap.approvers.as_deref().filter(|a| !a.is_empty()) {
+            Some(list) => format!("받음 · 승인자 {}", list.join(", ")),
+            None => "받음 · 승인자 admin 계정".to_string(),
+        }));
     }
     y = group(ui, x, y, w, Some("배포"), &dep);
 
@@ -847,6 +911,18 @@ fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32, w: f32) -
             }
             if d.manual {
                 last.push(f("실행", "서버에서 직접 실행한 배포"));
+            }
+            if let Some(by) = &d.approved_by {
+                let via = match d.approved_via.as_deref() {
+                    Some("session") => " · 앱",
+                    Some("web") => " · 웹",
+                    Some("server") => " · 서버 명령",
+                    _ => "",
+                };
+                last.push(f("승인", format!("{by}{via}")));
+            }
+            if d.rollback {
+                last.push(f("되돌리기", d.rollback_by.clone().unwrap_or_else(|| "이전 배포본으로 되돌림".into())).wrap());
             }
         }
         y = group(ui, x, y, w, Some("마지막 배포"), &last);

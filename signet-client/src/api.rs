@@ -35,7 +35,7 @@ open_enum!(Mode { Observe, Enforce });
 open_enum!(SigStatus { Valid, Untrusted, None });
 open_enum!(SigKind { Ssh, Pgp });
 open_enum!(CiState { Passed, Failed, Pending, None });
-open_enum!(StackState { Idle, Pending, Deploying, Failed, Rejected, Skipped, WaitingRepo });
+open_enum!(StackState { Idle, Pending, Deploying, Failed, Rejected, Skipped, WaitingRepo, Paused, WaitingApproval });
 open_enum!(UpsStatus { Online, OnBattery });
 open_enum!(BackupResult { Ok, Stale });
 open_enum!(Severity { Info, Warning, Critical });
@@ -46,6 +46,13 @@ open_enum!(DeployResult { Observed, Succeeded, Failed, Rejected, Skipped });
 pub struct Status {
     pub generated_at: Option<String>,
     pub server_version: Option<ServerVersion>,
+    /// 서버마다 고정된 식별자 (v0.10). 설치할 때 만든 값이다.
+    pub server_id: Option<String>,
+    /// 서버 설정에 적은 표시용 이름 (v0.10).
+    pub server_name: Option<String>,
+    /// 이 서버가 원격 되돌리기를 받는지 (v0.10).
+    #[serde(deserialize_with = "nd")]
+    pub remote_rollback: bool,
     #[serde(deserialize_with = "nd")]
     pub mode: Mode,
     /// 앱에서 스택을 추가·제외할 수 있는지와 그 범위 (v0.5).
@@ -59,6 +66,22 @@ pub struct Status {
     pub backups: BTreeMap<String, Backup>,
 }
 
+impl Status {
+    /// 일시정지·승인·되돌리기 요청을 받는 서버인가 (0.10 부터).
+    /// 예전 서버에는 그 단추를 내놓지 않는다.
+    pub fn has_controls(&self) -> bool {
+        self.server_version.as_ref().and_then(|v| v.version.as_deref()).and_then(parse_version).is_some_and(|v| v >= (0, 10))
+    }
+}
+
+/// `"0.10.0"` → `(0, 10)`. 앞의 두 숫자만 본다.
+fn parse_version(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.trim().trim_start_matches('v').split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
 /// 원격 스택 추가 설정. 범위는 서버가 정하고 앱은 보여 주기만 한다.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -67,6 +90,9 @@ pub struct RemoteStacks {
     pub enabled: bool,
     /// 추가할 수 있는 저장소의 소유자.
     pub owner: Option<String>,
+    /// 토큰 주인과 서버 설정에 적은 조직 전체 (v0.10).
+    #[serde(deserialize_with = "nd")]
+    pub owners: Vec<String>,
     #[serde(deserialize_with = "nd")]
     pub templates: Vec<String>,
 }
@@ -74,6 +100,8 @@ pub struct RemoteStacks {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct ServerVersion {
+    /// `"0.10.0"` 같은 버전 (v0.9).
+    pub version: Option<String>,
     pub commit: Option<String>,
     #[serde(deserialize_with = "nd")]
     pub dirty: bool,
@@ -119,6 +147,66 @@ pub struct Stack {
     /// 이 스택이 연 호스트 이름들.
     #[serde(deserialize_with = "nd")]
     pub hosts: Vec<String>,
+    /// 표시용 묶음 이름 (v0.10).
+    pub group: Option<String>,
+    /// 이 스택에 허락된 서명자. 없으면 제한이 없다 (v0.10).
+    pub signers: Option<Vec<String>>,
+    /// 일시정지한 스택이면 누가 언제 왜 멈췄는지 (v0.10).
+    pub paused: Option<Paused>,
+    /// 승인을 받는 스택이면 그 상태. 승인을 받지 않는 스택은 없다 (v0.10).
+    pub approval: Option<Approval>,
+    /// 되돌릴 수 있는 배포본, 최근 것부터. 원격 되돌리기를 켠 서버만 준다 (v0.10).
+    #[serde(deserialize_with = "nd")]
+    pub rollback_to: Vec<RollbackTarget>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Paused {
+    pub by: Option<String>,
+    pub at: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Approval {
+    #[serde(deserialize_with = "nd")]
+    pub required: bool,
+    /// `pending` / `approved` / `rejected`. 기다리는 것이 없으면 없다.
+    pub state: Option<String>,
+    pub commit: Option<String>,
+    pub since: Option<String>,
+    pub by: Option<String>,
+    /// 승인할 수 있는 계정. 없으면 `admin` 역할 전부다.
+    pub approvers: Option<Vec<String>>,
+}
+
+impl Approval {
+    /// 승인을 기다리는 커밋.
+    pub fn pending_commit(&self) -> Option<&str> {
+        self.commit.as_deref().filter(|_| self.state.as_deref() == Some("pending"))
+    }
+}
+
+/// 이 계정이 그 스택의 배포를 승인할 수 있는가 (명세 6.11).
+/// 승인자를 적어 둔 스택은 거기 있는 `deployer` 이상의 계정, 아니면 `admin` 이다.
+/// 역할을 모르면(예전 서버) 막지 않는다. 판단은 늘 서버가 한다.
+pub fn may_approve(approvers: Option<&[String]>, account: Option<&str>, role: Option<&str>) -> bool {
+    let Some(role) = role else { return true };
+    match approvers.filter(|a| !a.is_empty()) {
+        Some(list) => matches!(role, "deployer" | "admin") && account.is_some_and(|a| list.iter().any(|x| x == a)),
+        None => role == "admin",
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct RollbackTarget {
+    #[serde(deserialize_with = "nd")]
+    pub commit: String,
+    pub subject: Option<String>,
+    pub finished_at: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -142,6 +230,8 @@ pub struct Signature {
     pub principal: Option<String>,
     pub fingerprint: Option<String>,
     pub kind: Option<SigKind>,
+    /// 서명은 유효하지만 이 스택에 허락되지 않은 서명자일 때의 까닭 (v0.10).
+    pub note: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -243,6 +333,13 @@ pub struct Deploy {
     pub manual: bool,
     /// 배포 로그의 끝 60KB. `GET /deploys/{id}` 에만 붙고, 목록에는 없다 (v0.4).
     pub log: Option<String>,
+    /// 승인한 계정과 길(`session`·`web`·`server`). 승인을 받은 배포에만 있다 (v0.10).
+    pub approved_by: Option<String>,
+    pub approved_via: Option<String>,
+    /// 이전 배포본으로 되돌린 배포 (v0.10).
+    #[serde(deserialize_with = "nd")]
+    pub rollback: bool,
+    pub rollback_by: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -333,17 +430,56 @@ pub struct SessionRequest<'a> {
 pub struct SessionAccepted {
     pub session: Option<String>,
     pub expires_in: Option<u64>,
+    /// 로그인한 계정과 역할(`viewer`·`deployer`·`admin`) (v0.10).
+    pub account: Option<String>,
+    pub role: Option<String>,
+    /// 그 역할로 되는 일. 예전 서버는 주지 않는다: 그때는 전부 되는 것으로 본다.
+    pub can: Option<Can>,
 }
 
-/// `POST /stacks`, `/stacks/remove`, `/stacks/redeploy` 요청. 관리 세션으로 보낸다.
-/// 제외·재배포에는 `name` 만 보낸다.
-#[derive(Serialize)]
+/// 역할로 되는 일. 서버가 적지 않은 항목은 되는 것으로 본다. 판단은 늘 서버가 한다.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(default)]
+pub struct Can {
+    #[serde(deserialize_with = "nd_true")]
+    pub signer: bool,
+    #[serde(deserialize_with = "nd_true")]
+    pub redeploy: bool,
+    #[serde(deserialize_with = "nd_true")]
+    pub stacks: bool,
+}
+
+impl Default for Can {
+    fn default() -> Self {
+        Can { signer: true, redeploy: true, stacks: true }
+    }
+}
+
+/// `null` 이 오면 true 로 받는다.
+fn nd_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(d)?.unwrap_or(true))
+}
+
+/// 관리 세션으로 보내는 스택 요청. 요청마다 쓰는 항목만 채운다.
+///
+/// - `/stacks`: `name`, `repo`, `branch`
+/// - `/stacks/remove`, `/stacks/redeploy`, `/stacks/resume`: `name`
+/// - `/stacks/pause`: `name`, `reason`(선택)
+/// - `/stacks/rollback`: `name`, `commit`
+/// - `/deploys/approve`: `name`, `commit`, `action`(`approve`·`reject`)
+#[derive(Serialize, Default)]
 pub struct StackRequest<'a> {
     pub name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<&'a str>,
 }
 
 /// `GET /repos` — 서버 토큰 주인의 저장소·브랜치 목록.
@@ -510,7 +646,7 @@ mod tests {
         // 예전 서버의 응답에는 이 항목이 없다: 기능을 숨긴다.
         let old: Status = serde_json::from_str(r#"{"stacks":[]}"#).unwrap();
         assert!(!old.remote_stacks.enabled);
-        let rm = StackRequest { name: "myapp", repo: None, branch: None };
+        let rm = StackRequest { name: "myapp", ..Default::default() };
         assert_eq!(serde_json::to_string(&rm).unwrap(), r#"{"name":"myapp"}"#);
         let login = SessionRequest { username: "u", password: "p", otp: None };
         assert!(!serde_json::to_string(&login).unwrap().contains("otp"));
@@ -531,6 +667,94 @@ mod tests {
         let s: Status = serde_json::from_str(r#"{"stacks":[{"name":"shop","url":"https://shop.example.com","hosts":["shop.example.com","media.shop.example.com"]},{"name":"x","hosts":null}]}"#).unwrap();
         assert_eq!(s.stacks[0].hosts.len(), 2);
         assert!(s.stacks[1].url.is_none() && s.stacks[1].hosts.is_empty());
+    }
+
+    #[test]
+    fn v010_controls() {
+        let s: Status = serde_json::from_str(&example("status-approval.json")).unwrap();
+        assert!(s.remote_rollback);
+        let st = &s.stacks[0];
+        assert_eq!(st.state, StackState::WaitingApproval);
+        let ap = st.approval.as_ref().unwrap();
+        assert!(ap.required && ap.by.is_none());
+        assert_eq!(ap.pending_commit(), Some("41d07e3c1111111111111111111111111111111a"));
+        assert_eq!(ap.approvers.as_deref(), Some(&["alice".to_string()][..]));
+        assert_eq!(st.rollback_to.len(), 1);
+        assert!(st.rollback_to[0].commit.starts_with("9f2c1ab7") && st.rollback_to[0].subject.is_some());
+
+        let s: Status = serde_json::from_str(
+            r#"{"server_id":"0123456789abcdef0123456789abcdef","server_name":"web-1","server_version":{"version":"0.10.0"},
+                "remote_stacks":{"enabled":true,"owner":"octocat","owners":["octocat","acme"]},
+                "stacks":[{"name":"shop","state":"paused","group":"prod","signers":["alice"],
+                           "paused":{"by":"alice","at":"2026-12-21T02:10:04Z","reason":"DB 점검"},
+                           "approval":{"required":true,"state":"approved","commit":"aa","by":"alice","approvers":null},
+                           "signature":{"status":"untrusted","principal":"bob","note":"이 스택에 허락되지 않은 서명자"},
+                           "rollback_to":null},
+                          {"name":"old"}]}"#,
+        )
+        .unwrap();
+        assert!(s.has_controls() && !s.remote_rollback);
+        assert_eq!(s.server_name.as_deref(), Some("web-1"));
+        assert_eq!(s.remote_stacks.owners.len(), 2);
+        let st = &s.stacks[0];
+        assert_eq!(st.state, StackState::Paused);
+        assert_eq!(st.paused.as_ref().unwrap().reason.as_deref(), Some("DB 점검"));
+        // 이미 승인된 커밋은 기다리는 것이 아니다.
+        assert!(st.approval.as_ref().unwrap().pending_commit().is_none());
+        assert!(st.signature.note.is_some() && st.signature.principal.as_deref() == Some("bob"));
+        assert!(st.rollback_to.is_empty());
+        let old = &s.stacks[1];
+        assert!(old.paused.is_none() && old.approval.is_none() && old.signers.is_none() && old.group.is_none());
+
+        // 예전 서버: 버전이 없거나 0.9 면 새 단추를 내놓지 않는다.
+        for body in [r#"{"stacks":[]}"#, r#"{"server_version":{"version":"0.9.0"}}"#, r#"{"server_version":{"version":"?"}}"#] {
+            assert!(!serde_json::from_str::<Status>(body).unwrap().has_controls());
+        }
+        assert_eq!(parse_version("1.2.3"), Some((1, 2)));
+
+        let e: EventBatch = serde_json::from_str(&example("events-stack-paused.json")).unwrap();
+        assert_eq!(e.events[0].kind, "stack_paused");
+        assert_eq!(e.events[0].extra_str("account"), Some("alice"));
+        assert_eq!(e.events[1].kind, "stack_resumed");
+
+        let d: DeployList = serde_json::from_str(
+            r#"{"deploys":[{"id":"a","result":"succeeded","approved_by":"alice","approved_via":"session"},
+                           {"id":"b","result":"succeeded","rollback":true,"rollback_by":"198.51.100.7 · 계정 alice"},
+                           {"id":"c","result":"succeeded"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(d.deploys[0].approved_via.as_deref(), Some("session"));
+        assert!(d.deploys[1].rollback && !d.deploys[2].rollback && d.deploys[2].approved_by.is_none());
+    }
+
+    #[test]
+    fn v010_session_role() {
+        let a: SessionAccepted = serde_json::from_str(
+            r#"{"status":"ok","session":"sgs_x","expires_in":600,"account":"alice","role":"deployer",
+                "can":{"signer":true,"redeploy":true,"stacks":false}}"#,
+        )
+        .unwrap();
+        assert_eq!((a.account.as_deref(), a.role.as_deref()), (Some("alice"), Some("deployer")));
+        assert_eq!(a.can, Some(Can { signer: true, redeploy: true, stacks: false }));
+        // 예전 서버는 역할을 주지 않는다.
+        let old: SessionAccepted = serde_json::from_str(r#"{"status":"ok","session":"sgs_x","expires_in":600}"#).unwrap();
+        assert!(old.can.is_none() && old.role.is_none());
+        // 서버가 적지 않은 항목은 되는 것으로 본다.
+        let part: SessionAccepted = serde_json::from_str(r#"{"can":{"stacks":false,"redeploy":null}}"#).unwrap();
+        assert_eq!(part.can, Some(Can { signer: true, redeploy: true, stacks: false }));
+
+        let list = ["alice".to_string()];
+        assert!(may_approve(Some(&list), Some("alice"), Some("deployer")));
+        assert!(!may_approve(Some(&list), Some("alice"), Some("viewer")));
+        assert!(!may_approve(Some(&list), Some("bob"), Some("admin")));
+        assert!(may_approve(None, Some("bob"), Some("admin")) && may_approve(Some(&[]), Some("bob"), Some("admin")));
+        assert!(!may_approve(None, Some("bob"), Some("deployer")));
+        assert!(may_approve(Some(&list), None, None));
+
+        let pause = StackRequest { name: "shop", reason: Some("DB 점검"), ..Default::default() };
+        assert_eq!(serde_json::to_string(&pause).unwrap(), r#"{"name":"shop","reason":"DB 점검"}"#);
+        let ok = StackRequest { name: "shop", commit: Some("aa"), action: Some("approve"), ..Default::default() };
+        assert_eq!(serde_json::to_string(&ok).unwrap(), r#"{"name":"shop","commit":"aa","action":"approve"}"#);
     }
 
     #[test]

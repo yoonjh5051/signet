@@ -138,6 +138,7 @@ impl Win {
                     (EditId::Otp, false),
                     (EditId::StackName, false),
                     (EditId::StackBranch, false),
+                    (EditId::StackReason, false),
                     (EditId::ServerUrl, false),
                 ],
                 WinKind::Prompt => &[(EditId::PromptPass, true)],

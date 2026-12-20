@@ -1,7 +1,7 @@
 //! 암호·확인 창, 경보 창, 첫 실행 안내.
 
 use signet::api::Repo;
-use signet::util::fmt_relative_str;
+use signet::util::{fmt_local_str, fmt_relative_str, short_hash};
 
 use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, ScrollId, StackDialog, StackPhase};
 use crate::net::StackOp;
@@ -384,7 +384,7 @@ fn step_git(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) ->
     y
 }
 
-// ───────────────────────── 스택 등록·제외·재배포 ─────────────────────────
+// ───────────────────────── 스택 요청 (등록·제외·재배포·일시정지·승인·되돌리기) ─────────────────────────
 
 const STACK_CARD_W: f32 = 620.0;
 const REPO_ROW_H: f32 = 42.0;
@@ -404,6 +404,87 @@ fn stack_remove_text(name: &str) -> String {
 
 fn stack_redeploy_text(name: &str) -> String {
     format!("{name}의 마지막 커밋 배포를 한 번 더 시도합니다. 서명·이력·CI 확인은 처음과 똑같이 다시 합니다. 다른 커밋으로 되돌리는 기능은 아닙니다.")
+}
+
+/// 확인 단계에 보이는 글. 무엇이 일어나는지만 적는다.
+fn stack_confirm_text(d: &StackDialog) -> String {
+    let name = &d.name;
+    let commit = short_hash(&d.commit);
+    match d.op {
+        StackOp::Remove => stack_remove_text(name),
+        StackOp::Pause => format!("{name}의 배포를 멈춥니다. 감시와 서명 판정은 계속됩니다."),
+        StackOp::Resume => format!("{name}의 배포를 재개합니다. 지금의 마지막 커밋부터 다시 판정합니다."),
+        StackOp::Approve => format!("{name}의 {commit} 배포를 승인합니다. 승인한 계정이 배포 기록에 남습니다."),
+        StackOp::Reject => format!("{name}의 {commit} 배포를 거부합니다. 이 커밋은 배포되지 않습니다."),
+        StackOp::Rollback => format!("고른 배포본으로 되돌리고 {name} 배포를 일시정지합니다. 재개하면 마지막 커밋이 다시 배포됩니다."),
+        _ => stack_redeploy_text(name),
+    }
+}
+
+/// 요청마다 다른 말: (창 제목, 보내는 단추, 조심할 일인가).
+fn stack_op_words(op: StackOp) -> (&'static str, &'static str, bool) {
+    match op {
+        StackOp::Add => ("스택 등록", "등록", false),
+        StackOp::Remove => ("스택 제외", "제외", true),
+        StackOp::Redeploy => ("재배포", "재배포", false),
+        StackOp::Pause => ("배포 일시정지", "일시정지", true),
+        StackOp::Resume => ("배포 재개", "재개", false),
+        StackOp::Approve => ("배포 승인", "승인", false),
+        StackOp::Reject => ("승인 거부", "거부", true),
+        StackOp::Rollback => ("되돌리기", "되돌리기", true),
+    }
+}
+
+const TARGET_ROW_H: f32 = 46.0;
+
+/// 확인 글 아래에 더 그리는 것의 높이: 일시정지의 사유 칸, 되돌리기의 배포본 목록, 승인할 커밋의 제목.
+fn confirm_extra_height(d: &StackDialog) -> f32 {
+    match d.op {
+        StackOp::Pause => 60.0 + 14.0,
+        StackOp::Rollback => d.targets.len() as f32 * TARGET_ROW_H + 8.0 + 14.0,
+        StackOp::Approve | StackOp::Reject if d.subject.is_some() => 44.0 + 14.0,
+        _ => 0.0,
+    }
+}
+
+fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32) {
+    let t = ui.t;
+    match d.op {
+        StackOp::Pause => labeled_field(ui, x, y, w, "사유 (선택, 200자까지)", EditId::StackReason, false),
+        StackOp::Rollback => {
+            let list = Rect::new(x, y, w, d.targets.len() as f32 * TARGET_ROW_H + 8.0);
+            ui.fill_round(list, 9.0, t.field);
+            ui.stroke_round(list, 9.0, t.field_border, 1.0);
+            for (i, target) in d.targets.iter().enumerate() {
+                let r = Rect::new(x + 5.0, y + 5.0 + i as f32 * TARGET_ROW_H, w - 10.0, TARGET_ROW_H - 2.0);
+                let on = d.target == Some(i);
+                if on {
+                    ui.fill_round(r, 7.0, t.accent_soft);
+                    ui.stroke_round(r, 7.0, t.accent, 1.0);
+                } else if ui.hover(r) {
+                    ui.fill_round(r, 7.0, t.hover);
+                }
+                radio(ui, r.x + 18.0, r.y + r.h / 2.0, on);
+                let hw = ui.measure("0000000", font(12.5).mono()) + 4.0;
+                ui.text(Rect::new(r.x + 36.0, r.y, hw, r.h), short_hash(&target.commit), font(12.5).mono(), t.text);
+                let at = target.finished_at.as_deref().map(fmt_local_str).unwrap_or_default();
+                let aw = (ui.measure(&at, font(12.0)) + 4.0).min(r.w * 0.4);
+                ui.text(Rect::new(r.x + 36.0 + hw + 10.0, r.y, r.w - 36.0 - hw - 10.0 - aw - 22.0, r.h), target.subject.as_deref().unwrap_or(""), font(13.0), t.text);
+                ui.text_aligned(Rect::new(r.right() - aw - 12.0, r.y, aw, r.h), &at, font(12.0), t.text3, Align::Right);
+                ui.hit(r, Action::StackPickTarget(i));
+            }
+        }
+        StackOp::Approve | StackOp::Reject => {
+            if let Some(subject) = &d.subject {
+                let r = Rect::new(x, y, w, 44.0);
+                ui.fill_round(r, 9.0, t.neutral_soft);
+                let hw = ui.measure("0000000", font(12.5).mono()) + 4.0;
+                ui.text(Rect::new(r.x + 14.0, r.y, hw, r.h), short_hash(&d.commit), font(12.5).mono(), t.text2);
+                ui.text(Rect::new(r.x + 14.0 + hw + 10.0, r.y, r.w - hw - 38.0, r.h), subject, font(13.0), t.text);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn stack_added_text(title: &str, has_key: bool) -> String {
@@ -544,14 +625,13 @@ pub fn stack(ui: &mut Ui, app: &App) {
     ui.fill(Rect::new(0.0, 0.0, w, h), t.sidebar);
 
     let adding = d.op == StackOp::Add;
-    let cw = if adding { STACK_CARD_W } else { CARD_W }.min(w - 48.0);
+    let (title, go, careful) = stack_op_words(d.op);
+    let cw = if adding || d.op == StackOp::Rollback { STACK_CARD_W } else { CARD_W }.min(w - 48.0);
     let inner = cw - 64.0;
     let login = matches!(d.phase, StackPhase::Login | StackPhase::LoggingIn);
     let ready = matches!(d.phase, StackPhase::Ready | StackPhase::Sending);
-    let confirm_text = match d.op {
-        StackOp::Remove => stack_remove_text(&d.name),
-        _ => stack_redeploy_text(&d.name),
-    };
+    let confirm_text = stack_confirm_text(d);
+    let extra = confirm_extra_height(d);
     let added_text = match &d.phase {
         StackPhase::Added { title, deploy_key } => stack_added_text(title, deploy_key.is_some()),
         _ => String::new(),
@@ -568,8 +648,9 @@ pub fn stack(ui: &mut Ui, app: &App) {
             list_h = room.min(d.repos.len().max(2) as f32 * REPO_ROW_H + 6.0).clamp(REPO_ROW_H * 2.0 + 6.0, REPO_ROW_H * 6.0 + 6.0);
             rest + list_h
         }
-        StackPhase::Ready | StackPhase::Sending => box_height(ui, &confirm_text, inner),
+        StackPhase::Ready | StackPhase::Sending => box_height(ui, &confirm_text, inner) + extra,
         StackPhase::Waiting => box_height(ui, STACK_WAITING, inner),
+        StackPhase::Done { title } => box_height(ui, title, inner),
         StackPhase::Added { deploy_key, .. } => {
             box_height(ui, &added_text, inner) + if deploy_key.is_some() { ui.wrap_height(STACK_KEY_GUIDE, font(13.0), inner) + 12.0 + 44.0 + 8.0 } else { 0.0 }
         }
@@ -587,12 +668,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
 
     let x = cx + 32.0;
     let mut y = cy + 28.0;
-    ui.icon_tile(Rect::new(x, y, 40.0, 40.0), glyph::PACKAGE, if d.op == StackOp::Remove { Tone::Warn } else { Tone::Accent });
-    let title = match d.op {
-        StackOp::Add => "스택 등록",
-        StackOp::Remove => "스택 제외",
-        StackOp::Redeploy => "재배포",
-    };
+    ui.icon_tile(Rect::new(x, y, 40.0, 40.0), glyph::PACKAGE, if careful { Tone::Warn } else { Tone::Accent });
     let sub = match (d.op, login) {
         (StackOp::Add, true) => "1단계 · 로그인".to_string(),
         (StackOp::Add, false) if matches!(d.phase, StackPhase::Loading | StackPhase::Ready) => "2단계 · 저장소와 브랜치 고르기".to_string(),
@@ -625,7 +701,9 @@ pub fn stack(ui: &mut Ui, app: &App) {
             y = picker(ui, d, x, y, inner, list_h);
         }
         StackPhase::Ready | StackPhase::Sending => {
-            y += status_box(ui, x, y, inner, if d.op == StackOp::Remove { Tone::Warn } else { Tone::Accent }, if d.op == StackOp::Remove { glyph::WARNING } else { glyph::INFO }, &confirm_text) - 14.0;
+            y += status_box(ui, x, y, inner, if careful { Tone::Warn } else { Tone::Accent }, if careful { glyph::WARNING } else { glyph::INFO }, &confirm_text);
+            confirm_extra(ui, d, x, y, inner);
+            y += extra - 14.0;
         }
         StackPhase::Waiting => {
             status_box(ui, x, y, inner, Tone::Accent, glyph::INFO, STACK_WAITING);
@@ -647,6 +725,9 @@ pub fn stack(ui: &mut Ui, app: &App) {
         StackPhase::Requested => {
             status_box(ui, x, y, inner, Tone::Ok, glyph::COMPLETED, STACK_REQUESTED);
         }
+        StackPhase::Done { title } => {
+            status_box(ui, x, y, inner, Tone::Ok, glyph::COMPLETED, title);
+        }
         StackPhase::NoResult => {
             status_box(ui, x, y, inner, Tone::Warn, glyph::WARNING, STACK_NO_RESULT);
         }
@@ -660,16 +741,11 @@ pub fn stack(ui: &mut Ui, app: &App) {
     // 아래 단추
     let by = card.bottom() - 28.0 - 36.0;
     let right = card.right() - 32.0;
-    let go = match d.op {
-        StackOp::Add => "등록",
-        StackOp::Remove => "제외",
-        StackOp::Redeploy => "재배포",
-    };
     let (primary, action, enabled, close): (&str, Action, bool, bool) = match &d.phase {
         StackPhase::Login => ("로그인", Action::StackSubmit, true, true),
         StackPhase::LoggingIn => ("로그인 중…", Action::StackSubmit, false, false),
         StackPhase::Loading => ("불러오는 중…", Action::StackSubmit, false, true),
-        StackPhase::Ready => (go, Action::StackSubmit, !adding || d.picked().is_some(), true),
+        StackPhase::Ready => (go, Action::StackSubmit, if adding { d.picked().is_some() } else { d.op != StackOp::Rollback || d.target.is_some() }, true),
         StackPhase::Sending => ("보내는 중…", Action::StackSubmit, false, false),
         StackPhase::Waiting => ("결과를 기다리는 중…", Action::StackSubmit, false, true),
         StackPhase::Added { deploy_key: Some(_), .. } => ("GitHub에 배포 키 등록", Action::OpenDeployKeys(d.repo.clone()), true, true),

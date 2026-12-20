@@ -269,8 +269,8 @@ pub enum StackOutcome {
     Rejected(u32, String),
 }
 
-/// 관리 세션(`sgs_…`)으로 보내는 요청: `/stacks`, `/stacks/remove`, `/stacks/redeploy`, `/session/end`.
-/// `path` 는 이 넷 중 하나여야 한다.
+/// 관리 세션(`sgs_…`)으로 보내는 요청: `/stacks` 아래의 요청들, `/deploys/approve`, `/session/end`.
+/// `path` 는 `net::StackOp` 가 정한 경로이거나 `/session/end` 여야 한다.
 pub fn post_with_session(base: &str, path: &str, session: &str, body: &[u8]) -> Result<StackOutcome, ApiError> {
     let url = format!("{}{}", base.trim_end_matches('/'), path);
     let r = request("POST", &url, Some(session), Some(body), 30_000).map_err(ApiError::Network)?;

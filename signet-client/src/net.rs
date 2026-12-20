@@ -1,5 +1,6 @@
-//! 서버 창구 조회. 조회와 알림이 기본이고, 쓰는 요청은 이 PC 의 키 등록과 스택 추가·제외·재배포뿐이다.
-//! 키 등록은 계정으로, 스택 요청은 로그인해서 받은 관리 세션(10분, 메모리에만)으로 보낸다. 조회 토큰으로는 아무것도 바꾸지 않는다.
+//! 서버 창구 조회. 조회와 알림이 기본이고, 쓰는 요청은 좁게 둔다: 이 PC 의 키 등록, 스택 추가·제외·재배포,
+//! 일시정지·재개, 배포 승인·거부, 켜 둔 서버에서의 되돌리기 (명세 7절).
+//! 키 등록은 계정으로, 나머지는 로그인해서 받은 관리 세션(10분, 메모리에만)으로 보낸다. 조회 토큰으로는 아무것도 바꾸지 않는다.
 //!
 //! 스레드 둘이 돈다: 1분마다 상태를 받는 쪽과, `/events` 를 long-poll 로 기다리는 쪽.
 
@@ -7,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use signet::api::{Deploy, DeployList, EnrollRequest, EventBatch, RepoList, SessionRequest, SignerList, StackRequest, Status};
+use signet::api::{Can, Deploy, DeployList, EnrollRequest, EventBatch, RepoList, SessionRequest, SignerList, StackRequest, Status};
 use signet::cred;
 use signet::http::{self, ApiError, EnrollOutcome, SessionOutcome, StackOutcome};
 use signet::util::{now_unix, parse_utc, Secret};
@@ -245,7 +246,8 @@ pub fn enroll_error_text(code: &str) -> String {
 
 pub enum SessionResult {
     /// 로그인됐다. 세션은 메모리에만 둔다.
-    Ok { session: Secret, expires_in: u64 },
+    /// `account`·`role` 은 0.10 서버부터 온다. `can` 은 서버가 주지 않았으면 전부 되는 것으로 채운다.
+    Ok { session: Secret, expires_in: u64, account: Option<String>, role: Option<String>, can: Can },
     OtpRequired,
     /// 서버가 준 오류 코드.
     Rejected(String),
@@ -270,7 +272,13 @@ pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: O
         drop(password);
         post(Msg::Session(match outcome {
             Ok(SessionOutcome::Accepted(a)) => match a.session {
-                Some(s) if !s.is_empty() => SessionResult::Ok { session: Secret::new(s), expires_in: a.expires_in.unwrap_or(600) },
+                Some(s) if !s.is_empty() => SessionResult::Ok {
+                    session: Secret::new(s),
+                    expires_in: a.expires_in.unwrap_or(600),
+                    account: a.account,
+                    role: a.role,
+                    can: a.can.unwrap_or_default(),
+                },
                 _ => SessionResult::Failed("서버 응답에 세션이 없습니다".into()),
             },
             Ok(SessionOutcome::Rejected(_, code)) if code == "otp_required" => SessionResult::OtpRequired,
@@ -328,6 +336,50 @@ pub enum StackOp {
     Add,
     Remove,
     Redeploy,
+    Pause,
+    Resume,
+    Approve,
+    Reject,
+    Rollback,
+}
+
+impl StackOp {
+    fn path(self) -> &'static str {
+        match self {
+            StackOp::Add => "/stacks",
+            StackOp::Remove => "/stacks/remove",
+            StackOp::Redeploy => "/stacks/redeploy",
+            StackOp::Pause => "/stacks/pause",
+            StackOp::Resume => "/stacks/resume",
+            StackOp::Approve | StackOp::Reject => "/deploys/approve",
+            StackOp::Rollback => "/stacks/rollback",
+        }
+    }
+
+    /// 이 역할로 보낼 수 있는 요청인가. 서버가 다시 확인하므로 여기서는 헛걸음만 줄인다.
+    /// 스택 추가·제외·되돌리기는 `admin`, 나머지는 `deployer` 이상이다 (명세 6절).
+    pub fn allowed(self, can: Can) -> bool {
+        match self {
+            StackOp::Add | StackOp::Remove | StackOp::Rollback => can.stacks,
+            _ => can.redeploy,
+        }
+    }
+
+    /// 결과가 사건으로 오는 요청. 재배포는 접수로 끝난다.
+    pub fn has_result(self) -> bool {
+        self != StackOp::Redeploy
+    }
+}
+
+/// 스택 요청에 덧붙는 값. 요청마다 쓰는 것만 채운다.
+#[derive(Default)]
+pub struct StackArgs {
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    /// 일시정지 사유 (선택).
+    pub reason: Option<String>,
+    /// 승인·거부·되돌리기의 대상 커밋.
+    pub commit: Option<String>,
 }
 
 pub enum StackResult {
@@ -338,21 +390,21 @@ pub enum StackResult {
     Failed(String),
 }
 
-/// 스택 등록·제외·재배포 요청을 관리 세션으로 보낸다 (별도 스레드).
-pub fn stack_request(shared: Arc<Shared>, op: StackOp, session: Secret, name: String, repo: Option<String>, branch: Option<String>) {
+/// 스택 요청을 관리 세션으로 보낸다 (별도 스레드).
+pub fn stack_request(shared: Arc<Shared>, op: StackOp, session: Secret, name: String, args: StackArgs) {
     std::thread::spawn(move || {
         let base = shared.base.lock().unwrap().clone();
-        let req = StackRequest { name: &name, repo: repo.as_deref(), branch: branch.as_deref() };
+        let action = match op {
+            StackOp::Approve => Some("approve"),
+            StackOp::Reject => Some("reject"),
+            _ => None,
+        };
+        let req = StackRequest { name: &name, repo: args.repo.as_deref(), branch: args.branch.as_deref(), reason: args.reason.as_deref(), commit: args.commit.as_deref(), action };
         let body = match serde_json::to_vec(&req) {
             Ok(b) => b,
             Err(e) => return post(Msg::StackRequest(StackResult::Failed(e.to_string()))),
         };
-        let path = match op {
-            StackOp::Add => "/stacks",
-            StackOp::Remove => "/stacks/remove",
-            StackOp::Redeploy => "/stacks/redeploy",
-        };
-        let outcome = http::post_with_session(&base, path, session.expose(), &body);
+        let outcome = http::post_with_session(&base, op.path(), session.expose(), &body);
         drop(session);
         post(Msg::StackRequest(match outcome {
             Ok(StackOutcome::Accepted) => StackResult::Accepted,
@@ -370,12 +422,14 @@ pub fn stack_error_text(code: &str) -> String {
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
         "otp_locked" => "OTP 코드를 여러 번 틀려 잠시 잠겼습니다. 잠시 후 다시 시도하세요.".into(),
         "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),
+        "forbidden" => "권한이 없습니다.".into(),
+        "invalid_commit" => "커밋을 확인할 수 없습니다. 새로 고친 뒤 다시 시도하세요.".into(),
         "invalid_name" => "스택 이름은 영문 소문자, 숫자, - 만 쓸 수 있습니다 (32자 이내, 첫 글자는 영문이나 숫자).".into(),
         "invalid_repo" => "등록할 수 없는 저장소입니다. 목록에서 다시 고르세요.".into(),
         "invalid_branch" => "브랜치 이름을 확인하세요.".into(),
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
         "rate_limited" => "시도 횟수를 넘었습니다. 10분 후 다시 시도하세요.".into(),
-        "not_found" => "서버에서 스택 관리가 꺼져 있습니다.".into(),
+        "not_found" => "서버에서 이 기능이 꺼져 있습니다.".into(),
         "unavailable" | "not_ready" => "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.".into(),
         other => format!("요청하지 못했습니다 ({other})."),
     }

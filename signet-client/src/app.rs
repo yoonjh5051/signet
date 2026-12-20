@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use signet::api::{Deploy, Event, RemoteStacks, Repo, RepoList, Severity, SigStatus, Signer, StackState, Status};
+use signet::api::{Deploy, Event, RemoteStacks, Repo, RepoList, RollbackTarget, Severity, SigStatus, Signer, StackState, Status};
 use signet::git;
 use signet::http::ApiError;
 use signet::ipc::Response;
@@ -57,6 +57,8 @@ pub enum EditId {
     Otp,
     StackName,
     StackBranch,
+    /// 일시정지 사유 (선택).
+    StackReason,
     /// 첫 실행 안내에서 묻는 서버 주소 (빌드에 기본 주소가 없을 때만).
     ServerUrl,
 }
@@ -83,6 +85,10 @@ pub enum Action {
     StackRemoveOpen(String),
     /// 재배포 요청 창을 연다 (스택 이름).
     StackRedeployOpen(String),
+    /// 일시정지·재개·승인·거부·되돌리기 창을 연다 (스택 이름).
+    StackOpOpen(net::StackOp, String),
+    /// 되돌리기 창에서 배포본을 고른다 (목록의 순서).
+    StackPickTarget(usize),
     StackSubmit,
     StackClose,
     /// 등록 창에서 저장소를 고른다 (목록의 순서).
@@ -288,14 +294,17 @@ pub enum StackPhase {
     Removed,
     /// 재배포 요청이 접수됐다. 뒤따르는 배포는 알림으로 온다.
     Requested,
+    /// 일시정지·재개·승인·거부·되돌리기가 반영됐다. 서버가 낸 사건의 제목을 그대로 보인다.
+    Done { title: String },
     /// 접수는 됐는데 결과 사건이 오지 않았다.
     NoResult,
 }
 
-/// 스택 등록·제외·재배포 창. 저장소는 목록에서만 고르고, 소유자·폴더·절차·도메인은 입력받지 않는다.
+/// 스택 요청 창. 등록·제외·재배포, 일시정지·재개, 승인·거부, 되돌리기를 같은 차례(로그인 → 확인 → 결과)로 다룬다.
+/// 저장소는 목록에서만 고르고, 소유자·폴더·절차·도메인은 입력받지 않는다.
 pub struct StackDialog {
     pub op: net::StackOp,
-    /// 제외·재배포할 스택, 또는 등록 요청에 보낸 이름.
+    /// 대상 스택, 또는 등록 요청에 보낸 이름.
     pub name: String,
     /// `소유자/저장소`.
     pub repo: String,
@@ -314,6 +323,15 @@ pub struct StackDialog {
     pub selected: Option<usize>,
     /// 고른 브랜치 (서버가 브랜치 목록을 준 저장소). 목록이 없으면 입력 칸의 값을 쓴다.
     pub branch: String,
+    /// 승인·거부할 커밋. 창을 열 때 서버가 기다리던 그 커밋이다.
+    pub commit: String,
+    /// 그 커밋의 제목 (있으면).
+    pub subject: Option<String>,
+    /// 그 스택의 승인자. 없으면 `admin` 역할 전부다.
+    approvers: Option<Vec<String>>,
+    /// 되돌릴 수 있는 배포본 (창을 열 때의 목록)과 고른 것.
+    pub targets: Vec<RollbackTarget>,
+    pub target: Option<usize>,
 }
 
 impl StackDialog {
@@ -329,6 +347,20 @@ pub fn taken_by<'a>(repo: &'a Repo, branch: &str) -> Option<&'a str> {
 
 /// 접수된 스택 요청의 결과 사건을 이 시간 동안 기다린다 (보통 몇 초 안에 온다).
 const STACK_RESULT_WAIT_SECS: i64 = 60;
+/// 되돌리기는 배포 부품이 다음 주기에 실행하므로 더 기다린다.
+const ROLLBACK_RESULT_WAIT_SECS: i64 = 150;
+
+/// 요청이 반영됐을 때 서버가 내는 사건 (명세 6.10~6.12).
+fn done_event(op: net::StackOp) -> Option<&'static str> {
+    match op {
+        net::StackOp::Pause => Some("stack_paused"),
+        net::StackOp::Resume => Some("stack_resumed"),
+        net::StackOp::Approve => Some("deploy_approved"),
+        net::StackOp::Reject => Some("deploy_approval_declined"),
+        net::StackOp::Rollback => Some("deploy_rollback"),
+        _ => None,
+    }
+}
 
 /// 경고 하나.
 pub struct Issue {
@@ -887,14 +919,34 @@ impl App {
         self.status.as_ref().map(|s| &s.remote_stacks).filter(|r| r.enabled)
     }
 
+    /// 일시정지·승인·되돌리기 요청을 받는 서버인가 (0.10 부터).
+    pub fn has_controls(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.has_controls())
+    }
+
     /// 창을 연다. 세션은 창마다 새로 받으므로 언제나 로그인부터 한다.
     fn stack_open(&mut self, op: net::StackOp, name: Option<String>) {
-        if self.remote_stacks().is_none() || self.onboard.is_some() || self.stack_dlg.is_some() {
+        use net::StackOp::*;
+        let supported = match op {
+            Add | Remove | Redeploy => self.remote_stacks().is_some(),
+            Pause | Resume | Approve | Reject | Rollback => self.has_controls(),
+        };
+        if !supported || self.onboard.is_some() || self.stack_dlg.is_some() {
             return;
         }
         let m = WinKind::Main;
-        let repo = name.as_ref().and_then(|n| self.status.as_ref()?.stacks.iter().find(|st| &st.name == n)?.repo.clone()).unwrap_or_default();
-        for id in [EditId::StackName, EditId::StackBranch, EditId::Password, EditId::Otp] {
+        let stack = name.as_ref().and_then(|n| self.status.as_ref()?.stacks.iter().find(|st| &st.name == n));
+        let repo = stack.and_then(|st| st.repo.clone()).unwrap_or_default();
+        // 승인·거부는 서버가 지금 기다리는 커밋 하나에 대한 것이고, 되돌리기는 서버가 준 목록에서만 고른다.
+        let pending = stack.and_then(|st| st.approval.as_ref()).filter(|a| a.pending_commit().is_some());
+        let commit = pending.and_then(|a| a.commit.clone()).unwrap_or_default();
+        let subject = stack.filter(|st| st.github_tip.as_deref() == Some(commit.as_str())).and_then(|st| st.github_tip_subject.clone());
+        let approvers = pending.and_then(|a| a.approvers.clone());
+        let targets = if op == Rollback && self.status.as_ref().is_some_and(|s| s.remote_rollback) { stack.map(|st| st.rollback_to.clone()).unwrap_or_default() } else { Vec::new() };
+        if (matches!(op, Approve | Reject) && commit.is_empty()) || (op == Rollback && targets.is_empty()) {
+            return;
+        }
+        for id in [EditId::StackName, EditId::StackBranch, EditId::StackReason, EditId::Password, EditId::Otp] {
             self.set_edit(m, id, "");
         }
         self.scroll.remove(&ScrollId::Repos);
@@ -913,6 +965,11 @@ impl App {
             repos_note: None,
             selected: None,
             branch: String::new(),
+            commit,
+            subject,
+            approvers,
+            target: if targets.len() == 1 { Some(0) } else { None },
+            targets,
         });
         self.focus_edit(m, EditId::User);
         self.invalidate(m);
@@ -987,17 +1044,30 @@ impl App {
             return;
         };
         match r {
-            net::SessionResult::Ok { session, expires_in } => {
+            // 이 계정의 역할로 할 수 없는 일이면 보내지 않는다. 다른 계정으로 로그인할 수 있게 로그인 창에 둔다.
+            net::SessionResult::Ok { session, account, role, can, .. }
+                if !d.op.allowed(can)
+                    || (matches!(d.op, net::StackOp::Approve | net::StackOp::Reject) && !signet::api::may_approve(d.approvers.as_deref(), account.as_deref(), role.as_deref())) =>
+            {
+                net::end_session(self.net.clone(), session);
+                self.set_edit(m, EditId::Password, "");
+                self.stack_error(StackPhase::Login, net::stack_error_text("forbidden"));
+                self.focus_edit(m, EditId::User);
+            }
+            net::SessionResult::Ok { session, expires_in, .. } => {
                 d.session = Some(session);
                 d.session_until = now_unix() + expires_in as i64;
                 d.error = None;
                 d.need_otp = false;
-                let (adding, since) = (d.op == net::StackOp::Add, d.login_at - 2);
+                let (adding, pausing, since) = (d.op == net::StackOp::Add, d.op == net::StackOp::Pause, d.login_at - 2);
                 d.phase = if adding { StackPhase::Loading } else { StackPhase::Ready };
                 self.set_edit(m, EditId::Password, "");
                 if adding {
                     // 로그인하면 서버가 저장소 목록을 새로 받아 온다. 그 목록이 올 때까지 기다린다.
                     net::fetch_repos(self.net.clone(), since);
+                }
+                if pausing {
+                    self.focus_edit(m, EditId::StackReason);
                 }
             }
             net::SessionResult::OtpRequired => {
@@ -1072,6 +1142,16 @@ impl App {
         self.invalidate(m);
     }
 
+    fn stack_pick_target(&mut self, i: usize) {
+        let Some(d) = &mut self.stack_dlg else { return };
+        if d.phase != StackPhase::Ready || d.op != net::StackOp::Rollback || i >= d.targets.len() {
+            return;
+        }
+        d.target = Some(i);
+        d.error = None;
+        self.invalidate(WinKind::Main);
+    }
+
     fn stack_pick_branch(&mut self, branch: String) {
         let Some(d) = &mut self.stack_dlg else { return };
         if d.phase != StackPhase::Ready || d.picked().is_none_or(|r| taken_by(r, &branch).is_some()) {
@@ -1091,6 +1171,21 @@ impl App {
         let Some(session) = d.session.as_ref().filter(|_| now_unix() < d.session_until).map(|s| s.duplicate()) else {
             return self.stack_relogin();
         };
+        let mut args = net::StackArgs::default();
+        match op {
+            net::StackOp::Pause => {
+                let reason: String = self.edit_text(m, EditId::StackReason).trim().chars().filter(|c| !c.is_control()).take(200).collect();
+                args.reason = Some(reason).filter(|r| !r.is_empty());
+            }
+            net::StackOp::Approve | net::StackOp::Reject => args.commit = Some(d.commit.clone()),
+            net::StackOp::Rollback => {
+                let Some(t) = d.target.and_then(|i| d.targets.get(i)) else {
+                    return self.stack_error(StackPhase::Ready, "되돌릴 배포본을 고르세요.");
+                };
+                args.commit = Some(t.commit.clone());
+            }
+            _ => {}
+        }
         let (name, repo, branch) = if op == net::StackOp::Add {
             let Some(r) = d.picked() else {
                 return self.stack_error(StackPhase::Ready, "저장소를 고르세요.");
@@ -1121,7 +1216,9 @@ impl App {
             d.error = None;
             d.phase = StackPhase::Sending;
         }
-        net::stack_request(self.net.clone(), op, session, name, repo, branch);
+        args.repo = repo;
+        args.branch = branch;
+        net::stack_request(self.net.clone(), op, session, name, args);
         self.invalidate(m);
     }
 
@@ -1147,7 +1244,7 @@ impl App {
             net::StackResult::Accepted => {
                 // 접수일 뿐이다. 등록·제외의 결과는 사건으로 확인한다.
                 d.sent_at = now_unix();
-                d.phase = if d.op == net::StackOp::Redeploy { StackPhase::Requested } else { StackPhase::Waiting };
+                d.phase = if d.op.has_result() { StackPhase::Waiting } else { StackPhase::Requested };
                 self.net.request_refresh();
             }
             net::StackResult::Rejected(code) if code == "session_required" => self.stack_relogin(),
@@ -1171,8 +1268,9 @@ impl App {
                     d.phase = StackPhase::Added { title: e.title.clone(), deploy_key };
                 }
                 "stack_removed" if mine && d.op == net::StackOp::Remove => d.phase = StackPhase::Removed,
+                kind if mine && done_event(d.op) == Some(kind) => d.phase = StackPhase::Done { title: e.title.clone() },
                 // 거부 사건에는 스택 이름이 없다. 기다리는 동안 온 것을 이 요청의 답으로 보고, 사유는 서버가 준 대로 보여 준다.
-                "stack_rejected" => {
+                "stack_rejected" | "approval_rejected" | "rollback_rejected" => {
                     d.error = Some(if e.detail.is_empty() { e.title.clone() } else { e.detail.clone() });
                     d.phase = StackPhase::Ready;
                 }
@@ -1324,7 +1422,11 @@ impl App {
         if let Some(st) = &self.status {
             for s in &st.stacks {
                 if s.signature.status == SigStatus::Untrusted {
-                    add(Tone::Danger, format!("{}: 마지막 커밋이 허용되지 않은 키로 서명됐습니다.", s.name), Some(View::Stacks));
+                    // 서명은 유효하지만 이 스택에 허락되지 않은 서명자면 서버가 까닭을 적어 준다 (v0.10).
+                    match &s.signature.note {
+                        Some(note) => add(Tone::Danger, format!("{}: {note}{}", s.name, s.signature.principal.as_deref().map(|p| format!(" ({p})")).unwrap_or_default()), Some(View::Stacks)),
+                        None => add(Tone::Danger, format!("{}: 마지막 커밋이 허용되지 않은 키로 서명됐습니다.", s.name), Some(View::Stacks)),
+                    }
                 }
                 match self.unknown_tip(s) {
                     Some(true) => add(Tone::Danger, format!("{}: 내 키로 서명됐는데 이 PC의 서명 기록에 없습니다.", s.name), Some(View::Stacks)),
@@ -1338,6 +1440,8 @@ impl App {
                     StackState::Rejected => add(Tone::Danger, format!("{}: 배포가 거부됐습니다{why}.", s.name), Some(View::Stacks)),
                     StackState::Skipped => add(Tone::Warn, format!("{}: 배포를 건너뛰었습니다{why}.", s.name), Some(View::Stacks)),
                     StackState::WaitingRepo => add(Tone::Warn, format!("{}: 서버가 저장소를 아직 읽지 못했습니다. 배포 키를 GitHub에 등록하세요.", s.name), Some(View::Stacks)),
+                    StackState::WaitingApproval => add(Tone::Warn, format!("{}: 승인 대기", s.name), Some(View::Stacks)),
+                    StackState::Paused => add(Tone::Warn, format!("{}: 배포 일시정지", s.name), Some(View::Stacks)),
                     _ => {}
                 }
             }
@@ -1683,6 +1787,8 @@ impl App {
             Action::StackAddOpen => self.stack_open(net::StackOp::Add, None),
             Action::StackRemoveOpen(name) => self.stack_open(net::StackOp::Remove, Some(name)),
             Action::StackRedeployOpen(name) => self.stack_open(net::StackOp::Redeploy, Some(name)),
+            Action::StackOpOpen(op, name) => self.stack_open(op, Some(name)),
+            Action::StackPickTarget(i) => self.stack_pick_target(i),
             Action::StackSubmit => self.stack_submit(),
             Action::StackClose => self.stack_close(),
             Action::StackPickRepo(i) => self.stack_pick_repo(i),
@@ -1935,7 +2041,8 @@ impl App {
             self.lock();
         }
         if let Some(d) = &mut self.stack_dlg {
-            if d.phase == StackPhase::Waiting && now_unix() - d.sent_at >= STACK_RESULT_WAIT_SECS {
+            let wait = if d.op == net::StackOp::Rollback { ROLLBACK_RESULT_WAIT_SECS } else { STACK_RESULT_WAIT_SECS };
+            if d.phase == StackPhase::Waiting && now_unix() - d.sent_at >= wait {
                 d.phase = StackPhase::NoResult;
             }
         }

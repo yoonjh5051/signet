@@ -416,4 +416,6 @@ CI 실패·시간 초과       → deploy_skipped
 - 도메인은 앱에서 입력받지 않는다. 주소를 여는 일은 서버의 리버스 프록시가 하고 signet 은 관여하지 않는다(0.9.0 에서 `[expose]`·`[edge]` 는 없어졌다). 서버 설정에 `url` 을 적은 스택만 `/status` 의 `stacks[].url` 로 주소가 오고, 앱은 그것을 링크로 보여 주기만 한다.
 - 배포 단계도 저장소가 정한다(`signet.config.toml [deploy]`, 명세 6.7). 배포 기록의 단계 이름에 `배포 전: …`, `배포 후: …` 가 나올 수 있다. 앱은 단계 이름을 그대로 보여 주면 된다.
 - `dns_missing` 사건은 0.9.0 부터 나오지 않는다. 옛 기록에 남은 것은 다른 사건처럼 글자 그대로 보여 주면 된다.
+- 0.10 서버(`server_version.version`)의 스택에는 일시정지·재개 단추를, 승인을 기다리는 스택(`approval.state == "pending"`)에는 승인·거부 단추를, `remote_rollback` 이 켜져 있고 `rollback_to` 가 있으면 되돌리기 단추를 둔다(명세 6.10~6.12). 전부 재배포와 같은 창(로그인 → 확인 → 결과 사건)으로 보낸다. 승인에는 창을 열 때의 `approval.commit` 을, 되돌리기에는 `rollback_to` 에서 고른 커밋을 그대로 보낸다.
+- 역할은 로그인 응답의 `can`·`role` 로 안다. 할 수 없는 일이면 보내지 않고 `권한이 없습니다.` 를 보인다. 서버의 `403 forbidden` 도 같은 문구다.
 - 배포가 `failed`·`skipped` 로 끝난 스택에는 "재배포" 버튼을 둔다 → `POST /stacks/redeploy`(세션). 접수 뒤 `deploy_retry`, 이어서 `deploy_started` 가 온다. `rejected`(서명) 에는 버튼을 두지 않는다.
