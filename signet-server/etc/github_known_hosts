@@ -1,0 +1,4 @@
+# GitHub 의 SSH 호스트 키 (ed25519). 지문: SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU
+# GitHub 가 공개한 값과 같은지 확인할 수 있다: https://docs.github.com/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+# 설치할 때 /etc/signet/watch/known_hosts 가 없으면 이 파일을 넣는다(있으면 건드리지 않는다).
+github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl

@@ -20,8 +20,8 @@ class StacksTest(unittest.TestCase):
         with open(c.GH_OWNER_FILE, "w") as f:
             f.write("me\n")
         with open(f"{d}/etc/projects.toml", "w") as f:
-            f.write(f'[remote_stacks]\ndeploy_root = "{d}/root"\n'
-                    f'[stacks.old]\nrepo = "me/old"\nbranch = "main"\ndeploy_dir = "{d}/root/old"\n')
+            f.write(f'[stacks.old]\nrepo = "me/old"\nbranch = "main"\ndeploy_dir = "{d}/root/old"\n'
+                    f'[remote_stacks]\ndeploy_root = "{d}/root"\n')
         self.req = {"action": "stack_add", "name": "app", "repo": "Me/app", "branch": "main",
                     "ip": "1.2.3.4", "otp": True}
 
@@ -43,11 +43,27 @@ class StacksTest(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{c.ETC}/watch/me__app_ed25519.pub"))
         self.assertEqual(os.stat(f"{c.ETC}/watch/me__app_ed25519").st_mode & 0o777, 0o600)
         stacks.remove({"name": "app", "otp": True})
-        stacks.remove({"name": "old", "otp": True})                    # 설정 파일의 스택도 제외된다
-        self.assertEqual(list(c.load_config()["stacks"]), [])
+        with self.assertRaises(stacks.Rejected):                       # 서버 설정에 적은 스택은 서버에서만 뺀다
+            stacks.remove({"name": "old", "otp": True})
+        self.assertEqual(list(c.load_config()["stacks"]), ["old"])
         stacks.add(self.req)                                           # 같은 내용으로 다시 → 복구
+        self.assertEqual(sorted(c.load_config()["stacks"]), ["app", "old"])
+        self.assertEqual(self.events(), ["stack_added", "stack_removed", "stack_added"])
+        with open(f"{self.d}/etc/projects.toml", "a") as f:            # 전부 앱에서 다루겠다고 적은 서버
+            f.write("manage_all = true\n")
+        stacks.remove({"name": "old", "otp": True})
         self.assertEqual(list(c.load_config()["stacks"]), ["app"])
-        self.assertEqual(self.events(), ["stack_added", "stack_removed", "stack_removed", "stack_added"])
+
+    def test_add_remove_need_otp(self):
+        """추가·제외는 OTP 를 확인한 요청만. 재배포 요청은 OTP 없이도 받는다."""
+        for req in (dict(self.req, otp=False), {k: v for k, v in self.req.items() if k != "otp"}):
+            with self.assertRaises(stacks.Rejected):
+                stacks.add(req)
+        stacks.add(self.req)
+        with self.assertRaises(stacks.Rejected):
+            stacks.remove({"name": "app", "otp": False})
+        stacks.redeploy({"name": "old"})
+        self.assertEqual(sorted(c.load_config()["stacks"]), ["app", "old"])
 
     def test_rejects(self):
         bad = [
@@ -65,6 +81,14 @@ class StacksTest(unittest.TestCase):
             stacks.add(self.req)
         with self.assertRaises(stacks.Rejected):
             stacks.remove({"name": "nope", "otp": True})
+
+    def test_misplaced_key_under_allow(self):
+        """allow 표 아래에 적힌 스택 항목은 말없이 빠지지 않고 설정 오류가 된다."""
+        with open(f"{self.d}/etc/projects.toml", "a") as f:
+            f.write('[stacks.old.allow]\nbinds = ["/srv/x"]\nmode = "enforce"\n')
+        with self.assertRaises(ValueError) as e:
+            c.load_config()
+        self.assertIn("mode", str(e.exception))
 
     def test_disabled_without_root(self):
         with open(f"{self.d}/etc/projects.toml", "w") as f:

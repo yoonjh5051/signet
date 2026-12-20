@@ -6,8 +6,18 @@
     signet clear-otp <이름>        OTP 를 끈다
     signet remove-account <이름>   계정을 지운다
     signet list-accounts           계정 목록
-    signet setup-edge --check      도메인 연결에 쓸 Caddy 가 있는지 살펴본다
-    signet setup-edge <도메인>     Caddy 를 띄우고 도메인 연결을 준비한다
+    signet confirm-account <이름>  관리 화면에서 만들거나 바꾼 계정을 확인한다(그래야 그 계정으로 새 서명 키가 바로 등록된다)
+    signet list-signers            서명 키(허용·대기)와 조회 토큰 목록
+    signet approve-signer <이름|지문>   승인을 기다리는 서명 키를 허락한다
+    signet remove-signer <이름|지문>    서명 키를 폐기한다(대기 중인 요청이면 버린다)
+    signet revoke-token <기기>     그 기기의 조회 토큰을 폐기한다
+
+    signet init                    서버를 한 번 준비한다(전용 계정, 창구 주소, 프록시에 넣을 설정 안내)
+    signet add-stack <이름> <소유자/저장소>   스택을 더한다(배포 키·폴더·설정 파일)
+    signet remove-stack <이름>     스택을 설정에서 뺀다
+    signet check <이름>            배포하지 않고 미리 본다(권한·서명·compose 정책·.env)
+    signet doctor                  서버 상태를 한 번에 점검한다
+    signet version                 설치된 버전
 
 같은 일을 관리 화면(직접 만든 웹 앱)에 맡길 수도 있다. 그 화면은 요청을
 /var/lib/signet/accounts/requests/ 에 내려놓고, 목록은 /var/lib/signet/accounts/list.json 에서 읽는다.
@@ -25,7 +35,7 @@ import sys
 from . import accounts as a
 from . import common as c
 
-USAGE = __doc__.split("\n\n")[1]
+USAGE = "\n\n".join(__doc__.split("\n\n")[1:3])
 
 
 def _gid():
@@ -64,7 +74,7 @@ def write_list(result=None, path=None):
         recent.append(result)
     acc = a.load(path)
     c.write_json(LIST, {"updated_at": c.now(), "max": a.MAX_ACCOUNTS, "accounts": [
-        {"name": n, "otp": bool((v.get("otp") or {}).get("secret")),
+        {"name": n, "otp": bool((v.get("otp") or {}).get("secret")), "unconfirmed": bool(v.get("unconfirmed")),
          "otp_enabled_at": (v.get("otp") or {}).get("enabled_at"), "created_at": v.get("created_at")}
         for n, v in sorted(acc.items())], "recent": recent}, mode=0o644)
 
@@ -72,6 +82,28 @@ def write_list(result=None, path=None):
 def _commit(acc, path):
     a.save(acc, path, _gid())
     write_list(path=path)
+
+
+def _mark(rec, by):
+    """관리 화면이 만들거나 바꾼 계정은 서버에서 확인하기 전까지 새 서명 키를 바로 등록하지 못한다.
+
+    그 화면이 뚫려도 계정을 만들어 곧바로 서명 키를 넣을 수는 없게 하려는 것이다.
+    서버에서 명령으로 한 변경은 확인된 것으로 본다.
+    """
+    if by == WEB:
+        rec["unconfirmed"] = True
+    else:
+        rec.pop("unconfirmed", None)
+
+
+def confirm_account(name, path=None):
+    acc = a.load(path)
+    _need(acc, name)
+    if not acc[name].pop("unconfirmed", None):
+        return f"{name} 계정은 이미 확인돼 있습니다."
+    _commit(acc, path)
+    c.emit("account_changed", "warning", f"계정 확인: {name}", f"{CLI} {name} 계정을 확인했습니다.", account=name)
+    return f"{name} 계정을 확인했습니다. 이제 이 계정으로 등록하는 서명 키는 OTP 를 확인하면 바로 허락됩니다."
 
 
 def add_account(name, password=None, path=None, pw=None, by=CLI):
@@ -85,6 +117,7 @@ def add_account(name, password=None, path=None, pw=None, by=CLI):
     if pw is None:
         pw = a.hash_password(_password() if password is None else password)
     acc[name] = {"pw": pw, "otp": None, "created_at": c.now()}
+    _mark(acc[name], by)
     _commit(acc, path)
     c.emit("account_added", "critical", f"새 계정: {name}", f"{by} {name} 계정을 만들었습니다.", account=name)
     return f"{name} 계정을 만들었습니다.\nOTP 를 켜려면: signet set-otp {name}"
@@ -94,6 +127,7 @@ def passwd(name, password=None, path=None, pw=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
     acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
+    _mark(acc[name], by)
     _commit(acc, path)
     c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} {name} 계정의 비밀번호를 바꿨습니다.", account=name)
     return f"{name} 계정의 비밀번호를 바꿨습니다."
@@ -116,6 +150,7 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
         if not a.totp_match(secret, code):
             raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
+    _mark(acc[name], by)
     _commit(acc, path)
     c.emit("account_changed", "warning", f"OTP 켜짐: {name}", f"{by} {name} 계정의 OTP 를 켰습니다.", account=name)
     return f"{name} 계정의 OTP 를 켰습니다."
@@ -125,6 +160,7 @@ def clear_otp(name, path=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
     acc[name]["otp"] = None
+    _mark(acc[name], by)
     _commit(acc, path)
     c.emit("account_changed", "warning", f"OTP 꺼짐: {name}", f"{by} {name} 계정의 OTP 를 껐습니다.", account=name)
     return f"{name} 계정의 OTP 를 껐습니다. 이제 비밀번호만으로 로그인됩니다."
@@ -178,13 +214,30 @@ def apply_request(req):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    from . import enroll, setup   # enroll 이 이 모듈을 쓰므로 여기서 들인다
     cmds = {"add-account": add_account, "passwd": passwd, "set-otp": set_otp,
-            "clear-otp": clear_otp, "remove-account": remove_account}
-    if argv[:1] == ["setup-edge"]:
-        from . import setup_edge
-        return setup_edge.main(argv[1:])
+            "clear-otp": clear_otp, "remove-account": remove_account, "confirm-account": confirm_account,
+            "approve-signer": enroll.approve, "remove-signer": enroll.remove_signer,
+            "revoke-token": enroll.revoke_token}
+    if argv and argv[0] in setup.COMMANDS:
+        if os.geteuid() != 0:
+            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
+            return 1
+        try:
+            return setup.run(argv[0], argv[1:])
+        except (ValueError, OSError, EOFError, KeyboardInterrupt) as e:
+            print(str(e) if str(e) else "\n취소했습니다.", file=sys.stderr)
+            return 1
+    if argv == ["version"]:
+        ver = c.read_json("/usr/local/lib/signet/VERSION.json", {}) or {}
+        print(f"signet {ver.get('version') or '?'} ({(ver.get('commit') or '?')[:12]}"
+              f"{', 커밋하지 않은 변경 포함' if ver.get('dirty') else ''})")
+        return 0
     if argv == ["list-accounts"]:
         print(list_accounts())
+        return 0
+    if argv == ["list-signers"]:
+        print(enroll.list_signers())
         return 0
     if len(argv) != 2 or argv[0] not in cmds:
         print("사용법:\n" + USAGE, file=sys.stderr)

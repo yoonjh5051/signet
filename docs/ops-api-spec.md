@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.7.1, 2026-12-20)
+# signet 운영 창구 — 인터페이스 (v0.9, 2026-12-20)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -41,7 +41,7 @@
 ```json
 {
   "generated_at": "2026-12-19T06:23:17Z",
-  "server_version": {"commit": "295ca108…", "dirty": true, "installed_at": "2026-12-19T06:22:06Z"},
+  "server_version": {"version": "0.9.0", "tag": "v0.9.0", "commit": "295ca108…", "dirty": false, "signed": true, "installed_at": "2026-12-19T06:22:06Z"},
   "mode": "observe",
   "stacks": [
     {
@@ -76,7 +76,7 @@
 | 필드 | 값 | 설명 |
 |---|---|---|
 | `generated_at` | 시각 | 3분 넘게 지났으면 서버의 수집이 멈춘 것 → 앱에서 "정보가 오래됨" 표시 |
-| `server_version` | 객체 | 설치된 `signet-server` 의 커밋. `dirty` 는 커밋되지 않은 상태로 설치됐다는 뜻 |
+| `server_version` | 객체 | 설치된 `signet-server`. `version`(예 `0.9.0`), `tag`(태그에서 설치했으면 그 이름, 아니면 빈 문자열), `commit`, `dirty`(커밋되지 않은 상태로 설치됨), `signed`(그 커밋이 서버가 허락한 키로 서명돼 있었음). 옛 서버는 `commit`·`dirty`·`installed_at` 만 준다 |
 | `stacks[].name` | `shop`, `shop-dev`, `blog` | 늘어날 수 있다 |
 | `stacks[].deployed_commit` | 40자 또는 `null` | 지금 서버에 배포된 커밋. 알 수 없으면 `null` |
 | `stacks[].deployed_at` | 시각 또는 `null` | 창구가 배포본 변화를 본 시각. 창구 설치 전의 배포는 `null` |
@@ -244,11 +244,15 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `reboot_required` | info | — | 업데이트 후 재부팅 필요 |
 | `cert_expiring` | warning | — | 인증서 만료 14일 이내 (하루 1번) |
 | `daily_summary` | info | — | 매일 07:00 KST 이후 첫 수집 때 |
-| `signer_added` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 등록됨 |
+| `signer_added` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 등록됨(바로 허락됐거나 서버에서 승인함) |
+| `signer_pending` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 승인을 기다림. 서버에서 `signet approve-signer` 를 해야 효력이 생긴다 |
+| `signer_removed` | critical | `principal`, `fingerprint` | 서버에서 서명 키를 폐기함 |
+| `token_revoked` | warning | `principal` | 서버에서 조회 토큰을 폐기함 |
+| `login_failed` | warning | `account`, `ip` | 틀린 로그인이 3번 넘게 쌓임 (같은 대상은 10분에 한 번) |
+| `otp_failed` | critical | `account`, `ip` | 비밀번호는 맞았는데 OTP 가 틀림. 5번 이어지면 그 계정의 OTP 확인이 잠긴다 |
 | `account_added` | critical | `account` | 서버에서 명령으로 계정을 만듦 |
 | `account_changed` | warning | `account` | 비밀번호 변경, OTP 등록·해제 (제목에 무엇인지 나온다) |
 | `account_removed` | warning | `account` | 계정 삭제 |
-| `edge_setup` | warning | — | 서버에서 `signet setup-edge` 로 Caddy 를 띄우고 도메인을 연결함 |
 | `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
@@ -295,6 +299,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
 | 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
 | 429 | `{"error": "rate_limited"}` + `Retry-After: 600` | 같은 주소에서 10분에 5번(계정당 20번) 틀림, 또는 서버가 시도를 더 셀 수 없음. 10분 뒤에 |
+| 429 | `{"error": "otp_locked"}` + `Retry-After: <초>` | 비밀번호는 맞았고 OTP 를 5번 이어서 틀려 잠김. 처음 10분, 잠길 때마다 두 배(최대 하루) |
 | 404 | `{"error": "not_found"}` | 서버에서 등록 창구가 꺼져 있음 |
 | 500 | `{"error": "unavailable"}` | 잠시 뒤 다시 |
 
@@ -336,6 +341,10 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 로그인하면 서버가 저장소 목록을 새로 받아 온다(몇 초). `POST /session/end` (`Authorization: Bearer sgs_…`) 로 세션을 바로 끝낼 수 있다. 창을 닫을 때 부른다.
 
 세션은 스택 추가·제외에만 쓴다. 조회에는 지금처럼 조회 토큰(`sgt_…`)을 쓴다.
+
+**이미 등록한 기기는 로그인 요청에 자기 조회 토큰을 같이 보낸다**(`Authorization: Bearer sgt_…`). 서버는 유효한 조회 토큰이 붙은 로그인을 계정 단위 시도 제한(10분에 20번)에서 뺀다. 남이 틀린 비밀번호를 계속 보내 계정을 잠가도 등록된 기기에서는 로그인된다. 주소 단위 제한은 그대로다.
+
+`POST /stacks` 와 `POST /stacks/remove` 는 **OTP 를 확인한 세션만** 받는다. OTP 를 켜지 않은 계정의 세션이면 `403 {"error": "otp_setup_required"}`. `POST /stacks/redeploy` 는 어느 세션이나 받는다.
 
 ### 6.2 `GET /repos` — 저장소·브랜치 목록
 
@@ -419,68 +428,11 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 
 같은 저장소의 다른 브랜치를 이미 스택으로 쓰고 있으면 키가 이미 등록돼 있으므로 이 단계가 필요 없다(`deploy_key` 가 곧 `null` 이 된다).
 
-### 6.7 저장소의 `signet.config.toml` — 도메인 연결과 확인
+### 6.7 저장소의 `signet.config.toml` — 배포 단계
 
-도메인은 등록할 때 정하지 않는다. **저장소 최상위의 `signet.config.toml`** 이 정한다(없어도 된다). 서명한 커밋에 든 값만 적용된다. 원격으로 추가한 스택뿐 아니라 모든 스택이 같은 파일을 쓴다.
+**저장소 최상위의 `signet.config.toml`** 에는 서버의 정해진 절차(빌드 → 올리기 → 준비 대기) 사이에 끼울 단계를 적는다. 없어도 된다. 없으면 compose 파일을 그대로 빌드해 올린다. 서명한 커밋에 든 값만 적용된다. 원격으로 추가한 스택뿐 아니라 정해진 절차를 쓰는 모든 스택이 같은 파일을 쓴다.
 
-**간단 방식** — 하위 도메인 하나를 서비스 하나로 넘긴다.
-
-```toml
-[expose]
-subdomain = "myapp"     # 하위 도메인만. → https://myapp.<서버 도메인>
-service   = "web"       # compose 의 서비스 이름
-port      = 8000        # 그 컨테이너가 듣는 포트
-
-[check]
-path = "/healthz"       # 선택. 배포 뒤 https://myapp.<서버 도메인>/healthz 가 2xx·3xx 인지 본다
-# paths = ["/", "/healthz"]   여러 개면 path 대신 paths (8개까지, 전부 통과해야 한다)
-```
-
-**직접 방식** — 경로 규칙이 필요하면 블록 내용을 저장소가 쓴다. 예: [examples/shop/](examples/shop/)
-
-```toml
-[services]              # 엣지에 붙일 서비스와 포트
-api = 3000
-web = 8080
-
-[edge]
-file = "deploy/site.caddy"
-
-[branch.main.hosts]     # 브랜치마다 여는 이름. 브랜치가 하나면 [hosts] 로 적는다
-app   = "shop"
-media = "media.shop"
-
-[branch.dev.hosts]
-app   = "shop-dev"
-media = "media.shop-dev"
-
-[check]
-host = "app"
-path = "/api/v1/healthz"
-```
-
-블록 파일에는 이름과 넘길 곳을 직접 적지 않고 자리 표시를 쓴다. 서버가 채운다.
-
-| 자리 표시 | 채워지는 값 |
-|---|---|
-| `{signet.host.<키>}` | `<하위 도메인>.<서버 도메인>` |
-| `{signet.svc.<서비스>}` | `<스택>-<서비스>:<포트>` |
-| `{signet.stack}` | 스택 이름 |
-| `{signet.lan}` | 서버가 정한 내부망 대역 |
-
-블록 파일의 규칙: 최상위에는 `{signet.host.<키>} {` 로 시작하는 블록만 둔다. `reverse_proxy` 의 대상은 `{signet.svc.*}` 만 쓴다. `import` 는 서버의 공용 조각 이름만. `file_server`·`root`·`tls`·`bind` 같은 지시어와 `<<` 는 쓸 수 없다. 어기면 `배포 실패`(`프로젝트 설정` 단계)다.
-
-**동작**
-
-- 파일을 넣어 push 하면 그 배포에서 블록이 저장소 것으로 **교체**된다. 값이 그대로면 엣지를 건드리지 않는다.
-- 파일을 지워 push 하면 서버의 기본 블록으로 돌아간다. 기본 블록이 없는 스택(원격으로 추가한 것)은 도메인이 닫힌다.
-- 열린 주소는 `/status` 의 `stacks[].url`(첫 호스트)과 `stacks[].hosts[]` 에 나온다.
-- 다른 스택이나 서버가 이미 쓰는 하위 도메인이면 `배포 실패`(`프로젝트 설정`).
-- 엣지 반영은 끊김 없이 한다. 검증에 실패하거나, 다른 사이트의 설정이 달라지거나, 반영 뒤 기존 사이트가 응답하지 않으면 서버가 이전 블록으로 되돌리고 `배포 실패`(`도메인 연결`)로 끝낸다.
-- **DNS 레코드는 서버가 만들지 않는다.** 새 이름이 조회되지 않으면 `dns_missing` 사건(warning)을 낸다. `[check]` 를 적었으면 `배포 실패`(`접속 확인`, `접속 불가 (DNS 레코드·인증서 확인)`) — 레코드를 추가한 뒤 6.9 의 재배포 요청을 보낸다.
-- 서비스는 엣지 네트워크에 `<스택>-<서비스>` 라는 이름으로 붙는다. 원격으로 추가한 스택은 서버가 compose override 를 만들어 붙인다(저장소에 같은 이름의 파일이 있어도 배포되지 않는다).
-
-**배포 단계** 도 저장소가 정한다. 서버의 정해진 절차(빌드 → 올리기 → 준비 대기) 사이에 끼울 것을 적는다.
+서버가 저장소에서 읽는 설정은 `[deploy]` 와 `[branch.<브랜치>.deploy]` 가 전부다. 다른 표는 읽지 않고 넘어간다.
 
 ```toml
 [deploy]
@@ -497,15 +449,19 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - 서버에 전용 배포 스크립트가 있는 스택은 `[deploy]` 를 쓰지 않는다(기록에 그렇게 남는다).
 - 브랜치마다 다르면 `[branch.<브랜치>.deploy]` 에 그 항목만 다시 적는다. 예: `dev` 에서는 배포 후 단계를 빼려면 `[branch.dev.deploy]` 아래 `after = []`.
 
-**컨테이너 확인(헬스체크)** 도 저장소가 정한다. 원격으로 추가한 스택은 `docker compose up -d --wait` 로 올린다. 모든 컨테이너가 실행되고, `healthcheck` 가 있는 서비스는 `healthy` 가 될 때까지 최대 180초 기다린다. 안 되면 `배포 실패`(`컨테이너 교체·확인`). 실행하고 끝나는 컨테이너가 compose 에 있으면 "준비 안 됨"으로 판정되므로 `[deploy] optional` 에 적는다.
+**컨테이너 확인(헬스체크)** 도 저장소가 정한다. compose 파일이나 Dockerfile 의 `healthcheck` 에 적는다. 정해진 절차는 `docker compose up -d --wait` 로 올린다. 모든 컨테이너가 실행되고, `healthcheck` 가 있는 서비스는 `healthy` 가 될 때까지 최대 180초 기다린다. 안 되면 `배포 실패`(`컨테이너 교체·확인`). 실행하고 끝나는 컨테이너가 compose 에 있으면 "준비 안 됨"으로 판정되므로 `[deploy] optional` 에 적는다.
+
+**주소(도메인)는 서버가 열지 않는다.** 도메인·인증서·경로 규칙은 그 서버의 리버스 프록시 설정에 서버 주인이 직접 적는다. signet 은 프록시 설정을 읽지도 쓰지도 않고, 배포 뒤에 주소를 확인하지도 않는다. 배포의 성공·실패는 컨테이너의 헬스체크만으로 판정한다. `/status` 의 `stacks[].url` 은 서버 설정(`[stacks.<이름>] url`)에 적은 표시용 주소이고, 적지 않았으면 `null` 이다. `stacks[].hosts` 는 늘 빈 배열이다(예전 앱을 위해 남겨 둔다).
 
 ### 6.8 규칙
 
 - 원격 추가 스택은 최대 16개.
 - 스택 내용 수정은 없다. 제외한 뒤 다른 이름으로 다시 등록한다.
-- `.env` 나 서버 전용 compose override 가 필요한 프로젝트는 이 방법만으로는 뜨지 않는다. 그 파일은 서버에서 직접 만들어야 한다.
-- 도메인은 등록 요청이 아니라 저장소의 `signet.config.toml` 로 연다(6.7).
-- 스택을 제외하면 그 스택이 저장소 설정으로 연 도메인도 닫힌다(기본 블록이 있는 스택은 기본 블록으로 돌아간다).
+- `.env` 나 서버 전용 compose override 가 필요한 프로젝트는 그 파일을 서버의 배포 폴더에 먼저 만들어 둔다. 첫 배포는 빈 폴더에만 하지만, 이 파일들만 있는 폴더는 빈 폴더로 본다.
+- 도메인은 등록으로 열리지 않는다. 서버의 리버스 프록시에 직접 적는다(6.7).
+- 스택을 제외해도 프록시의 블록은 그대로다. 필요하면 서버에서 직접 지운다.
+- 제외할 수 있는 것은 원격으로 추가한 스택뿐이다. 서버 설정에 적은 스택을 제외하려 하면 `stack_rejected` 사건이 난다(서버가 `[remote_stacks] manage_all = true` 면 전부 된다).
+- 원격으로 추가한 스택은 compose 정책 검사에서 허락 목록 없이 검사된다. 배포 폴더 밖의 경로 마운트·`privileged`·`cap_add` 등이 있으면 `배포 실패`(`정책 검사`).
 - 세션은 저장하지 않는다. 비밀번호·OTP 는 로그인 요청을 보낸 뒤 바로 지운다.
 
 ### 6.9 `POST /stacks/redeploy` — 재배포 요청
@@ -559,3 +515,17 @@ v0.6: 계정을 signet 에 둘 수 있다(`signet add-account`, `signet set-otp`
 v0.7: OTP 는 선택이다. OTP 를 켜지 않은 계정도 로그인해서 스택을 관리할 수 있다. `otp_setup_required`(403)는 더 이상 나오지 않는다. OTP 를 켠 계정은 지금처럼 코드를 확인한다.
 
 v0.7.1: 요청·응답 형식은 그대로다. `/status` 에 `github`(토큰 상태), 사건 `gh_token_rejected`·`gh_token_ok` 추가. 배포 도중 서버가 꺼진 스택은 `pending` 으로 남지 않고 `failed`(`failed_step` = `중단`)가 되어 6.9 의 재배포 요청이 통한다. GitHub 에 CI 결과를 묻지 못해 건너뛴 배포의 `reason` 은 `CI 상태 확인 불가 (60분) · gh-token 확인`. 틀린 시도는 IPv6 를 `/64` 단위로 세고, 429 의 조건을 실제 값(주소당 5번)으로 바로잡았다.
+
+v0.8: 도메인 연결을 없앴다. signet 은 리버스 프록시를 다루지 않는다. 저장소의 `signet.config.toml` 에서 읽는 것은 `[deploy]` 뿐이고, `[expose]`·`[services]`·`[hosts]`·`[edge]`·`[check]` 는 읽지 않는다. 배포 단계 `도메인 연결`·`접속 확인` 과 사건 `dns_missing`·`edge_setup` 은 더 이상 나오지 않는다. `/status` 의 `stacks[].url` 은 서버 설정에 적은 표시용 값이 되고 `stacks[].hosts` 는 늘 빈 배열이다. 원격으로 추가한 스택의 첫 배포는 `.env` 와 compose override 만 든 폴더에도 된다. 요청·응답 형식은 그대로다.
+
+v0.9: 보안 보강. 요청·응답 형식은 그대로이고 아래가 더해졌다.
+
+- **서명 키 등록**: `POST /signers` 는 지금처럼 `202` 와 조회 토큰을 돌려주지만, OTP 를 확인하지 않은 요청의 새 키는 대기 목록에 들어간다(`signer_pending`). 서버에서 승인하기 전에는 그 키의 서명도, 함께 받은 조회 토큰도 통하지 않는다(조회는 `401`). 승인되면 `signer_added` 가 난다. `GET /signers` 에 `pending[]`(`principal`, `fingerprint`, `requested_at`)이 더해졌다.
+- **스택**: 추가·제외는 OTP 를 확인한 세션만(`403 otp_setup_required` 가 다시 쓰인다). 제외는 원격으로 추가한 스택만.
+- **로그인**: `429 otp_locked`. 로그인 요청에 조회 토큰을 같이 보내면 계정 단위 제한에서 빠진다.
+- **사건**: `signer_pending`, `signer_removed`, `token_revoked`, `login_failed`, `otp_failed`.
+- **배포 단계**: `정책 검사`(정해진 절차를 쓰는 스택), 실패했을 때 `파일 되돌림`, `rollback = true` 인 스택은 `컨테이너 되돌림`. 실패한 배포의 `reason` 끝에 `이전 배포본으로 되돌림` 또는 `되돌리지 못함` 이 붙는다. 실패한 단계 이름이 `이미지 정리` 로 가려지던 문제를 고쳤다.
+- **배포 기록**: `.env` 의 값은 `***` 로 가려진다. 실패했을 때의 컨테이너 로그는 기본으로 싣지 않는다(서버의 파일 경로만 나온다).
+- 창구는 `X-Forwarded-For` 를 서버가 적어 둔 프록시 주소에서 온 것만 믿는다.
+- `/status` 의 `server_version` 에 `version`, `tag`, `signed` 가 더해졌다.
+- 서버에서 명령으로 더하거나 뺀 스택(`signet add-stack`, `remove-stack`)도 `stack_added`·`stack_removed` 사건을 낸다. 이때 `ip` 는 `"local"` 이다.

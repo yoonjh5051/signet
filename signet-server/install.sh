@@ -2,6 +2,8 @@
 # signet-server 설치·갱신. 집 LAN 에서 root 로 직접 실행한다(자동 배포 대상이 아니다).
 #   sudo ./install.sh          차이를 보여 주고 물어본 뒤 설치
 #   sudo ./install.sh --yes    묻지 않고 설치
+#   sudo ./install.sh --require-signed   받은 커밋(HEAD)이 이 서버가 허락한 키로 서명돼 있을 때만 설치
+#   --no-start                 유닛을 켜지 않는다(이미 꺼 둔 서버를 갱신할 때)
 # 계정·폴더·유닛을 만들고 코드를 /usr/local/lib/signet 에 복사한다.
 # /etc/signet 의 설정(projects.toml, allowed_signers, 키, 토큰)은 없을 때만 만든다 — 덮어쓰지 않는다.
 set -euo pipefail
@@ -11,12 +13,72 @@ LIB=/usr/local/lib/signet
 ETC=/etc/signet
 VAR=/var/lib/signet
 
+# ── 사전 점검: 빠진 것이 있으면 아무것도 바꾸지 않고 멈춘다 ──
+# (여기서 걸러 두지 않으면 설치는 끝나는데 유닛이 전부 죽은 채로 남는다)
+miss=()
+if ! /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  miss+=("python3 3.11 이상 (/usr/bin/python3 은 $(/usr/bin/python3 -V 2>&1 || echo 없음))")
+fi
+for t in git ssh-keygen rsync setpriv tar systemctl; do
+  command -v "$t" >/dev/null || miss+=("$t")
+done
+if command -v git >/dev/null; then
+  gv=$(git --version | sed -E 's/^git version ([0-9]+)\.([0-9]+).*/\1 \2/')
+  read -r gmaj gmin <<<"$gv"
+  (( gmaj > 2 || (gmaj == 2 && gmin >= 34) )) || miss+=("git 2.34 이상 (지금 $(git --version))")
+fi
+if (( ${#miss[@]} )); then
+  echo "설치하기 전에 아래가 필요합니다:" >&2
+  printf '  - %s\n' "${miss[@]}" >&2
+  echo "  Debian·Ubuntu 예:  sudo apt install python3 git openssh-client rsync util-linux" >&2
+  exit 1
+fi
+# 배포(enforce)와 도메인 연결에만 필요한 것. 없어도 관찰 모드는 돈다.
+PATH="$PATH:/snap/bin"
+if ! command -v docker >/dev/null; then
+  echo "참고: docker 가 없습니다. 관찰 모드는 되지만 배포와 도메인 연결에는 docker 와 compose 플러그인이 필요합니다."
+elif ! docker compose version >/dev/null 2>&1; then
+  echo "참고: docker compose 플러그인이 없습니다 (Debian·Ubuntu: sudo apt install docker-compose-plugin)."
+fi
+
 if [[ -d $LIB/signet ]]; then
   echo "== 설치본과의 차이"
   diff -ru "$LIB/signet" "$SRC/signet" --exclude=__pycache__ || true
   for u in "$SRC"/systemd/*; do diff -u "/etc/systemd/system/$(basename "$u")" "$u" || true; done
 fi
-if [[ ${1:-} != --yes ]]; then
+YES=0; NEED_SIG=0; START=1
+for arg in "$@"; do
+  case $arg in
+    --yes) YES=1 ;;
+    --require-signed) NEED_SIG=1 ;;
+    --no-start) START=0 ;;
+    *) echo "모르는 옵션: $arg" >&2; exit 2 ;;
+  esac
+done
+
+# ── 받은 코드의 서명. 이 서버의 허용 키(없으면 저장소에 든 것)로 HEAD 를 확인한다 ──
+# signet 은 서명한 커밋만 배포한다. signet 자신도 같은 기준으로 설치할 수 있게 한다.
+G=(git -c safe.directory='*' -C "$SRC")
+VERSION=$(tr -d ' \n' < "$SRC/VERSION" 2>/dev/null || echo "?")
+SIGNERS=$ETC/allowed_signers; [[ -s $SIGNERS ]] || SIGNERS="$SRC/etc/allowed_signers"
+SIGNED=none
+if "${G[@]}" rev-parse HEAD >/dev/null 2>&1; then
+  if "${G[@]}" status --porcelain -- . 2>/dev/null | grep -q .; then
+    SIGNED=dirty
+  elif "${G[@]}" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-commit HEAD >/dev/null 2>&1; then
+    SIGNED=valid
+  fi
+fi
+case $SIGNED in
+  valid) echo "서명 확인: HEAD 는 이 서버가 허락한 키로 서명돼 있습니다." ;;
+  dirty) echo "서명 확인: 커밋하지 않은 변경이 있어 서명으로 보증되지 않는 코드입니다." ;;
+  *)     echo "서명 확인: HEAD 에 이 서버가 허락한 키의 서명이 없습니다." ;;
+esac
+if (( NEED_SIG )) && [[ $SIGNED != valid ]]; then
+  echo "--require-signed: 설치하지 않습니다." >&2; exit 1
+fi
+
+if (( ! YES )); then
   read -r -p "설치할까요? [y/N] " a; [[ $a == y || $a == Y ]] || exit 1
 fi
 
@@ -32,8 +94,9 @@ install -d -o root   -g signet-ops -m 2750 $VAR/state $VAR/state/stacks $VAR/sta
 install -d -o root   -g root       -m 755  $VAR/stage
 install -d -o root   -g root       -m 700  $VAR/deploy-home $ETC/deploy
 install -d -o root   -g root       -m 755  $ETC/stacks.d $LIB/templates
-install -d -o root   -g root       -m 755  $VAR/edge $VAR/edge/sites
 install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
+# 감시가 GitHub 에 붙을 때 확인하는 호스트 키. 없을 때만 넣는다.
+[[ -e $ETC/watch/known_hosts ]] || install -o root -g root -m 644 "$SRC/etc/github_known_hosts" $ETC/watch/known_hosts
 # 계정 관리를 맡길 화면이 있을 때 쓰는 곳(선택). 목록은 root 가 쓰고, requests 의 주인은 그 화면의 uid 로 직접 바꾼다.
 install -d -o root -g root -m 755 $VAR/accounts
 [[ -d $VAR/accounts/requests ]] || install -d -o root -g root -m 700 $VAR/accounts/requests
@@ -53,7 +116,9 @@ mv $LIB/signet.new $LIB/signet; rm -rf $LIB/signet.old
 
 COMMIT=$(git -c safe.directory='*' -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)
 DIRTY=$(git -c safe.directory='*' -C "$SRC" status --porcelain -- . 2>/dev/null | grep -q . && echo true || echo false)
-printf '{"commit": "%s", "dirty": %s, "installed_at": "%s"}\n' "$COMMIT" "$DIRTY" "$(date -u +%FT%TZ)" > $LIB/VERSION.json
+TAG=$("${G[@]}" describe --tags --exact-match HEAD 2>/dev/null || true)
+printf '{"version": "%s", "tag": "%s", "commit": "%s", "dirty": %s, "signed": %s, "installed_at": "%s"}\n' \
+  "$VERSION" "$TAG" "$COMMIT" "$DIRTY" "$([[ $SIGNED == valid ]] && echo true || echo false)" "$(date -u +%FT%TZ)" > $LIB/VERSION.json
 
 [[ -e $ETC/projects.toml   ]] || install -o root -g root -m 644 "$SRC/etc/projects.example.toml" $ETC/projects.toml
 [[ -e $ETC/allowed_signers ]] || install -o root -g root -m 644 "$SRC/etc/allowed_signers" $ETC/
@@ -65,8 +130,32 @@ printf '{"commit": "%s", "dirty": %s, "installed_at": "%s"}\n' "$COMMIT" "$DIRTY
 
 install -o root -g root -m 644 "$SRC"/systemd/* /etc/systemd/system/
 systemctl daemon-reload
+if (( ! START )); then
+  echo "설치 완료: $VERSION $COMMIT (dirty=$DIRTY). 유닛은 건드리지 않았습니다(--no-start)."
+  exit 0
+fi
 systemctl enable -q --now signet-watch.timer signet-collect.timer signet-deploy.timer signet-verify.path signet-enroll.path signet-repos.path
 systemctl try-restart signet-verify.path signet-enroll.path signet-repos.path    # 바뀐 감시 경로를 다시 읽힌다
 systemctl enable -q signet-ops.service
 systemctl restart signet-ops.service
-echo "설치 완료: $COMMIT (dirty=$DIRTY)"
+
+# 창구가 실제로 떴는지 본다. 떠 있지 않으면 설치가 끝났다고 말하지 않는다.
+sleep 2
+if ! systemctl is-active -q signet-ops.service; then
+  echo "창구(signet-ops)가 뜨지 않았습니다. 아래 기록을 확인해 주세요." >&2
+  journalctl -u signet-ops -n 15 --no-pager >&2 || true
+  echo "흔한 원인: [ops] listen 의 주소가 아직 없거나(docker 네트워크) 포트를 다른 프로그램이 쓰고 있습니다." >&2
+  exit 1
+fi
+# 창구는 기본으로 이 서버 안(localhost)에서 오는 요청만 받는다. 다른 주소에서 듣게 해 두고
+# 허용 대역을 더하지 않으면 요청이 말없이 버려진다(접속하는 쪽은 시간 초과만 본다).
+LISTEN=$(/usr/bin/python3 -I -c 'import tomllib,sys
+print((tomllib.load(open(sys.argv[1],"rb")).get("ops") or {}).get("listen","127.0.0.1:3300"))' $ETC/projects.toml 2>/dev/null || echo "?")
+if [[ $LISTEN != 127.* && $LISTEN != "?" ]] && ! grep -qs '^IPAddressAllow=' /etc/systemd/system/signet-ops.service.d/*.conf; then
+  echo "주의: 창구가 $LISTEN 에서 듣지만 허용 대역이 localhost 뿐입니다."
+  echo "      /etc/systemd/system/signet-ops.service.d/local.conf 에 [Service] IPAddressAllow=<대역> 을 더해야 합니다."
+fi
+echo "설치 완료: $VERSION $COMMIT (dirty=$DIRTY)"
+if [[ ! -s $ETC/accounts.json ]] && ! id signet-deploy >/dev/null 2>&1; then
+  echo "처음 설치했다면 이어서:  sudo signet init"
+fi

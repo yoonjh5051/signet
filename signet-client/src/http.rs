@@ -244,11 +244,13 @@ pub enum SessionOutcome {
     Rejected(u32, String),
 }
 
-/// `POST /session`. 토큰 없이 계정(+OTP)으로 부른다.
+/// `POST /session`. 계정(+OTP)으로 부른다.
+/// 이 PC 의 조회 토큰(`sgt_…`)이 있으면 같이 보낸다. 서버는 등록된 기기의 로그인을 계정 단위 시도 제한에서
+/// 빼 준다 — 남이 틀린 비밀번호를 계속 보내 계정을 잠가도 이 PC 에서는 로그인된다.
 /// 본문에는 비밀번호가 들어 있으므로 호출한 쪽에서 보낸 뒤 지운다.
-pub fn post_session(base: &str, body: &[u8]) -> Result<SessionOutcome, ApiError> {
+pub fn post_session(base: &str, device_token: Option<&str>, body: &[u8]) -> Result<SessionOutcome, ApiError> {
     let url = format!("{}/session", base.trim_end_matches('/'));
-    let r = request("POST", &url, None, Some(body), 30_000).map_err(ApiError::Network)?;
+    let r = request("POST", &url, device_token, Some(body), 30_000).map_err(ApiError::Network)?;
     if r.status == 200 {
         let a: crate::api::SessionAccepted = serde_json::from_slice(&r.body).map_err(|e| ApiError::Parse(e.to_string()))?;
         return Ok(SessionOutcome::Accepted(a));

@@ -6,7 +6,9 @@
   - 배포 폴더는 [remote_stacks] deploy_root 아래 <스택 이름> 으로 서버가 정한다.
     첫 배포는 그 폴더가 없거나 비어 있을 때만 된다(deploy 부품이 확인)
   - 배포 절차는 정해진 것(template)만 고른다. 명령을 받지 않는다
-  - OTP 확인을 거친 요청만 받는다
+  - 추가·제외는 OTP 확인을 거친 요청만 받는다(재배포 요청은 OTP 없이도 받는다)
+  - 제외는 원격으로 추가한 스택만. 서버 설정에 적은 스택은 서버에서 뺀다
+    ([remote_stacks] manage_all = true 를 적은 서버는 전부)
 
 제외는 설정에서 빼서 감시·배포를 멈출 뿐이다. 폴더·컨테이너·GitHub 저장소는 그대로다.
 """
@@ -51,7 +53,13 @@ def ensure_watch_key(repo):
         return " ".join(f.read().split()[:2])
 
 
+def need_otp(req):
+    if req.get("otp") is not True:
+        raise Rejected("OTP 를 확인한 요청만 받음 (계정에 OTP 를 켜야 함: sudo signet set-otp <이름>)")
+
+
 def add(req):
+    need_otp(req)
     name, repo, branch = req.get("name"), req.get("repo"), req.get("branch") or "main"
     template = req.get("template") or "compose"
     if not (isinstance(name, str) and NAME_RE.match(name)):
@@ -109,10 +117,13 @@ def remove(req):
     name = req.get("name")
     if not (isinstance(name, str) and c.NAME_RE.match(name)):
         raise Rejected("스택 이름 형식 오류")
+    need_otp(req)
     cfg = c.load_config()
     st = cfg["stacks"].get(name)
     if not st:
         raise Rejected(f"없는 스택: {name}")
+    if not st.get("managed") and (cfg.get("remote_stacks") or {}).get("manage_all") is not True:
+        raise Rejected(f"서버 설정에 적은 스택은 서버에서만 제외할 수 있음: {name}")
     os.makedirs(c.STACKS_D, mode=0o755, exist_ok=True)
     fd = os.open(f"{c.STACKS_D}/{name}.removed", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:

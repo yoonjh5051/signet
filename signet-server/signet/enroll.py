@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 
+from . import accounts as accts
 from . import admin
 from . import common as c
 from . import collect
@@ -20,7 +21,10 @@ ACCOUNT_REQUESTS = f"{c.VAR}/accounts/requests"   # 계정 관리를 맡은 화�
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 ALLOWED = f"{c.ETC}/allowed_signers"
 TOKENS = f"{c.ETC}/ops-tokens"
+PENDING = f"{c.ETC}/pending_signers.json"     # 받았지만 아직 허락하지 않은 키(root 600)
+REVOKED = f"{c.ETC}/revoked_signers"          # 폐기한 키. 검증이 이 키의 서명을 거부한다
 MAX_SIGNERS = 8
+MAX_PENDING = 8
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 KEY_TYPES = ("ssh-ed25519", "sk-ssh-ed25519@openssh.com")
 KEY_RE = re.compile(r"^AAAA[A-Za-z0-9+/]{40,700}={0,2}$")
@@ -48,7 +52,95 @@ def rewrite(path, lines, mode, gid=None):
     os.replace(tmp, path)
 
 
+def settings():
+    """[accounts] 설정. 읽지 못하면 가장 조이는 쪽으로 본다."""
+    try:
+        import tomllib
+        with open(f"{c.ETC}/projects.toml", "rb") as f:
+            acc = tomllib.load(f).get("accounts")
+    except (OSError, ValueError):
+        acc = None
+    acc = acc if isinstance(acc, dict) else {}
+    return {"signer_requires": "approve" if acc.get("signer_requires") == "approve" else "otp",
+            "web_requests": acc.get("web_requests") is True}
+
+
+def fingerprint(ktype, key):
+    rc, out, _ = c.run(["ssh-keygen", "-lf", "-"], env={"PATH": c.GIT_ENV["PATH"]},
+                       input=f"{ktype} {key}\n", timeout=10)
+    parts = out.split()
+    if rc != 0 or len(parts) < 2 or not parts[1].startswith("SHA256:"):
+        raise ValueError("ssh-keygen 이 키를 읽지 못했다")
+    return parts[1]
+
+
+def _lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.readlines()
+    except OSError:
+        return []
+
+
+def _active(lines):
+    return [l for l in lines if l.strip() and not l.startswith("#")]
+
+
+def _key_of(line):
+    """허용 키 한 줄에서 (이름, 키 종류, 키). 형식이 아니면 None."""
+    parts = line.split()
+    i = next((n for n, p in enumerate(parts) if p in KEY_TYPES), None)
+    if i is None or i + 1 >= len(parts) or not parts:
+        return None
+    return parts[0], parts[i], parts[i + 1]
+
+
+def pending():
+    data = c.read_json(PENDING, {}) or {}
+    return [p for p in data.get("pending", []) if isinstance(p, dict)] if isinstance(data, dict) else []
+
+
+def _save_pending(items):
+    c.write_json(PENDING, {"pending": items}, 0o600)
+
+
+def is_revoked(key):
+    return any(key in l.split() for l in _active(_lines(REVOKED)))
+
+
+def _allow(name, ktype, key):
+    lines = _lines(ALLOWED)
+    if len(_active(lines)) >= MAX_SIGNERS:
+        raise ValueError(f"허용 키가 이미 {MAX_SIGNERS}개다")
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    lines.append(f'{name} namespaces="git" {ktype} {key} signet:{name} {c.now()[:10]}\n')
+    rewrite(ALLOWED, lines, 0o644)
+
+
+def _set_token(name, tok):
+    """조회 토큰: 같은 기기 이름의 예전 것은 바꾼다. tok 가 None 이면 지우기만 한다."""
+    tl = [l for l in _lines(TOKENS) if not (len(l.split()) >= 2 and l.split()[1] == name)]
+    if tok:
+        tl.append(f"{tok} {name}\n")
+    rewrite(TOKENS, tl, 0o640, os.stat(TOKENS).st_gid if os.path.exists(TOKENS) else None)
+
+
+def publish():
+    """창구가 내보내는 목록을 다시 쓴다(지문만. 대기 중인 키도 같이 보인다)."""
+    data = collect.signers()
+    data["pending"] = [{"principal": p.get("principal"), "fingerprint": p.get("fingerprint"),
+                        "requested_at": p.get("at")} for p in pending()]
+    c.write_json(f"{c.STATE}/signers.json", data)
+
+
 def apply(req):
+    """서명 키 등록 요청. 새 키는 OTP 를 확인한 요청일 때만 바로 허락한다.
+
+    그 밖의 요청(OTP 를 켜지 않은 계정, 관리 화면에서 만들거나 바꾼 뒤 서버에서 확인하지 않은 계정,
+    [accounts] signer_requires = "approve" 인 서버)은 대기 목록에 둔다. 서버에서
+    `signet approve-signer <이름>` 을 실행해야 그 키로 서명한 커밋이 배포된다.
+    """
     name, ktype, key = req.get("principal"), req.get("key_type"), req.get("key")
     tok = req.get("token_sha256")
     if not (isinstance(name, str) and NAME_RE.match(name)):
@@ -58,46 +150,159 @@ def apply(req):
     if not (isinstance(tok, str) and HEX64.match(tok)):
         raise ValueError("토큰 해시가 올바르지 않다")
     ip = req.get("ip") if isinstance(req.get("ip"), str) and IP_RE.match(req["ip"]) else "?"
+    fp = fingerprint(ktype, key)
+    if is_revoked(key):
+        raise ValueError(f"폐기한 키다: {fp}")
 
-    rc, out, _ = c.run(["ssh-keygen", "-lf", "-"], env={"PATH": c.GIT_ENV["PATH"]},
-                       input=f"{ktype} {key}\n", timeout=10)
-    parts = out.split()
-    if rc != 0 or len(parts) < 2 or not parts[1].startswith("SHA256:"):
-        raise ValueError("ssh-keygen 이 키를 읽지 못했다")
-    fp = parts[1]
-
-    with open(ALLOWED, encoding="utf-8") as f:
-        lines = f.readlines()
-    active = [l for l in lines if l.strip() and not l.startswith("#")]
-    known = any(len(l.split()) >= 4 and key in l.split() for l in active)
-    if not known:
-        if len(active) >= MAX_SIGNERS:
-            raise ValueError(f"허용 키가 이미 {MAX_SIGNERS}개다")
-        if lines and not lines[-1].endswith("\n"):
-            lines[-1] += "\n"
-        lines.append(f'{name} namespaces="git" {ktype} {key} signet:{name} {c.now()[:10]}\n')
-        rewrite(ALLOWED, lines, 0o644)
-
-    # 조회 토큰: 같은 기기 이름의 예전 것은 바꾼다.
-    try:
-        with open(TOKENS, encoding="utf-8") as f:
-            tl = [l for l in f.readlines() if not (len(l.split()) >= 2 and l.split()[1] == name)]
-    except OSError:
-        tl = []
-    tl.append(f"{tok} {name}\n")
-    rewrite(TOKENS, tl, 0o640, os.stat(TOKENS).st_gid if os.path.exists(TOKENS) else None)
-
-    c.write_json(f"{c.STATE}/signers.json", collect.signers())
+    who = req.get("account") if isinstance(req.get("account"), str) and NAME_RE.match(req["account"]) else None
     otp = "OTP 확인됨" if req.get("otp") is True else "OTP 없이"
-    who = req.get("account")
-    if isinstance(who, str) and NAME_RE.match(who):
+    if who:
         otp += f" · 계정 {who}"
+    known = any(len(l.split()) >= 4 and key in l.split() for l in _active(_lines(ALLOWED)))
     if known:
+        _set_token(name, tok)
+        publish()
         c.emit("signer_token_renewed", "warning", f"조회 토큰 재발급: {name}",
                f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)
-    else:
+        return
+
+    why = None
+    if settings()["signer_requires"] == "approve":
+        why = "이 서버는 키 등록을 서버에서 승인한다"
+    elif req.get("otp") is not True:
+        why = "OTP 를 확인하지 않은 요청"
+    elif who and (accts.load().get(who) or {}).get("unconfirmed"):
+        why = "관리 화면에서 만들거나 바꾼 뒤 서버에서 확인하지 않은 계정"
+    if why is None:
+        _allow(name, ktype, key)
+        _set_token(name, tok)
+        publish()
         c.emit("signer_added", "critical", f"서명 키 등록: {name}",
                f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)
+        return
+    items = [p for p in pending() if p.get("key") != key]
+    if len(items) >= MAX_PENDING:
+        raise ValueError(f"승인을 기다리는 키가 이미 {MAX_PENDING}개다")
+    items.append({"principal": name, "key_type": ktype, "key": key, "fingerprint": fp,
+                  "token_sha256": tok, "account": who, "ip": ip, "at": c.now()})
+    _save_pending(items)
+    publish()
+    c.emit("signer_pending", "critical", f"서명 키 승인 대기: {name}",
+           f"{fp} · {ip} · {otp} · {why}. 허락하려면 서버에서: sudo signet approve-signer {name}",
+           principal=name, fingerprint=fp, ip=ip)
+
+
+def _match(item_name, item_fp, who):
+    return who == item_name or who == item_fp
+
+
+def approve(who):
+    """대기 중인 키를 허락한다(root 가 서버에서). who: 이름 또는 지문."""
+    items = pending()
+    hit = [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
+    if not hit:
+        raise ValueError(f"승인을 기다리는 키가 없습니다: {who}")
+    if len(hit) > 1:
+        raise ValueError("같은 이름으로 기다리는 키가 여럿입니다. 지문(SHA256:…)으로 골라 주세요.")
+    p = hit[0]
+    if p.get("key_type") not in KEY_TYPES or not KEY_RE.match(str(p.get("key"))) \
+            or not NAME_RE.match(str(p.get("principal"))):
+        raise ValueError("대기 목록의 내용이 올바르지 않습니다.")
+    if is_revoked(p["key"]):
+        raise ValueError("폐기한 키입니다.")
+    fp = fingerprint(p["key_type"], p["key"])
+    _allow(p["principal"], p["key_type"], p["key"])
+    if isinstance(p.get("token_sha256"), str) and HEX64.match(p["token_sha256"]):
+        _set_token(p["principal"], p["token_sha256"])
+    _save_pending([x for x in items if x is not p])
+    publish()
+    c.emit("signer_added", "critical", f"서명 키 등록: {p['principal']}",
+           f"{fp} · 서버에서 승인", principal=p["principal"], fingerprint=fp)
+    return f"{p['principal']} ({fp}) 키를 허락했습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
+
+
+def remove_signer(who):
+    """키를 뺀다(root 가 서버에서). who: 이름 또는 지문. 허용 목록에 있던 키는 폐기 목록으로 옮긴다."""
+    lines, keep, gone = _lines(ALLOWED), [], []
+    for l in lines:
+        k = _key_of(l) if l.strip() and not l.startswith("#") else None
+        fp = None
+        if k:
+            try:
+                fp = fingerprint(k[1], k[2])
+            except ValueError:
+                pass
+        if k and _match(k[0], fp, who):
+            gone.append((k, fp))
+        else:
+            keep.append(l)
+    items = pending()
+    drop_p = [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
+    if not gone and not drop_p:
+        raise ValueError(f"그런 키가 없습니다: {who}")
+    out = []
+    if gone:
+        rev = _lines(REVOKED)
+        if rev and not rev[-1].endswith("\n"):
+            rev[-1] += "\n"
+        rev += [f"{k[1]} {k[2]} {k[0]} {c.now()[:10]}\n" for k, _ in gone]
+        rewrite(REVOKED, rev, 0o644)          # 먼저 폐기 목록에 올리고, 그다음 허용 목록에서 뺀다
+        rewrite(ALLOWED, keep, 0o644)
+        for k, fp in gone:
+            if not any((_key_of(l) or [None])[0] == k[0] for l in _active(keep)):
+                _set_token(k[0], None)        # 같은 이름의 다른 키가 남아 있지 않으면 조회 토큰도 뺀다
+            c.emit("signer_removed", "critical", f"서명 키 폐기: {k[0]}",
+                   f"{fp} · 서버에서 폐기. 이 키로 서명한 커밋은 더 이상 배포되지 않습니다.",
+                   principal=k[0], fingerprint=fp)
+            out.append(f"{k[0]} ({fp}) 키를 폐기했습니다.")
+    if drop_p:
+        _save_pending([p for p in items if p not in drop_p])
+        out += [f"{p.get('principal')} ({p.get('fingerprint')}) 의 등록 요청을 버렸습니다." for p in drop_p]
+    publish()
+    return "\n".join(out)
+
+
+def revoke_token(device):
+    if not any(len(l.split()) >= 2 and l.split()[1] == device for l in _lines(TOKENS)):
+        raise ValueError(f"그런 기기의 조회 토큰이 없습니다: {device}")
+    _set_token(device, None)
+    c.emit("token_revoked", "warning", f"조회 토큰 폐기: {device}", "서버에서 폐기했습니다.", principal=device)
+    return f"{device} 의 조회 토큰을 폐기했습니다. 그 기기의 앱은 다시 등록해야 합니다."
+
+
+def list_signers():
+    out = []
+    for l in _active(_lines(ALLOWED)):
+        k = _key_of(l)
+        if k:
+            try:
+                fp = fingerprint(k[1], k[2])
+            except ValueError:
+                fp = "?"
+            out.append(f"허용   {k[0]:<20} {fp}")
+    for p in pending():
+        out.append(f"대기   {str(p.get('principal')):<20} {p.get('fingerprint')}   "
+                   f"{str(p.get('at'))[:10]} {p.get('ip')} 계정 {p.get('account') or '?'}")
+    out.append(f"폐기한 키 {len(_active(_lines(REVOKED)))}개 · 조회 토큰 "
+               f"{', '.join(l.split()[1] for l in _lines(TOKENS) if len(l.split()) >= 2 and not l.startswith('#')) or '없음'}")
+    return "\n".join(out)
+
+
+def auth_report(req):
+    """창구가 알린 로그인 실패. 값은 표시에만 쓴다."""
+    kind = req.get("kind")
+    who = req.get("account") if isinstance(req.get("account"), str) and accts.NAME_RE.match(req["account"]) else None
+    ip = req.get("ip") if isinstance(req.get("ip"), str) and IP_RE.match(req["ip"]) else "?"
+    n = req.get("count") if isinstance(req.get("count"), int) and 0 < req["count"] < 10000 else "?"
+    if kind == "login":
+        c.emit("login_failed", "warning", "로그인 실패 반복",
+               f"{'계정 ' + who if who else '없는 계정'} · {ip} · 10분 안에 {n}회", account=who, ip=ip)
+    elif kind in ("otp", "otp_locked"):
+        c.emit("otp_failed", "critical", f"OTP 실패: {who or '?'}" + (" (잠금)" if kind == "otp_locked" else ""),
+               f"비밀번호는 맞았고 OTP 가 틀렸습니다 · {ip} · {n}회. 직접 한 것이 아니면 비밀번호를 바꾸세요: "
+               f"sudo signet passwd {who or '<이름>'}", account=who, ip=ip)
+    else:
+        raise ValueError("알 수 없는 알림")
 
 
 def account_requests():
@@ -107,6 +312,7 @@ def account_requests():
         names = sorted(os.listdir(ACCOUNT_REQUESTS))
     except OSError:
         return 0
+    enabled = settings()["web_requests"]
     for fn in names:
         if not fn.endswith(".json") or fn.startswith("."):
             continue
@@ -114,6 +320,9 @@ def account_requests():
         rid = fn[:-5] if ID_RE.match(fn[:-5]) else "?"
         res = {"id": rid, "action": None, "name": None, "ok": False, "error": None, "at": c.now()}
         try:
+            if not enabled:
+                raise ValueError("관리 화면의 계정 요청은 꺼져 있습니다. 켜려면 projects.toml 에 "
+                                 "[accounts] web_requests = true")
             req = read_request(path)
             if not isinstance(req, dict) or req.get("action") not in admin.REQUEST_ACTIONS:
                 raise ValueError("처리할 수 없는 요청입니다.")
@@ -159,6 +368,8 @@ def main():
                     # 로그인한 앱이 저장소 목록을 새로 달라고 한 것. 조회는 네트워크가 있는 부품이 한다.
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
                     os.close(fd)
+                elif action == "auth_report":
+                    auth_report(req)
                 elif action is None:
                     apply(req)
                 else:
@@ -169,7 +380,7 @@ def main():
                 print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
                 if action in ("stack_add", "stack_remove"):
                     c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200])
-                else:
+                elif action is None:
                     c.emit("signer_rejected", "warning", "서명 키 등록 거부", str(e)[:200])
             finally:
                 try:

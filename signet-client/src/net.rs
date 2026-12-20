@@ -218,6 +218,7 @@ pub fn enroll_error_text(code: &str) -> String {
     match code {
         "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
+        "otp_locked" => "OTP 코드를 여러 번 틀려 잠시 잠겼습니다. 잠시 후 다시 시도하세요.".into(),
         "invalid_key" => "등록할 수 없는 키입니다. ed25519 키만 등록할 수 있습니다.".into(),
         "invalid_name" => "기기 이름은 영문, 숫자, . _ - 만 쓸 수 있습니다 (32자 이내).".into(),
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
@@ -247,7 +248,8 @@ pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: O
             Ok(b) => b,
             Err(e) => return post(Msg::Session(SessionResult::Failed(e.to_string()))),
         };
-        let outcome = http::post_session(&base, &body);
+        let device_token = shared.token.lock().unwrap().clone();
+        let outcome = http::post_session(&base, device_token.as_deref(), &body);
         body.iter_mut().for_each(|b| *b = 0);
         if let Some(o) = &mut otp {
             signet::util::wipe_string(o);
@@ -353,6 +355,8 @@ pub fn stack_error_text(code: &str) -> String {
         "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
         "otp_required" => "OTP 코드를 입력하세요.".into(),
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
+        "otp_locked" => "OTP 코드를 여러 번 틀려 잠시 잠겼습니다. 잠시 후 다시 시도하세요.".into(),
+        "otp_setup_required" => "스택을 추가하거나 제외하려면 계정에 OTP 를 켜야 합니다. 서버에서: sudo signet set-otp <이름>".into(),
         "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),
         "invalid_name" => "스택 이름은 영문 소문자, 숫자, - 만 쓸 수 있습니다 (32자 이내, 첫 글자는 영문이나 숫자).".into(),
         "invalid_repo" => "등록할 수 없는 저장소입니다. 목록에서 다시 고르세요.".into(),

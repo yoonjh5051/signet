@@ -38,7 +38,8 @@ class DeployTest(unittest.TestCase):
         self.repo = f"{d}/intake/o__r.git"
         sh("git", "init", "-q", "--bare", self.repo)
         self.st = {"repo": "o/r", "branch": "main", "mode": "enforce",
-                   "deploy_dir": f"{d}/dest", "deploy_user": "root"}
+                   "deploy_dir": f"{d}/dest", "deploy_user": "root",
+                   "trust_deploy_owner": True}
         self.cfg = {"mode": "observe", "stacks": {"s": self.st}}
         self.script("echo '::step:: 하나'; echo hi; echo '::step:: 둘'; cat a.txt > ran.txt")
         open(f"{d}/dest/.env", "w").write("SECRET=1\n")
@@ -131,6 +132,116 @@ class DeployTest(unittest.TestCase):
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"], d["deployed_commit"]), ("failed", "빌드", a))
         self.assertEqual(self.events()[-1], "deploy_failed")
+
+    def test_failure_restores_files(self):
+        """실패한 배포가 반영한 파일은 이전 배포본으로 돌아간다. 새 커밋이 더한 파일도 지워진다."""
+        a = self.commit({"a.txt": "1", "gone.txt": "g"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        dest = f"{self.d}/dest"
+        open(f"{dest}/a.txt", "w").write("1"); open(f"{dest}/gone.txt", "w").write("g")
+        self.commit({"a.txt": "2", "new.txt": "n"}, rm=("gone.txt",))
+        self.script("echo '::step:: 빌드'; test \"$(cat a.txt)\" = 2; test -f new.txt; false")
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d["deployed_commit"]), ("failed", "빌드", a))
+        self.assertIn("이전 배포본으로 되돌림", d["reason"])
+        self.assertEqual((open(f"{dest}/a.txt").read(), open(f"{dest}/gone.txt").read()), ("1", "g"))
+        self.assertFalse(os.path.exists(f"{dest}/new.txt"))
+        self.assertEqual(open(f"{dest}/.env").read(), "SECRET=1\n")
+        rec = [json.loads(l) for l in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual([(x["name"], x["ok"]) for x in rec["steps"]][-2:], [("빌드", False), ("파일 되돌림", True)])
+
+    def test_policy_step_for_template_stacks(self):
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        open(f"{self.d}/dest/a.txt", "w").write("1")
+        self.commit({"a.txt": "2"})
+        self.st["template"] = "compose"
+        self.addCleanup(setattr, deploy, "compose_config", deploy.compose_config)
+        self.addCleanup(setattr, deploy, "run_script", deploy.run_script)
+        ran = []
+        deploy.run_script = lambda *x, **k: (ran.append(1), (True, None))[1]
+        deploy.compose_config = lambda name, st: ({"services": {"web": {"privileged": True}}}, None)
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("failed", "정책 검사"))
+        self.assertIn("privileged", d["reason"])
+        self.assertEqual((ran, open(f"{self.d}/dest/a.txt").read()), ([], "1"))     # 절차는 돌지 않았고 파일도 돌아갔다
+        self.commit({"a.txt": "3"})
+        self.st["allow"] = {"privileged": ["web"]}
+        self.assertEqual((self.tick()["result"], ran), ("succeeded", [1]))
+        self.commit({"a.txt": "4"})
+        deploy.compose_config = lambda name, st: (None, "yaml: line 3: did not find expected key")
+        self.assertEqual(self.tick()["failed_step"], "정책 검사")
+
+    def test_log_masks_env_values(self):
+        open(f"{self.d}/dest/.env", "w").write("# c\nTOKEN='s3cr3t-value-123'\nSHORT=abc\nURL=postgres://u:pw@db/x\n")
+        self.assertEqual(deploy.env_secrets(f"{self.d}/dest"), ["postgres://u:pw@db/x", "s3cr3t-value-123"])
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.commit({"a.txt": "2"})
+        self.script("echo '::step:: 하나'; . ./.env; echo \"token=$TOKEN short=$SHORT\"")
+        d = self.tick()
+        log = open(f"{c.STATE}/deploy-logs/{d['last_id']}.log").read()
+        self.assertIn("token=*** short=abc", log)
+        self.assertNotIn("s3cr3t", log)
+
+    def test_require_all_signed(self):
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        mid = self.commit({"a.txt": "2"}, key=None)                    # 가운데 커밋에 서명이 없다
+        self.commit({"a.txt": "3"})
+        self.st["require_signed"] = "all"
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
+        self.assertIn(mid[:7], d["reason"])
+        self.st.pop("require_signed")                                  # 기본은 끝 커밋만 본다
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.assertEqual(self.tick()["result"], "succeeded")
+
+    def test_perm_problem(self):
+        dd = f"{self.d}/dest"
+        st = {"deploy_dir": dd}
+        os.chown(dd, 0, 0) if os.geteuid() == 0 else None
+        if os.geteuid() != 0:
+            self.skipTest("root 로 돌릴 때만")
+        os.chmod(dd, 0o755)
+        self.assertIsNone(deploy.perm_problem(st))
+        os.chmod(dd, 0o775)
+        self.assertIn("그룹", deploy.perm_problem(st))
+        os.chmod(dd, 0o755)
+        os.chmod(f"{dd}/.env", 0o666)
+        self.assertIn(".env", deploy.perm_problem(st))
+        os.chmod(f"{dd}/.env", 0o600)
+        os.symlink("/etc/passwd", f"{dd}/compose.yaml")
+        self.assertIn("compose.yaml", deploy.perm_problem(st))
+        os.unlink(f"{dd}/compose.yaml")
+        import pwd
+        login = next((p for p in pwd.getpwall() if p.pw_uid >= 1000 and p.pw_shell.endswith(("bash", "sh", "zsh"))), None)
+        nologin = next((p for p in pwd.getpwall() if 0 < p.pw_uid < 1000 and p.pw_shell.endswith(("nologin", "false"))), None)
+        if login:
+            os.chown(dd, login.pw_uid, -1)
+            self.assertIn("로그인할 수 있는 계정", deploy.perm_problem(st))
+            self.assertIsNone(deploy.perm_problem(dict(st, trust_deploy_owner=True)))
+        if nologin:
+            os.chown(dd, nologin.pw_uid, -1)
+            self.assertIsNone(deploy.perm_problem(st))
+            os.chown(f"{dd}/.env", login.pw_uid if login else 12345, -1)       # 서버 전용 파일의 주인이 제3자
+            self.assertIn(".env", deploy.perm_problem(st))
+
+    def test_prune(self):
+        os.makedirs(f"{c.STATE}/deploy-logs")
+        old, new = f"{c.STATE}/deploy-logs/1-s.log", f"{c.STATE}/deploy-logs/2-s.log"
+        open(old, "w").close(); open(new, "w").close()
+        os.utime(old, (1, 1))
+        open(f"{c.STATE}/deploys.jsonl", "w").write("".join(f'{{"id": "{i}"}}\n' for i in range(50)))
+        self.addCleanup(deploy.OPTS.update, dict(deploy.OPTS))
+        deploy.load_opts({"retention": {"deploy_logs_days": 30, "deploys_keep": 20}, "ops": {}})
+        deploy.prune()
+        self.assertEqual(os.listdir(f"{c.STATE}/deploy-logs"), ["2-s.log"])
+        lines = open(f"{c.STATE}/deploys.jsonl").readlines()
+        self.assertEqual((len(lines), json.loads(lines[-1])["id"]), (20, "49"))
+        open(old, "w").close(); os.utime(old, (1, 1))
+        deploy.prune()                                                 # 하루에 한 번만 돈다
+        self.assertTrue(os.path.exists(old))
 
     def test_managed_first_deploy(self):
         import shutil

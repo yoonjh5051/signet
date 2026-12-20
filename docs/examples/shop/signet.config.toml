@@ -1,20 +1,10 @@
-# shop — signet 배포 설정 (직접 방식의 예시)
-[services]
-api     = 3000
-web     = 8080
-storage = 9000
+# shop — signet 배포 설정. 없어도 되는 파일이다. 정해진 절차에 끼울 단계만 적는다.
+# 주소(도메인)는 여기에 적지 않는다. 서버의 리버스 프록시 설정에 직접 적는다.
+[deploy]
+before = [ { service = "api", run = "node dist/migrate.js", name = "마이그레이션" } ]
+after  = [ { service = "web", run = "nginx -s reload", name = "nginx 다시 읽기" } ]
+optional = ["mailer"]       # 실행하고 끝나도 되는 서비스
+wait_timeout = 240
 
-[edge]
-file = "deploy/site.caddy"
-
-[branch.main.hosts]
-app   = "shop"
-media = "media.shop"
-
-[branch.dev.hosts]
-app   = "shop-dev"
-media = "media.shop-dev"
-
-[check]
-host = "app"
-path = "/api/healthz"
+[branch.dev.deploy]         # dev 브랜치에서는 배포 후 단계를 뺀다
+after = []

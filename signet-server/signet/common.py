@@ -16,12 +16,17 @@ PUB = f"{VAR}/pub"            # root 가 쓰고 signet 이 읽는다 (마지막�
 INTAKE = f"{VAR}/intake"      # root: 묶음(bundle)에서 꺼낸 커밋 보관
 STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 
+# 창구가 받는 POST 경로(PREFIX 뒤). 창구와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
+OPS_PREFIX = "/ops/v1"
+OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy")
+
+ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 # root 가 git 을 부를 때는 남의 설정을 읽지 않는다.
 GIT_ENV = {
-    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin",   # snap 으로 깐 docker
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_TERMINAL_PROMPT": "0",
@@ -84,11 +89,32 @@ def load_config(include_removed=False):
         names = sorted(os.listdir(STACKS_D))
     except OSError:
         names = []
+    for fn in names:                     # 스택마다 파일 하나(<이름>.toml). 서버에서 root 가 적은 것이라 projects.toml 과 똑같이 믿는다
+        if fn.endswith(".toml") and not fn.startswith("."):
+            name = fn[:-5]
+            if name in cfg["stacks"]:
+                raise ValueError(f"스택 {name}: projects.toml 과 stacks.d/{fn} 양쪽에 있다 (한쪽만 남긴다)")
+            with open(f"{STACKS_D}/{fn}", "rb") as f:
+                try:
+                    st = tomllib.load(f)
+                except tomllib.TOMLDecodeError as e:
+                    raise ValueError(f"stacks.d/{fn}: {e}") from None
+            unknown = sorted(k for k, v in st.items() if isinstance(v, dict) and k != "allow")
+            if unknown:                  # [stacks.x] 머리글을 그대로 옮겨 적은 경우 등
+                raise ValueError(f"stacks.d/{fn}: 표 [{unknown[0]}] 를 둘 수 없다 "
+                                 f"(이 파일에는 스택의 항목을 머리글 없이 적고, 표는 [allow] 뿐이다)")
+            cfg["stacks"][name] = st
     for fn in names:                     # 원격으로 추가한 스택. projects.toml 의 것을 덮지 않는다
         if fn.endswith(".json") and not fn.startswith("."):
             st = read_json(f"{STACKS_D}/{fn}")
             if isinstance(st, dict) and fn[:-5] not in cfg["stacks"]:
                 st["managed"] = True
+                # 요청으로 만든 스택이 정할 수 없는 것들. 서버 설정에서만 온다.
+                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed"):
+                    st.pop(k, None)
+                du = (cfg.get("remote_stacks") or {}).get("deploy_user")
+                if isinstance(du, str) and NAME_RE.match(du):
+                    st["deploy_user"] = du
                 cfg["stacks"][fn[:-5]] = st
     for name in list(cfg["stacks"]):
         if os.path.exists(f"{STACKS_D}/{name}.removed"):
@@ -99,10 +125,23 @@ def load_config(include_removed=False):
     for name, st in cfg.get("stacks", {}).items():
         if not NAME_RE.match(name):
             raise ValueError(f"스택 이름이 올바르지 않다: {name!r}")
+        if not isinstance(st, dict) or not isinstance(st.get("repo"), str):
+            raise ValueError(f"스택 {name}: repo 가 없다 (\"소유자/저장소\")")
+        st.setdefault("branch", "main")
+        if not isinstance(st["branch"], str):
+            raise ValueError(f"스택 {name}: branch 형식이 올바르지 않다")
         if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", st["repo"]):
             raise ValueError(f"저장소 이름이 올바르지 않다: {st['repo']!r}")
         if not re.match(r"^[A-Za-z0-9._/-]+$", st["branch"]):
             raise ValueError(f"브랜치 이름이 올바르지 않다: {st['branch']!r}")
+        al = st.get("allow")
+        if al is not None:
+            # TOML 에서는 [stacks.x.allow] 아래에 적은 줄이 전부 allow 의 것이 된다. 스택의 다른 항목(mode,
+            # ci_workflow …)을 그 아래에 적으면 말없이 빠지므로, 모르는 이름이 있으면 여기서 멈춘다.
+            extra = sorted(set(al) - ALLOW_KEYS) if isinstance(al, dict) else ["?"]
+            if extra:
+                raise ValueError(f"스택 {name}: [stacks.{name}.allow] 에 둘 수 없는 항목 {', '.join(extra)} "
+                                 f"(스택의 다른 항목은 allow 표보다 위에 적는다)")
     return cfg
 
 

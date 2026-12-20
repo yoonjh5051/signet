@@ -21,11 +21,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
 
 from . import accounts
+from . import common as c
 
 STATE = "/var/lib/signet/state"
 ENROLL = "/var/lib/signet/enroll"
 TOKENS = "/etc/signet/ops-tokens"
-PREFIX = "/ops/v1"
+PREFIX = c.OPS_PREFIX
 MAX_WAIT = 25
 MAX_STREAMS = 16
 _waiting = threading.BoundedSemaphore(MAX_STREAMS)
@@ -44,6 +45,12 @@ _lock = threading.Lock()
 _sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지). 메모리에만 둔다 — 다시 뜨면 사라진다
 _fails = {}           # "ip:…" / "acct:…" → [실패 시각]
 _otp_used = {}        # 계정 → 마지막으로 받은 시간 칸 (같은 코드를 두 번 받지 않는다)
+_otp_fails = {}       # 계정 → [연속으로 틀린 횟수, 잠금이 풀리는 시각, 잠근 횟수]. 비밀번호는 맞았는데 OTP 가 틀린 경우만 센다
+_reported = {}        # 알린 대상 → 마지막으로 알린 시각 (같은 대상은 FAIL_WINDOW 에 한 번만 알린다)
+OTP_TRIES, OTP_LOCK, OTP_LOCK_MAX = 5, 600, 86400
+REPORT_AT, REPORT_MAX = 3, 30     # 이만큼 틀리면 알린다 / 한 FAIL_WINDOW 에 알리는 한도
+# X-Forwarded-For 를 믿어 줄 상대(리버스 프록시). [ops] trusted_proxies 에 적은 주소가 더해진다.
+TRUSTED = [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")]
 
 
 def throttled(*keys):
@@ -65,6 +72,45 @@ def note_fail(*keys):
         for k in keys:                # 이미 세고 있는 쪽은 표가 가득 차도 계속 센다
             if k in _fails or len(_fails) < FAIL_KEYS:
                 _fails.setdefault(k, []).append(now)
+
+
+def report(kind, account, ip, count):
+    """틀린 시도가 쌓였음을 root 부품에 알린다(사건으로 남는다). 같은 대상은 FAIL_WINDOW 에 한 번."""
+    now = time.time()
+    key = f"{kind}:{account or ip}"
+    with _lock:
+        for k in [k for k, t in _reported.items() if now - t >= FAIL_WINDOW]:
+            del _reported[k]
+        if key in _reported or len(_reported) >= REPORT_MAX:
+            return
+        _reported[key] = now
+    try:
+        drop({"action": "auth_report", "kind": kind, "account": account[:32], "ip": ip, "count": count,
+              "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    except OSError:
+        pass
+
+
+def otp_locked(name):
+    """남은 잠금 시간(초). 잠겨 있지 않으면 0."""
+    with _lock:
+        rec = _otp_fails.get(name)
+        return max(0, int(rec[1] - time.time())) if rec else 0
+
+
+def otp_failed(name):
+    """비밀번호는 맞았는데 OTP 가 틀렸다. OTP_TRIES 번 이어지면 잠그고, 잠글 때마다 시간을 두 배로 늘린다.
+    반환: (이번에 잠갔는지, 이어서 틀린 횟수)"""
+    with _lock:
+        if name not in _otp_fails and len(_otp_fails) >= 64:
+            return False, 0
+        rec = _otp_fails.setdefault(name, [0, 0.0, 0])
+        rec[0] += 1
+        if rec[0] < OTP_TRIES:
+            return False, rec[0]
+        rec[1] = time.time() + min(OTP_LOCK * 2 ** rec[2], OTP_LOCK_MAX)
+        rec[0], rec[2] = 0, rec[2] + 1
+        return True, OTP_TRIES
 
 
 def addr(text):
@@ -198,14 +244,15 @@ class H(BaseHTTPRequestHandler):
     def peer(self):
         """요청한 쪽 주소.
 
-        바로 붙은 쪽이 프록시일 수 있는 주소(이 서버 자신이나 사설 대역)일 때만 그쪽이 붙인
-        X-Forwarded-For 의 마지막 값을 쓴다. 바깥에서 곧바로 온 요청이 적어 보낸 값은 믿지 않는다.
+        바로 붙은 쪽이 믿기로 한 프록시(이 서버 자신, 그리고 [ops] trusted_proxies 에 적은 주소)일 때만
+        그쪽이 붙인 X-Forwarded-For 의 마지막 값을 쓴다. 그 밖의 상대가 적어 보낸 값은 믿지 않는다 —
+        같은 사설 대역의 다른 컨테이너가 주소를 꾸며 시도 제한을 피하지 못하게 하려는 것이다.
         """
         direct = addr(self.client_address[0])
         if direct is None:
             return "?"
         xff = self.headers.get("X-Forwarded-For")
-        if xff and (direct.is_loopback or direct.is_private):
+        if xff and any(direct.version == n.version and direct in n for n in TRUSTED):
             fwd = addr(xff.split(",")[-1])
             return str(fwd) if fwd else "?"
         return str(direct)
@@ -228,6 +275,11 @@ class H(BaseHTTPRequestHandler):
         ip = self.peer()
         name = b.get("username") if isinstance(b.get("username"), str) else ""
         keys = (rate_key(ip), f"acct:{name[:32]}")
+        # 이미 등록한 기기(조회 토큰을 붙인 요청)는 계정 단위 제한에 걸리지 않는다. 남이 틀린 비밀번호를
+        # 계속 보내 계정을 잠가도 주인의 기기는 로그인된다. 주소 단위 제한은 그대로 받는다.
+        # 앱은 로그인할 때 자기 조회 토큰을 Authorization: Bearer sgt_… 로 같이 보낸다.
+        if self.headers.get("Authorization", "").startswith("Bearer sgt_") and self.authed():
+            keys = keys[:1]
         if throttled(*keys):
             self.send_response(429)
             self.send_header("Retry-After", str(FAIL_WINDOW))
@@ -239,6 +291,10 @@ class H(BaseHTTPRequestHandler):
             return None
         if not accounts.check_password(acc, name, b.get("password")):
             note_fail(*keys)
+            with _lock:
+                n = max(len(_fails.get(k, [])) for k in keys)
+            if n >= REPORT_AT:
+                report("login", name if name in acc else "", ip, n)
             self.send(401, {"error": "invalid_credentials"})
             return None
         otp = (acc[name].get("otp") or {}).get("secret")
@@ -248,14 +304,29 @@ class H(BaseHTTPRequestHandler):
         if not (isinstance(code, str) and code):       # 아직 안 보낸 것은 틀린 시도로 세지 않는다
             self.send(401, {"error": "otp_required"})
             return None
+        left = otp_locked(name)
+        if left:                         # 비밀번호가 맞은 요청에만 알려 준다
+            self.send_response(429)
+            self.send_header("Retry-After", str(left))
+            body = b'{"error": "otp_locked"}'
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return None
         with _lock:
             step = accounts.totp_match(otp, code, _otp_used.get(name, 0))
             if step:
                 _otp_used[name] = step
         if not step:
             note_fail(*keys)
+            locked, n = otp_failed(name)
+            if locked or n >= REPORT_AT:     # 비밀번호가 맞았다 = 비밀번호가 새어 나갔을 수 있다
+                report("otp_locked" if locked else "otp", name, ip, n)
             self.send(401, {"error": "otp_invalid"})
             return None
+        with _lock:
+            _otp_fails.pop(name, None)
         return name, True
 
     def session(self):
@@ -273,8 +344,7 @@ class H(BaseHTTPRequestHandler):
         u = urlsplit(self.path)
         path = u.path[len(PREFIX):] if u.path.startswith(PREFIX + "/") else ""
         acc = accounts.load()
-        if not acc or path not in ("/signers", "/session", "/session/end", "/stacks",
-                                   "/stacks/remove", "/stacks/redeploy"):
+        if not acc or path not in c.OPS_POST:
             self.close_connection = True          # 본문을 읽지 않고 끊는다
             return self.send(404, {"error": "not_found"})
 
@@ -291,6 +361,10 @@ class H(BaseHTTPRequestHandler):
             if not who:
                 self.close_connection = True
                 return self.send(401, {"error": "session_required"})
+            if not who[1] and path != "/stacks/redeploy":
+                # 스택을 더하고 빼는 일은 OTP 를 확인한 세션만 한다. 다시 배포해 달라는 요청은 누구나.
+                self.close_connection = True
+                return self.send(403, {"error": "otp_setup_required"})
         b = self.body()
         if b is None:
             self.close_connection = True
@@ -442,7 +516,13 @@ def main():
     try:
         import tomllib
         with open("/etc/signet/projects.toml", "rb") as f:
-            listen = tomllib.load(f).get("ops", {}).get("listen", "127.0.0.1:3300")
+            ops = tomllib.load(f).get("ops", {})
+        listen = ops.get("listen", "127.0.0.1:3300")
+        for t in ops.get("trusted_proxies", []) or []:
+            try:
+                TRUSTED.append(ipaddress.ip_network(t, strict=False))
+            except (ValueError, TypeError):
+                print(f"trusted_proxies: 주소가 아님: {t!r}", file=sys.stderr)
     except (OSError, ValueError):
         listen = "127.0.0.1:3300"
     host, _, port = listen.rpartition(":")

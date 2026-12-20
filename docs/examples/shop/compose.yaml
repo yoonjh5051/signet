@@ -1,0 +1,48 @@
+# shop — signet 으로 배포하는 프로젝트의 틀.
+# 서버마다 다른 값(네트워크 이름, 비밀 값)은 전부 .env 에서 온다. 이 파일은 어느 서버에서나 그대로 쓴다.
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    # signet 은 컨테이너가 healthy 가 될 때까지 기다리고, 그것으로 배포의 성공·실패를 정한다.
+    # 헬스체크가 없으면 뜨기만 해도 성공으로 본다.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      default:
+      edge:                       # 리버스 프록시와 같이 붙는 네트워크. 호스트 포트를 열지 않는다
+        aliases: ["${COMPOSE_PROJECT_NAME}-web"]
+
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      retries: 6
+    volumes:
+      - db-data:/var/lib/postgresql/data      # 이름 붙은 볼륨: 정책 검사에 걸리지 않는다
+
+  mailer:                         # 실행하고 끝나는 서비스. signet.config.toml 의 optional 에 적는다
+    build: .
+    command: ["node", "dist/flush-mail.js"]
+    env_file: .env
+    restart: "no"
+
+volumes:
+  db-data:
+
+networks:
+  edge:
+    name: ${EDGE_NETWORK}         # 서버의 프록시가 쓰는 네트워크 이름
+    external: true

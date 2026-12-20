@@ -28,7 +28,8 @@ import sys
 import time
 
 from . import common as c
-from . import edge
+from . import policy
+from . import project
 from . import verify as v
 
 STAGE = f"{c.VAR}/stage"
@@ -36,10 +37,14 @@ SCRIPTS = f"{c.ETC}/deploy"
 TEMPLATES = "/usr/local/lib/signet/templates"   # 원격으로 추가한 스택이 고르는 정해진 절차
 HOME = f"{c.VAR}/deploy-home"
 STEP_MARK = "::step:: "
-PROTECT = (".env",) + edge.OVERRIDES     # 서버에만 있는 파일. 저장소가 덮어쓰지 못한다
+PROTECT = (".env",) + project.OVERRIDES     # 서버에만 있는 파일. 저장소가 덮어쓰지 못한다
 CI_WAIT_MIN = 60        # CI 가 끝나기를 기다리는 한도
 CI_NONE_MIN = 15        # CI 가 아예 돌지 않는 커밋(예: 모바일만 바뀜)으로 보는 시점
 SCRIPT_TIMEOUT = 40 * 60
+PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로그(root 만 읽는다). 창구로 나가지 않는다
+ROLLBACK_WAIT = 180
+# 서버 설정에서 읽어 두는 값. main()·manual() 이 채운다.
+OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000}
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
@@ -62,14 +67,28 @@ def dir_owner(st):
     if st.get("deploy_user"):
         return st["deploy_user"]
     import pwd
-    return pwd.getpwuid(os.stat(st["deploy_dir"]).st_uid).pw_name
+    uid = os.stat(st["deploy_dir"]).st_uid
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        raise LookupError(f"배포 폴더의 주인(uid {uid})이 이 서버에 없는 계정임. "
+                          "폴더 주인을 바꾸거나 스택에 deploy_user 를 적어야 함") from None
+
+
+def user_gid(user):
+    """그 계정의 기본 그룹 번호. 그룹 이름이 계정 이름과 같다고 가정하지 않는다."""
+    import pwd
+    try:
+        return pwd.getpwnam(user).pw_gid
+    except KeyError:
+        raise LookupError(f"이 서버에 없는 계정: {user}") from None
 
 
 def as_user(user):
     """배포 폴더에 쓰는 일은 폴더 주인 권한으로만 한다(docker 그룹도 떼고)."""
     if not user or user == "root":
         return []
-    return ["setpriv", f"--reuid={user}", f"--regid={user}", "--clear-groups", "--"]
+    return ["setpriv", f"--reuid={user}", f"--regid={user_gid(user)}", "--clear-groups", "--"]
 
 
 def safe_rel(path):
@@ -167,7 +186,30 @@ def ci_gate(name, st, tip, d):
     return "wait"
 
 
+def env_secrets(deploy_dir):
+    """배포 폴더 .env 의 값들. 배포 로그에 같은 문자열이 나오면 가린다(8자 이상인 값만)."""
+    out = set()
+    try:
+        fd = os.open(os.path.join(deploy_dir, ".env"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            text = f.read(256 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        v = line.split("=", 1)[1].strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]
+        if len(v) >= 8:
+            out.add(v)
+    return sorted(out, key=len, reverse=True)       # 긴 값부터 가려야 짧은 값이 긴 값을 쪼개지 않는다
+
+
 class Log:
+    mask = ()
+
     def __init__(self, did):
         os.makedirs(f"{c.STATE}/deploy-logs", mode=0o2750, exist_ok=True)
         self.path = f"{c.STATE}/deploy-logs/{did}.log"
@@ -176,6 +218,9 @@ class Log:
         os.chmod(self.path, 0o640)
 
     def w(self, line):
+        for secret in self.mask:
+            if secret in line:
+                line = line.replace(secret, "***")
         self.f.write(f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n")
         self.f.flush()
 
@@ -199,8 +244,8 @@ def stage_commit(repo_dir, name, tip, group, log):
     if ga.wait() != 0 or tx.returncode != 0:
         log.w(err + tx.stderr.decode("utf-8", "replace"))
         return None
-    if group and group != "root":
-        shutil.chown(dst, "root", group)
+    if group and group != "root":            # group: 배포 폴더에 쓸 계정. 그 계정의 기본 그룹이 읽게 한다
+        os.chown(dst, 0, user_gid(group))
     os.chmod(dst, 0o750)
     return dst
 
@@ -238,7 +283,85 @@ def sync_files(repo_dir, st, stage, old, tip, log):
     return True
 
 
-def run_script(name, st, tip, log, steps, dp=None):
+def script_env(name, st, tip=""):
+    return {"PATH": c.GIT_ENV["PATH"], "HOME": HOME, "LANG": "C.UTF-8",
+            "DEPLOY_DIR": st["deploy_dir"], "SIGNET_STACK": name, "SIGNET_COMMIT": tip,
+            "DOCKER_CLI_HINTS": "false", "BUILDKIT_PROGRESS": "plain", "COMPOSE_ANSI": "never"}
+
+
+def compose_config(name, st):
+    """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
+
+    결과에는 .env 의 값이 풀려 들어 있다. 기록에 남기지 않는다.
+    """
+    rc, out, err = c.run(["docker", "compose", "config", "--format", "json"], cwd=st["deploy_dir"],
+                         env=script_env(name, st), timeout=120)
+    if rc != 0:
+        return None, (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
+    try:
+        return json.loads(out), None
+    except ValueError:
+        return None, "docker compose config 의 결과를 읽지 못함"
+
+
+def policy_check(name, st, log):
+    """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None"""
+    cfg, err = compose_config(name, st)
+    if cfg is None:
+        log.w(f"compose 설정 오류: {err}")
+        return "compose 설정 오류"
+    bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st))
+    for b in bad[:40]:
+        log.w("  허락되지 않음: " + b)
+    if bad:
+        log.w(f"  서버의 projects.toml [stacks.{name}.allow] 에 적은 것만 통과한다")
+        return f"허락되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
+    log.w("통과")
+    return None
+
+
+def docker(name, st, *args, timeout=120):
+    return c.run(["docker", *args], cwd=st["deploy_dir"], env=script_env(name, st), timeout=timeout)
+
+
+def snapshot_containers(name, st, log):
+    """되돌릴 수 있게, 지금 도는 컨테이너들의 이미지를 붙잡아 둔다(rollback = true 인 스택).
+
+    새로 빌드하면 같은 이름표가 새 이미지로 넘어가고 옛 이미지는 이름 없이 남아 정리 대상이 된다.
+    이름표를 하나 더 붙여 두면 지워지지 않는다. 반환: [(원래 이름, 이미지 id, 붙잡은 이름표)]
+    """
+    snaps = []
+    rc, out, _ = docker(name, st, "compose", "ps", "-aq")
+    for i, cid in enumerate(out.split() if rc == 0 else []):
+        rc, o, _ = docker(name, st, "inspect", "-f", "{{.Config.Image}}\t{{.Image}}", cid)
+        parts = o.strip().split("\t")
+        if rc != 0 or len(parts) != 2 or not parts[1].startswith("sha256:"):
+            continue
+        keep = f"signet-rollback/{name.lower()}:{i}"
+        if docker(name, st, "tag", parts[1], keep)[0] == 0:
+            snaps.append((parts[0], parts[1], keep))
+    log.w(f"되돌릴 이미지 {len(snaps)}개를 붙잡아 둠")
+    return snaps
+
+
+def drop_snapshot(name, st, snaps):
+    for _, _, keep in snaps:
+        docker(name, st, "rmi", keep)          # 이름표만 뗀다. 쓰는 컨테이너가 없으면 이미지도 정리된다
+
+
+def restore_containers(name, st, snaps, log):
+    """실패한 배포 뒤에, 붙잡아 둔 이미지로 이전 컨테이너 구성을 다시 올린다(파일은 이미 되돌린 뒤)."""
+    for img, iid, _ in snaps:
+        if "@" not in img and not img.startswith("sha256:"):
+            docker(name, st, "tag", iid, img)
+    rc, out, err = docker(name, st, "compose", "up", "-d", "--no-build", "--remove-orphans", "--wait",
+                          "--wait-timeout", str(ROLLBACK_WAIT), timeout=ROLLBACK_WAIT + 120)
+    for ln in (out + err).splitlines()[-30:]:
+        log.w("  " + ln)
+    return rc == 0
+
+
+def run_script(name, st, tip, log, steps, dp=None, did=None):
     """배포 절차를 돌린다. 반환: (성공 여부, 실패한 단계)
 
     dp: 저장소의 [deploy] 설정. 정해진 절차(template)를 쓰는 스택에서만 쓴다.
@@ -247,7 +370,7 @@ def run_script(name, st, tip, log, steps, dp=None):
     os.makedirs(HOME, mode=0o700, exist_ok=True)
     extra = {}
     if st.get("template") and dp is not None:
-        body = edge.compose_script(script, dp)
+        body = project.compose_script(script, dp)
         script = f"{HOME}/{name}.run.sh"          # root 만 쓰는 폴더에 만든다
         fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -255,11 +378,15 @@ def run_script(name, st, tip, log, steps, dp=None):
         extra = {"SIGNET_OPTIONAL": " ".join(dp["optional"]),
                  "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"])}
     elif dp and (dp["before"] or dp["after"] or dp["optional"]):
-        log.w(f"{edge.FILE} 의 [deploy] 는 쓰지 않음 (서버의 배포 스크립트 사용)")
-    env = {"PATH": c.GIT_ENV["PATH"], "HOME": HOME, "LANG": "C.UTF-8",
-           "DEPLOY_DIR": st["deploy_dir"], "SIGNET_STACK": name, "SIGNET_COMMIT": tip,
-           "DOCKER_CLI_HINTS": "false", "BUILDKIT_PROGRESS": "plain", "COMPOSE_ANSI": "never"}
+        log.w(f"{project.FILE} 의 [deploy] 는 쓰지 않음 (서버의 배포 스크립트 사용)")
+    env = script_env(name, st, tip)
     env.update(extra)
+    if did and not OPTS["expose_container_logs"]:
+        # 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이다. 무엇이 찍힐지 모르므로 창구로 내보내는
+        # 배포 기록에 싣지 않고 root 만 읽는 파일에 따로 둔다.
+        os.makedirs(PRIVATE, mode=0o700, exist_ok=True)
+        env["SIGNET_PRIVATE_LOG"] = f"{PRIVATE}/{did}.log"
+        os.close(os.open(env["SIGNET_PRIVATE_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
     p = subprocess.Popen(["/bin/bash", script], cwd=st["deploy_dir"], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, start_new_session=True,
@@ -296,12 +423,32 @@ def run_script(name, st, tip, log, steps, dp=None):
     return True, None
 
 
+def restore_files(repo_dir, name, st, old, tip, log, steps):
+    """실패한 배포가 반영한 파일을 이전 배포본으로 되돌린다. 배포 폴더가 늘 마지막으로 성공한 커밋과 같게."""
+    t = time.time()
+    log.w("── 파일 되돌림")
+    ok = False
+    try:
+        stage = stage_commit(repo_dir, name, old, dir_owner(st), log)
+        if stage:
+            ok = sync_files(repo_dir, st, stage, tip, old, log)     # 새 커밋이 더한 파일은 지워진다
+            shutil.rmtree(stage, ignore_errors=True)
+    except Exception as e:
+        log.w(f"예외: {type(e).__name__}: {e}")
+    steps.append({"name": "파일 되돌림", "seconds": round(time.time() - t), "ok": ok})
+    if not ok:
+        log.w("되돌리지 못함. 배포 폴더에 새 커밋의 파일이 섞여 있을 수 있음")
+    return ok
+
+
 def execute(name, st, d, s, tip, old, *, manual=False):
     repo_dir = f"{c.INTAKE}/{c.repo_key(st['repo'])}.git"
     did = f"{int(time.time())}-{name}"
     started = c.now()
     log = Log(did)
+    log.mask = env_secrets(st["deploy_dir"])
     steps = []
+    touched = {"files": False, "snaps": []}
     c.emit("deploy_started", "info", f"{name} 배포 시작",
            f"{tip[:7]} {(s.get('tip_subject') or '')[:80]}" + (" (수동)" if manual else ""),
            stack=name, commit=tip, deploy_id=did)
@@ -309,6 +456,17 @@ def execute(name, st, d, s, tip, old, *, manual=False):
     c.write_json(dstate_path(name), d)
 
     def done(result, step, why=""):
+        if result == "failed" and touched["files"] and old and old != tip:
+            restored = restore_files(repo_dir, name, st, old, tip, log, steps)
+            if restored and touched["snaps"]:
+                t = time.time()
+                log.w("── 컨테이너 되돌림")
+                ok = restore_containers(name, st, touched["snaps"], log)
+                steps.append({"name": "컨테이너 되돌림", "seconds": round(time.time() - t), "ok": ok})
+            why = (why + " · " if why else f"{step} 단계 실패 · ") + \
+                ("이전 배포본으로 되돌림" if restored else "되돌리지 못함")
+        if touched["snaps"]:
+            drop_snapshot(name, st, touched["snaps"])
         d.pop("running", None)
         log.close()
         return finish(name, st, d, s, tip, result, step, why, did=did, started=started,
@@ -320,64 +478,37 @@ def execute(name, st, d, s, tip, old, *, manual=False):
         steps.append({"name": "체크아웃", "seconds": round(time.time() - t), "ok": bool(stage)})
         if not stage:
             return done("failed", "체크아웃")
-        pl, ecfg, dp = None, edge.settings(), None
-        try:                            # 저장소의 signet.config.toml: 배포 단계와 엣지 연결
-            dp = edge.read_project(stage, st["branch"])["deploy"]
-            if ecfg:
-                pl = edge.plan(name, stage, ecfg, st["branch"])
-        except edge.ConfigError as e:
+        try:                            # 저장소의 signet.config.toml: 배포 단계
+            dp = project.read_deploy(stage, st["branch"])
+        except project.ConfigError as e:
             shutil.rmtree(stage, ignore_errors=True)
             steps.append({"name": "프로젝트 설정", "seconds": 0, "ok": False})
-            log.w(f"{edge.FILE}: {e}")
+            log.w(f"{project.FILE}: {e}")
             return done("failed", "프로젝트 설정", str(e))
         t = time.time()
         log.w("── 파일 동기화")
+        touched["files"] = True
         ok = sync_files(repo_dir, st, stage, old, tip, log)
         steps.append({"name": "파일 동기화", "seconds": round(time.time() - t), "ok": ok})
         shutil.rmtree(stage, ignore_errors=True)
         if not ok:
             return done("failed", "파일 동기화")
-        if pl:
-            err = edge.write_override(st, pl, as_user(dir_owner(st)), log)
+        log.mask = env_secrets(st["deploy_dir"])
+        if st.get("template"):          # 서버 스크립트를 쓰는 스택은 root 가 직접 쓴 절차라 검사하지 않는다
+            t = time.time()
+            log.w("── 정책 검사")
+            err = policy_check(name, st, log)
+            steps.append({"name": "정책 검사", "seconds": round(time.time() - t), "ok": not err})
             if err:
-                steps.append({"name": "프로젝트 설정", "seconds": 0, "ok": False})
-                return done("failed", "프로젝트 설정", err)
+                return done("failed", "정책 검사", err)
+            if st.get("rollback") is True and old and old != tip:
+                touched["snaps"] = snapshot_containers(name, st, log)
         try:
-            ok, step = run_script(name, st, tip, log, steps, dp)
-        except edge.ConfigError as e:
+            ok, step = run_script(name, st, tip, log, steps, dp, did)
+        except project.ConfigError as e:
             return done("failed", "프로젝트 설정", str(e))
         if not ok:
             return done("failed", step)
-        if pl:
-            t = time.time()
-            log.w("── 도메인 연결")
-            ok, changed, why = edge.apply_stack(name, pl, ecfg, log)
-            if changed or not ok:
-                steps.append({"name": "도메인 연결", "seconds": round(time.time() - t), "ok": ok})
-            if not ok:
-                return done("failed", "도메인 연결", why)
-            if pl["content"] is not None:
-                d["url"] = "https://" + next(iter(pl["hosts"].values()))
-                if changed:
-                    nodns = edge.missing_dns(pl["hosts"].values())
-                    if nodns:
-                        log.w("DNS 레코드 없음: " + ", ".join(nodns))
-                        c.emit("dns_missing", "warning", f"{name} DNS 레코드 없음",
-                               ", ".join(nodns), stack=name)
-            elif "url" in d:
-                d["url"] = None
-            if pl["check"]:
-                t = time.time()
-                log.w("── 접속 확인")
-                ok, why = True, None
-                for i, url in enumerate(pl["check"]):       # 첫 주소만 길게 기다린다(인증서 발급)
-                    ok, why = edge.check(ecfg, url, log, seconds=90 if i == 0 else 20)
-                    if not ok:
-                        why = f"{url.split('/', 3)[-1] and '/' + url.split('/', 3)[-1] or '/'} {why}"
-                        break
-                steps.append({"name": "접속 확인", "seconds": round(time.time() - t), "ok": ok})
-                if not ok:
-                    return done("failed", "접속 확인", why)
         log.w("완료")
         return done("succeeded", None)
     except Exception as e:  # 기록을 남기지 못한 채 죽지 않게
@@ -392,17 +523,83 @@ def script_path(name, st):
     return f"{SCRIPTS}/{name}.sh"
 
 
+def fresh_dir(st):
+    """배포 폴더가 있고, 서버에만 두는 파일(.env, override) 말고는 비어 있는가."""
+    dd = (st.get("deploy_dir") or "").rstrip("/")
+    try:
+        if not dd or os.path.islink(dd):
+            return False
+        return all(fn in PROTECT for fn in os.listdir(dd))
+    except OSError:
+        return False
+
+
 def prepare_new_dir(st):
-    """원격으로 추가한 스택의 첫 배포: 빈 새 폴더에만 푼다. 반환: 오류 문구 또는 None"""
+    """원격으로 추가한 스택의 첫 배포: 빈 새 폴더에만 푼다. 반환: 오류 문구 또는 None
+
+    서버에만 두는 파일(.env, compose override)은 미리 놓여 있어도 빈 폴더로 본다.
+    그 파일 없이는 뜨지 않는 프로젝트가 첫 배포부터 성공하게 하려는 것이다.
+    """
     dd = st["deploy_dir"].rstrip("/")
     parent = os.path.dirname(dd)
     if os.path.lexists(dd):
-        if os.path.islink(dd) or not os.path.isdir(dd) or os.listdir(dd):
+        if os.path.islink(dd) or not os.path.isdir(dd):
             return "배포 폴더가 이미 있음 (빈 폴더에만 배포 가능)"
+        for fn in os.listdir(dd):
+            fp = os.path.join(dd, fn)
+            if fn not in PROTECT or os.path.islink(fp) or not os.path.isfile(fp):
+                return "배포 폴더가 이미 있음 (빈 폴더에만 배포 가능. .env 와 compose override 는 있어도 됨)"
         return None
     ps = os.stat(parent)
     os.mkdir(dd, 0o755)
-    os.chown(dd, ps.st_uid, ps.st_gid)
+    if st.get("deploy_user"):           # [remote_stacks] deploy_user: 새 폴더의 주인(로그인할 수 없는 전용 계정)
+        import pwd
+        try:
+            pw = pwd.getpwnam(st["deploy_user"])
+        except KeyError:
+            os.rmdir(dd)
+            return f"이 서버에 없는 계정: {st['deploy_user']}"
+        os.chown(dd, pw.pw_uid, pw.pw_gid)
+    else:
+        os.chown(dd, ps.st_uid, ps.st_gid)
+    return None
+
+
+def perm_problem(st):
+    """배포 폴더와 compose 가 읽는 파일을 아무나 고칠 수 있으면 서명 확인이 소용없다.
+
+    signet 은 그 폴더에서 docker compose 를 root 로 돌린다. 폴더의 주인은 그 안의 파일을 바꿔치기할 수
+    있으므로, 주인은 root 이거나 로그인할 수 없는 계정이어야 한다. 반환: 오류 문구 또는 None
+    """
+    if st.get("trust_deploy_owner") is True:
+        return None
+    import pwd
+    dd = st["deploy_dir"].rstrip("/")
+    try:
+        sd = os.lstat(dd)
+    except OSError:
+        return "배포 폴더 없음"
+    if sd.st_mode & 0o022:
+        return "배포 폴더를 그룹·다른 계정이 쓸 수 있음 (chmod go-w 필요)"
+    if sd.st_uid != 0:
+        try:
+            pw = pwd.getpwuid(sd.st_uid)
+            who, shell = pw.pw_name, os.path.basename(pw.pw_shell or "")
+        except KeyError:
+            who, shell = f"uid {sd.st_uid}", "nologin"
+        if shell not in ("nologin", "false"):
+            return (f"배포 폴더의 주인({who})이 로그인할 수 있는 계정임. 로그인할 수 없는 전용 계정이나 root 로 "
+                    "바꾸거나, 그 계정을 믿는다면 스택에 trust_deploy_owner = true")
+    for fn in PROTECT + project.COMPOSE_FILES:
+        try:
+            sf = os.lstat(f"{dd}/{fn}")
+        except OSError:
+            continue
+        import stat as _s
+        if not _s.S_ISREG(sf.st_mode):
+            return f"{fn} 이 보통 파일이 아님"
+        if sf.st_mode & 0o022 or sf.st_uid not in (0, sd.st_uid):
+            return f"{fn} 을 다른 계정이 쓸 수 있음 (주인은 root 나 배포 폴더의 주인, chmod go-w 필요)"
     return None
 
 
@@ -415,6 +612,10 @@ def precheck(name, st, first=False):
             return "배포 폴더의 상위 폴더 없음"
     elif os.path.islink(dd.rstrip("/")) or not os.path.isdir(dd):
         return "배포 폴더 없음"
+    if not (first and st.get("managed")):
+        err = perm_problem(st)
+        if err:
+            return err
     for rq in st.get("require") or []:          # 이 서버에서 배포 전에 있어야 하는 것(.env, 볼륨 등)
         if not isinstance(rq, str) or ".." in rq.split("/"):
             return "require 형식 오류"
@@ -454,7 +655,9 @@ def tick(name, st, cfg):
             d.pop("waiting", None)
     if tip == old or d.get("attempt") == tip:
         return
-    first = not old and bool(st.get("managed"))
+    # 첫 배포: 원격으로 추가한 스택이거나, 서버에서 추가했고 배포 폴더가 아직 비어 있는 스택.
+    # 어느 쪽이든 서명은 아래에서 똑같이 확인하고, 이미 무엇인가 든 폴더에는 풀지 않는다(prepare_new_dir).
+    first = not old and (bool(st.get("managed")) or fresh_dir(st))
     err = precheck(name, st, first)
     if err:
         return finish(name, st, d, s, tip, "failed", "설정", err)
@@ -466,7 +669,7 @@ def tick(name, st, cfg):
         return finish(name, st, d, s, tip, "rejected", "서명", why)
     s["signature"] = sig
     if first:
-        err = prepare_new_dir(st)
+        err = prepare_new_dir(st) or perm_problem(st)
         if err:
             return finish(name, st, d, s, tip, "failed", "설정", err)
     elif not old:
@@ -477,6 +680,16 @@ def tick(name, st, cfg):
         if rc != 0:
             return finish(name, st, d, s, tip, "rejected", "이력",
                           f"배포본({old[:7]})의 후속 커밋이 아님")
+    if st.get("require_signed") == "all" and old:
+        # 끝 커밋만이 아니라 이전 배포본 뒤의 모든 커밋에 허용 키의 서명이 있어야 한다.
+        rc, out, _ = v.git(repo_dir, "rev-list", "--max-count=2001", f"{old}..{tip}")
+        shas = out.split()
+        if rc != 0 or len(shas) > 2000:
+            return finish(name, st, d, s, tip, "rejected", "서명", "커밋 목록 확인 불가 (2000개 초과 등)")
+        for sha in shas[1:]:
+            if v.check_signature(repo_dir, sha)["status"] != "valid":
+                return finish(name, st, d, s, tip, "rejected", "서명",
+                              f"서명이 없거나 모르는 키로 서명한 커밋 포함: {sha[:7]}")
     gate = ci_gate(name, st, tip, d)
     if gate == "wait":
         return
@@ -485,6 +698,50 @@ def tick(name, st, cfg):
                       severity=gate[2] if len(gate) > 2 else None)
     d["attempt"] = tip
     return execute(name, st, d, s, tip, old)
+
+
+def load_opts(cfg):
+    ops = cfg.get("ops") if isinstance(cfg.get("ops"), dict) else {}
+    ret = cfg.get("retention") if isinstance(cfg.get("retention"), dict) else {}
+    OPTS["expose_container_logs"] = ops.get("expose_container_logs") is True
+    for k, lo, hi in (("deploy_logs_days", 1, 3650), ("deploys_keep", 20, 100000)):
+        val = ret.get(k)
+        if isinstance(val, int) and not isinstance(val, bool) and lo <= val <= hi:
+            OPTS[k] = val
+
+
+def prune():
+    """오래된 기록을 정리한다(하루에 한 번). 배포 로그는 날짜로, 배포 기록은 개수로."""
+    _, fresh = c.cache_get("prune", 86400)
+    if fresh:
+        return
+    c.cache_put("prune", c.now())
+    cut = time.time() - OPTS["deploy_logs_days"] * 86400
+    for folder in (f"{c.STATE}/deploy-logs", PRIVATE):
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for fn in names:
+            p = os.path.join(folder, fn)
+            try:
+                if fn.endswith(".log") and os.lstat(p).st_mtime < cut:
+                    os.unlink(p)
+            except OSError:
+                pass
+    with c.Lock("deploys"):
+        p = f"{c.STATE}/deploys.jsonl"
+        try:
+            with open(p, encoding="utf-8") as f:
+                lines = f.readlines()
+        except OSError:
+            return
+        if len(lines) > OPTS["deploys_keep"]:
+            tmp = p + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.writelines(lines[-OPTS["deploys_keep"]:])
+            os.replace(tmp, p)
 
 
 def manual(argv):
@@ -496,6 +753,7 @@ def manual(argv):
                     help="서명·이력·CI 확인 없이 배포한다(root 가 서버에서 직접 판단)")
     a = ap.parse_args(argv)
     cfg = c.load_config()
+    load_opts(cfg)
     st = cfg["stacks"].get(a.stack)
     if not st:
         sys.exit(f"알 수 없는 스택: {a.stack}")
@@ -530,17 +788,12 @@ def main(argv=None):
     os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
     os.makedirs(STAGE, mode=0o755, exist_ok=True)
     rc = 0
+    load_opts(cfg)
     with c.Lock("deploy"):
-        ecfg = edge.settings(cfg)
-        if ecfg:                         # 설정에서 빠진 스택이 연 도메인을 걷는다
-            class _Q:
-                def w(self, line):
-                    print(line, file=sys.stderr)
-            for gone in set(c.read_json(edge.owners_path(), {}) or {}) - set(cfg["stacks"]):
-                try:
-                    edge.drop_stack(gone, ecfg, _Q())
-                except Exception as e:
-                    print(f"[{gone}] {type(e).__name__}: {e}", file=sys.stderr)
+        try:
+            prune()
+        except Exception as e:
+            print(f"기록 정리: {type(e).__name__}: {e}", file=sys.stderr)
         for name, st in cfg["stacks"].items():
             try:
                 tick(name, st, cfg)

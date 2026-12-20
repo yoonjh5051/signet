@@ -157,9 +157,11 @@ def watch_pub(repo):
         return None
 
 
+URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?(/[\x21-\x7e]{0,200})?$")
+
+
 def stacks(cfg, prev):
     res = []
-    edge_hosts = {k: (v.get("hosts") or []) for k, v in (c.read_json(f"{c.STATE}/edge.json", {}) or {}).items()}
     for name, st in cfg["stacks"].items():
         s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
         tip = s.get("tip")
@@ -200,8 +202,9 @@ def stacks(cfg, prev):
         res.append({
             "name": name, "repo": st["repo"], "branch": st["branch"],
             "managed": bool(st.get("managed")),
-            "url": dep.get("url") or (("https://" + edge_hosts[name][0]) if edge_hosts.get(name) else None),
-            "hosts": edge_hosts.get(name, []),
+            # 서버 설정에 적은 주소(표시용). signet 은 이 주소를 열지도 확인하지도 않는다
+            "url": st["url"] if isinstance(st.get("url"), str) and URL_RE.match(st["url"]) else None,
+            "hosts": [],
             "deploy_key": watch_pub(st["repo"]) if st.get("managed") and not tip else None,
             "mode": mode,
             "last_deploy": ({"id": dep.get("last_id"), "commit": dep.get("attempt"),

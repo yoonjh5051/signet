@@ -194,7 +194,7 @@ cargo build --release
 
 <img src="../docs/images/stack-add.png" alt="스택 등록 창: 저장소 목록, 브랜치 선택, 스택 이름" width="720">
 
-도메인과 헬스체크는 앱에서 입력하지 않습니다. 도메인은 저장소의 `signet.config.toml`이 정하고, compose 파일에 `healthcheck`가 있으면 서버가 통과할 때까지 기다립니다. DNS 레코드는 직접 추가해야 합니다. 레코드가 없으면 `dns_missing` 알림이 옵니다.
+도메인과 헬스체크는 앱에서 입력하지 않습니다. 주소는 서버의 리버스 프록시에 직접 열고, compose 파일에 `healthcheck`가 있으면 서버가 통과할 때까지 기다립니다. `.env`가 필요한 프로젝트는 등록하기 전에 서버의 배포 폴더에 만들어 둡니다.
 
 ### 제외: 스택 상세의 "스택 제외…"
 

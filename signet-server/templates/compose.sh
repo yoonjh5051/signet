@@ -9,9 +9,11 @@
 #
 #   SIGNET_OPTIONAL      끝나도 되는 서비스(공백 구분). 대기 판정에서 뺀다.
 #   SIGNET_WAIT_TIMEOUT  대기 한도(초)
+#   SIGNET_PRIVATE_LOG   실패했을 때 컨테이너 로그를 쓸 파일(root 만 읽는다). 없으면 배포 기록에 싣는다.
 set -euo pipefail
 cd "$DEPLOY_DIR"
-trap 'echo "::step:: 이미지 정리"; docker image prune -f || true' EXIT
+# 끝날 때 이름 없는 이미지를 정리한다. 실패했을 때는 단계로 알리지 않는다(실패한 단계 이름이 가려진다).
+trap 'rc=$?; [ "$rc" -eq 0 ] && echo "::step:: 이미지 정리"; docker image prune -f || true' EXIT
 step() { echo "::step:: $1"; shift; ( set -euo pipefail; "$@" ); }
 WAIT="${SIGNET_WAIT_TIMEOUT:-180}"
 
@@ -57,8 +59,15 @@ start() {
     return 0
   fi
   echo "컨테이너가 준비되지 않음 (${WAIT}초)"
-  docker compose ps -a
-  docker compose logs --tail 60
+  docker compose ps -a --format '{{.Service}}: {{.Status}}'
+  # 컨테이너 로그는 앱의 출력이라 무엇이 찍힐지 모른다. 서버가 따로 내보내라고 하지 않았으면
+  # root 만 읽는 파일에 둔다(SIGNET_PRIVATE_LOG).
+  if [ -n "${SIGNET_PRIVATE_LOG:-}" ]; then
+    docker compose logs --tail 200 >> "$SIGNET_PRIVATE_LOG" 2>&1 || true
+    echo "컨테이너 로그는 서버의 $SIGNET_PRIVATE_LOG 에 있음"
+  else
+    docker compose logs --tail 60
+  fi
   exit 1
 }
 

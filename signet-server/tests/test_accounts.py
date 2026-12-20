@@ -27,7 +27,11 @@ class AccountsTest(unittest.TestCase):
         admin.LIST, enroll.ACCOUNT_REQUESTS = f"{d}/accounts/list.json", f"{d}/accounts/requests"
         c.STATE, c.EVENTS = f"{d}/state", f"{d}/state/events.jsonl"
         a.FILE, serve.ENROLL, serve.STATE, serve.TOKENS = f"{d}/accounts.json", f"{d}/enroll", f"{d}/state", f"{d}/tok"
+        c.ETC = d
+        with open(f"{d}/projects.toml", "w") as f:
+            f.write("[accounts]\nweb_requests = true\n")
         serve._sessions.clear(), serve._fails.clear(), serve._otp_used.clear()
+        serve._otp_fails.clear(), serve._reported.clear()
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -126,6 +130,9 @@ class AccountsTest(unittest.TestCase):
         pw = a.hash_password(PW)
         data, last = self.ask("r1", action="account_add", name="alice", pw=pw)
         self.assertEqual((last["id"], last["ok"], last["action"]), ("r1", True, "account_add"))
+        self.assertTrue(a.load()["alice"]["unconfirmed"] and data["accounts"][0]["unconfirmed"])
+        self.assertIn("확인했습니다", admin.confirm_account("alice"))        # 서버에서 확인하면 풀리고
+        self.assertNotIn("unconfirmed", a.load()["alice"])
         self.assertEqual([(x["name"], x["otp"]) for x in data["accounts"]], [("alice", False)])
         self.assertTrue(a.check_password(a.load(), "alice", PW))
         self.assertNotIn(pw["hash"], open(admin.LIST).read())               # 목록에는 비밀 값이 없다
@@ -133,6 +140,7 @@ class AccountsTest(unittest.TestCase):
         sec = a.new_secret()
         data, last = self.ask("r2", action="account_set_otp", name="alice", secret=sec)
         self.assertTrue(last["ok"] and data["accounts"][0]["otp"])
+        self.assertTrue(a.load()["alice"]["unconfirmed"])                   # 화면에서 다시 바꾸면 도로 걸린다
         self.assertNotIn(sec, open(admin.LIST).read())
         self.assertEqual(a.load()["alice"]["otp"]["secret"], sec)
         _, last = self.ask("r3", action="account_passwd", name="alice", pw=a.hash_password(PW + "!"))
@@ -158,6 +166,13 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((data["accounts"], a.load()), ([], {}))
         self.assertLessEqual(len(data["recent"]), 20)
         self.assertEqual(os.listdir(f"{self.d}/accounts/requests"), [])
+
+    def test_web_requests_off_by_default(self):
+        os.unlink(f"{self.d}/projects.toml")
+        _, last = self.ask("r1", action="account_add", name="alice", pw=a.hash_password(PW))
+        self.assertFalse(last["ok"])
+        self.assertIn("web_requests", last["error"])
+        self.assertEqual((a.load(), os.listdir(f"{self.d}/accounts/requests")), ({}, []))
 
     def test_account_request_only_from_its_folder(self):
         """창구가 쓰는 폴더에 계정 요청이 놓여도 받지 않는다(창구가 뚫려도 계정은 못 만든다)."""
@@ -203,11 +218,14 @@ class AccountsTest(unittest.TestCase):
         sec = a.new_secret()
         admin.set_otp("alice", code=self.code(sec, -1), secret=sec)
         b = {"username": "alice", "password": PW}
-        code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 는 선택이다
+        code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 없이도 로그인은 된다
         self.assertEqual(code, 200)
-        self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"}, auth=res["session"])[0], 202)
+        for path in ("/stacks", "/stacks/remove"):                    # 스택을 더하고 빼는 일은 OTP 를 켠 계정만
+            self.assertEqual(self.post(path, {"name": "app", "repo": "me/app"}, auth=res["session"]),
+                             (403, {"error": "otp_setup_required"}))
+        self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=res["session"])[0], 202)
         self.assertEqual(sorted((r.get("action"), r.get("otp"), r.get("account")) for r in self.dropped()),
-                         [("repos_refresh", None, "bob"), ("stack_add", False, "bob")])
+                         [("repos_refresh", None, "bob"), ("stack_redeploy", False, "bob")])
         self.assertEqual(self.post("/session", b)[1], {"error": "otp_required"})
         self.assertEqual(self.post("/signers", dict(b, name="pc", public_key=KEY))[1], {"error": "otp_required"})
         wrong = "000000" if self.code(sec) != "000000" else "111111"
@@ -245,7 +263,56 @@ class AccountsTest(unittest.TestCase):
         codes = [self.post("/signers", b)[0] for _ in range(serve.FAIL_IP + 1)]
         self.assertEqual(codes, [401] * serve.FAIL_IP + [429])
         self.assertEqual(self.post("/signers", dict(b, password=PW))[0], 429)   # 맞는 비밀번호도 막힌다
-        self.assertEqual(self.dropped(), [])
+        (rep,) = self.dropped()                                  # 키 등록 요청은 없고, 실패 알림만 한 번
+        self.assertEqual((rep["action"], rep["kind"], rep["account"], rep["ip"], rep["count"]),
+                         ("auth_report", "login", "alice", "127.0.0.1", serve.REPORT_AT))
+        enroll.auth_report(rep)
+        with open(c.EVENTS) as f:
+            ev = [json.loads(l) for l in f][-1]
+        self.assertEqual((ev["type"], ev["severity"]), ("login_failed", "warning"))
+
+    def test_registered_device_is_not_locked_out(self):
+        """남이 틀린 비밀번호를 계속 보내 계정을 잠가도, 조회 토큰을 가진 기기는 로그인된다."""
+        import hashlib
+        admin.add_account("alice", PW)
+        tok = "sgt_" + "t" * 40
+        with open(serve.TOKENS, "w") as f:
+            f.write(hashlib.sha256(tok.encode()).hexdigest() + " pc\n")
+        serve._fails["acct:alice"] = [time.time()] * serve.FAIL_ACCOUNT          # 다른 주소들에서 쌓인 실패
+        b = {"username": "alice", "password": PW}
+        self.assertEqual(self.post("/session", b)[0], 429)
+        self.assertEqual(self.post("/session", b, auth="sgt_" + "x" * 40)[0], 429)   # 모르는 토큰은 소용없다
+        self.assertEqual(self.post("/session", b, auth=tok)[0], 200)
+
+    def test_otp_lock_after_password_ok(self):
+        """비밀번호는 맞고 OTP 가 틀린 시도: 알리고, 이어지면 잠근다. 잠글 때마다 길어진다."""
+        admin.add_account("alice", PW)
+        sec = a.new_secret()
+        admin.set_otp("alice", code=self.code(sec, -1), secret=sec)
+        self.addCleanup(setattr, serve, "FAIL_IP", serve.FAIL_IP)
+        serve.FAIL_IP = 100
+        b = {"username": "alice", "password": PW}
+        wrong = "000000" if "000000" not in (self.code(sec, -1), self.code(sec), self.code(sec, 1)) else "111112"
+        for _ in range(serve.OTP_TRIES):
+            self.assertEqual(self.post("/session", dict(b, otp=wrong))[1], {"error": "otp_invalid"})
+        kinds = [r["kind"] for r in self.dropped() if r.get("action") == "auth_report"]
+        self.assertEqual(kinds, ["otp", "otp_locked"])
+        self.assertEqual(self.post("/session", dict(b, otp=self.code(sec))), (429, {"error": "otp_locked"}))
+        self.assertEqual(self.post("/session", dict(b, password="wrong password", otp=wrong))[1],
+                         {"error": "invalid_credentials"})          # 비밀번호가 틀리면 잠겼는지 알려 주지 않는다
+        first = serve._otp_fails["alice"][1] - time.time()
+        self.assertTrue(serve.OTP_LOCK - 5 < first <= serve.OTP_LOCK)
+        serve._otp_fails["alice"][1] = 0                             # 잠금이 풀린 뒤 다시 틀리면
+        for _ in range(serve.OTP_TRIES):
+            self.post("/session", dict(b, otp=wrong))
+        self.assertGreater(serve._otp_fails["alice"][1] - time.time(), serve.OTP_LOCK * 2 - 5)
+        serve._otp_fails["alice"][1] = 0
+        self.assertEqual(self.post("/session", dict(b, otp=self.code(sec)))[0], 200)
+        self.assertNotIn("alice", serve._otp_fails)                  # 맞히면 처음으로 돌아간다
+        enroll.auth_report({"kind": "otp_locked", "account": "alice", "ip": "1.2.3.4", "count": 5})
+        with open(c.EVENTS) as f:
+            ev = [json.loads(l) for l in f][-1]
+        self.assertEqual((ev["type"], ev["severity"]), ("otp_failed", "critical"))
 
     def test_throttle_by_forwarded_address(self):
         """프록시(여기서는 127.0.0.1)가 붙인 주소별로 센다. IPv6 는 /64 단위로 묶는다."""
@@ -265,7 +332,12 @@ class AccountsTest(unittest.TestCase):
             return serve.H.peer(types.SimpleNamespace(
                 client_address=(direct, 1), headers={"X-Forwarded-For": xff} if xff else {}))
         self.assertEqual(peer("127.0.0.1", "8.8.8.8"), "8.8.8.8")
+        self.assertEqual(peer("172.17.0.2", "8.8.8.8"), "172.17.0.2")       # 사설 대역이라고 믿지는 않는다
+        import ipaddress
+        self.addCleanup(serve.TRUSTED.__setitem__, slice(None), list(serve.TRUSTED))
+        serve.TRUSTED.append(ipaddress.ip_network("172.17.0.2"))            # [ops] trusted_proxies 에 적은 주소
         self.assertEqual(peer("172.17.0.2", "1.1.1.1, 8.8.8.8"), "8.8.8.8")
+        self.assertEqual(peer("172.17.0.3", "8.8.8.8"), "172.17.0.3")       # 같은 네트워크의 다른 컨테이너
         self.assertEqual(peer("127.0.0.1"), "127.0.0.1")
         self.assertEqual(peer("9.9.9.9", "8.8.8.8"), "9.9.9.9")             # 바깥에서 곧바로 온 요청
         self.assertEqual(peer("2001:4860:4860::8888", "8.8.8.8"), "2001:4860:4860::8888")

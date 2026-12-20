@@ -7,11 +7,23 @@ mode = "observe"
 
 [ops]
 listen = "127.0.0.1:3300"        # 창구가 듣는 주소. 리버스 프록시가 붙는 주소로 바꾼다
+# trusted_proxies = ["172.17.0.5"]    # X-Forwarded-For 를 믿어 줄 프록시(컨테이너라면 그 고정 주소). 이 서버 자신은 늘 믿는다
+# expose_container_logs = true        # 실패한 배포의 컨테이너 로그를 앱에도 보인다(기본은 서버의 root 전용 파일에만)
+
+# [accounts]
+# signer_requires = "approve"    # 새 서명 키를 늘 서버에서 승인한다(signet approve-signer). 기본 "otp": OTP 를 확인한 요청은 바로 허락
+# web_requests = true            # 직접 만든 관리 화면이 내려놓는 계정 요청을 받는다. 기본은 받지 않는다
+
+# [retention]
+# deploy_logs_days = 90
+# deploys_keep = 1000
 
 # 원격 스택 추가(계정·OTP 확인을 거친 요청). 적지 않으면 꺼져 있다.
 # 추가할 수 있는 저장소는 /etc/signet/gh-token 주인의 것뿐이고, 배포 폴더는 이 아래 <스택 이름> 이다.
 # [remote_stacks]
 # deploy_root = "/srv"
+# deploy_user = "signet-deploy"  # 새 배포 폴더의 주인(로그인할 수 없는 계정). 적지 않으면 deploy_root 의 주인
+# manage_all = true              # 이 파일에 적은 스택도 앱에서 제외할 수 있게 한다
 
 # 아래 [host], [backups.*] 는 전부 선택 사항이다. 적지 않으면 그 항목은 null 로 나온다.
 [host]
@@ -19,15 +31,26 @@ disks = ["/"]
 # ups = "myups@localhost"        # NUT(upsc) 가 있을 때
 # cert_host = "example.com"      # 이 서버 443 에서 내보내는 인증서의 이름
 
+# 스택은 여기에 [stacks.<이름>] 으로 적거나, /etc/signet/stacks.d/<이름>.toml 에 하나씩 둔다
+# (sudo signet add-stack <이름> <소유자/저장소> 가 그 파일을 만든다. 거기서는 머리글 없이 적고 표는 [allow] 뿐이다).
 # [stacks.myapp]
 # repo = "owner/repo"            # GitHub 저장소. /etc/signet/watch/owner__repo_ed25519 (읽기 전용 배포 키) 필요
 # branch = "main"
 # deploy_dir = "/srv/myapp"      # 파일을 반영할 폴더. 그 폴더 주인의 권한으로 쓴다
 # ci_workflow = "ci.yml"         # 적으면 이 워크플로 통과를 기다린다 (/etc/signet/gh-token 필요)
 # mode = "enforce"
+# require_signed = "all"         # 끝 커밋만이 아니라 이전 배포본 뒤의 모든 커밋에 서명을 요구한다
+# rollback = true                # 배포가 실패하면 컨테이너도 이전 이미지로 되돌린다(파일은 늘 되돌린다)
+# trust_deploy_owner = true      # 배포 폴더의 주인이 로그인 계정이어도 배포한다(기본은 거부)
+# url = "https://myapp.example.com"   # 앱에 보일 주소(표시만). 주소를 여는 일은 서버의 리버스 프록시가 한다
 # 배포 전(observe)에 지금 배포본을 알아내는 방법 — 둘 중 하나, 없어도 된다:
 # deployed_git_dir = "/srv/myapp/.git"
 # deployed_commit_file = "/srv/myapp/.deployed-commit"
+
+# compose 정책 검사에서 허락할 것. 표이므로 그 스택의 다른 항목보다 뒤에 적는다.
+# [stacks.myapp.allow]
+# binds = ["/srv/myapp-data"]
+# cap_add = ["NET_BIND_SERVICE"]
 
 # [backups.db]
 # dir = "/srv/backups"

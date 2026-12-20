@@ -14,6 +14,7 @@ from . import common as c
 
 MAX_BUNDLE = 4 * 1024 ** 3
 ALLOWED = f"{c.ETC}/allowed_signers"
+REVOKED = f"{c.ETC}/revoked_signers"        # 폐기한 키. 허용 목록에 다시 들어가도 이 키의 서명은 받지 않는다
 
 
 def git(repo, *args, timeout=300):
@@ -50,9 +51,15 @@ def check_signature(repo, sha):
     res = {"status": "untrusted", "principal": None, "fingerprint": None, "kind": kind}
     if kind != "ssh":
         return res  # 웹에서 만든 커밋 등: 이 서버가 아는 키가 아니다
+    revoked = []
+    try:
+        if os.path.getsize(REVOKED) > 0:
+            revoked = ["-c", f"gpg.ssh.revocationFile={REVOKED}"]
+    except OSError:
+        pass
     rc, out, err = c.run(
         ["git", "-C", repo, "-c", "gpg.format=ssh",
-         "-c", f"gpg.ssh.allowedSignersFile={ALLOWED}", "verify-commit", sha],
+         "-c", f"gpg.ssh.allowedSignersFile={ALLOWED}", *revoked, "verify-commit", sha],
         env=c.GIT_ENV, timeout=30)
     text = out + err
     fp = re.search(r"(SHA256:[A-Za-z0-9+/]+)", text)

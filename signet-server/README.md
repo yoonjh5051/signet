@@ -12,7 +12,9 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없고, sy
 - [조회 창구 열기](#조회-창구-열기)
 - [배포 켜기](#배포-켜기): 배포 폴더, 배포 절차, 첫 배포, `enforce`
 - [배포가 처리되는 과정](#배포가-처리되는-과정): 판정 순서, 단계, 파일 반영, 기록, 실패와 되돌리기
-- [저장소의 signet.config.toml](#저장소의-signetconfigtoml)과 [도메인 연결](#도메인-연결-선택)
+- [저장소의 signet.config.toml](#저장소의-signetconfigtoml)
+- [주소 열기 (리버스 프록시)](#주소-열기-리버스-프록시)
+- [보안 설정](#보안-설정): 배포 폴더의 주인, compose 정책 검사, 되돌리기, 서명 키 승인·폐기, 로그인 시도 제한
 - [앱에서 등록하고 스택 관리하기](#앱에서-등록하고-스택-관리하기-선택)
 - [운영](#운영), [파일 위치](#파일-위치), [보안 설계](#보안-설계)
 
@@ -70,6 +72,30 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없고, sy
 
 아래 예시는 저장소 `octocat/myapp`의 `main` 브랜치를 `/srv/myapp`에 배포하는 경우입니다. 이름은 자기 것으로 바꿔서 따라 하세요.
 
+### 빠른 길: 명령 네 개
+
+아래 일곱 단계를 손으로 하는 대신 명령으로 할 수 있습니다. 하는 일은 같고, 각 단계가 무엇을 하는지 알고 싶으면 이어지는 설명을 읽으면 됩니다.
+
+```bash
+sudo ./install.sh                                   # 3단계. 받은 커밋의 서명도 확인해 보여 줍니다
+sudo signet init                                    # 전용 계정, 창구 주소, 프록시에 붙여 넣을 설정 안내
+sudo signet add-stack myapp octocat/myapp --url https://myapp.example.com
+                                                    # 4·5단계. 배포 키·배포 폴더·설정 파일을 만들고 남은 일을 알려 줍니다
+sudo signet check myapp                             # 배포하지 않고 미리 봅니다
+sudo signet doctor                                  # 서버 전체 점검
+```
+
+| 명령 | 하는 일 | 건드리지 않는 것 |
+|---|---|---|
+| `signet init` | 배포 전용 계정 `signet-deploy`를 만들고, `[ops] listen`·`trusted_proxies`와 systemd의 허용 주소를 맞춥니다. 프록시가 컨테이너면 그 네트워크의 게이트웨이 주소를 찾아 줍니다 | 프록시 설정, 방화벽 (넣을 내용만 보여 줍니다) |
+| `signet add-stack <이름> <소유자/저장소>` | 읽기 전용 배포 키, 배포 폴더(전용 계정 소유), 빈 `.env`(root 600), `/etc/signet/stacks.d/<이름>.toml`을 만듭니다. `--branch`, `--dir`, `--url`, `--ci`, `--enforce` | GitHub (등록할 공개 키와 주소를 보여 줍니다) |
+| `signet check <이름>` | 설정·권한, 끝 커밋의 서명과 이력, compose 정책, `.env.example`에는 있는데 서버의 `.env`에 없는 이름을 봅니다. 정책에 걸리면 **그대로 붙여 넣을 허락 목록**을 보여 줍니다 | 아무것도 바꾸지 않습니다 |
+| `signet doctor` | 유닛, 창구 주소와 허용 주소·믿을 프록시의 짝, 배포 키로 GitHub에 닿는지, 토큰, docker, 계정, 스택별 권한을 한 화면에 보여 줍니다. 문제가 있으면 종료 코드가 1입니다 | 아무것도 바꾸지 않습니다 |
+| `signet remove-stack <이름>` | 스택을 설정에서 뺍니다(`<이름>.toml.off`로 옮김) | 폴더, 컨테이너 |
+
+`add-stack`으로 더한 스택은 배포 폴더가 비어 있으므로, `mode = "enforce"`로 두면 서명한 첫 커밋부터 바로 배포됩니다. 이미 파일이 든 폴더를 가리키게 했다면 [손으로 한 번 배포](#3-손으로-한-번-배포)가 필요합니다.
+
+
 ### 1. 필요한 것
 
 | 무엇 | 왜 |
@@ -80,16 +106,17 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없고, sy
 | OpenSSH (`ssh`, `ssh-keygen`) | GitHub 접속, 서명 검증, 키 지문 계산 |
 | rsync, tar, `setpriv`(util-linux) | 배포 폴더에 파일을 반영할 때 씁니다 |
 | docker와 compose 플러그인 | 정해진 배포 절차(`template = "compose"`)를 쓸 때 |
-| curl | 도메인 연결을 쓸 때 (주소 확인) |
 
 있으면 쓰고 없어도 되는 것도 있습니다. `upsc`(UPS), `fail2ban-client`(차단 IP), `apt-check`(업데이트 수)가 그렇습니다. 없으면 그 항목만 비어서 나옵니다.
 
 ```bash
 # Debian·Ubuntu 기준
-sudo apt install git rsync openssh-client python3 curl
+sudo apt install git rsync openssh-client python3 curl util-linux
 python3 --version    # 3.11 이상
 git --version        # 2.34 이상
 ```
+
+`install.sh`가 설치하기 전에 이것들을 확인하고, 빠진 것이 있으면 아무것도 바꾸지 않고 무엇이 필요한지 알려 줍니다. Python 3.11은 Ubuntu 24.04·Debian 12부터 기본으로 들어 있습니다. Ubuntu 22.04(3.10)에서는 그대로는 쓸 수 없습니다. docker는 배포판 꾸러미든 공식 저장소든 snap이든 상관없습니다.
 
 ### 2. 저장소 받기
 
@@ -113,6 +140,14 @@ python3 -I -m unittest discover -s tests     # 시험 (선택)
 sudo ./install.sh                            # 설치본과의 차이를 보여 주고 물어본 뒤 설치합니다. --yes 를 붙이면 묻지 않습니다
 ```
 
+| 옵션 | 뜻 |
+|---|---|
+| `--yes` | 묻지 않고 설치합니다 |
+| `--require-signed` | 받은 커밋(HEAD)이 이 서버가 허락한 키(`/etc/signet/allowed_signers`, 없으면 저장소에 든 것)로 서명돼 있을 때만 설치합니다. 커밋하지 않은 변경이 있어도 멈춥니다 |
+| `--no-start` | 코드만 바꾸고 유닛을 켜거나 다시 띄우지 않습니다. 꺼 둔 서버를 갱신할 때 씁니다 |
+
+옵션 없이도 서명 확인 결과는 늘 보여 주고, `VERSION.json`의 `signed`에 남깁니다.
+
 `install.sh`가 만드는 것은 이렇습니다.
 
 | 무엇 | 내용 |
@@ -120,7 +155,7 @@ sudo ./install.sh                            # 설치본과의 차이를 보여 
 | 계정 | `signet`(감시), `signet-ops`(조회 창구). 둘 다 로그인할 수 없는 시스템 계정입니다 |
 | `/usr/local/lib/signet/` | 코드, `templates/compose.sh`, 설치한 커밋을 적은 `VERSION.json` |
 | `/etc/signet/` | 설정. `projects.toml`, `allowed_signers`, `ops-tokens`는 **없을 때만** 예시로 만듭니다. 이미 있으면 건드리지 않습니다 |
-| `/etc/signet/watch/` | 배포 키와 `known_hosts`를 둘 곳 (root:signet 750) |
+| `/etc/signet/watch/` | 배포 키를 둘 곳 (root:signet 750). `known_hosts`는 없을 때만 GitHub의 호스트 키로 만들어 둡니다 |
 | `/etc/signet/deploy/` | 서버 스크립트 방식의 배포 절차를 둘 곳 (root 700) |
 | `/var/lib/signet/` | 받은 커밋, 기록 파일, 배포 로그 |
 | systemd 유닛 | `signet-watch`·`signet-collect`·`signet-deploy` 타이머, `signet-verify`·`signet-enroll`·`signet-repos` 경로 유닛, `signet-ops` 서비스. 설치하면서 켭니다 |
@@ -150,18 +185,33 @@ sudo cat $KEY.pub
 
 한 저장소의 브랜치 여러 개를 스택으로 쓰더라도 키는 하나면 됩니다.
 
-GitHub의 호스트 키도 등록합니다. 이것은 처음 한 번만 하면 됩니다.
+GitHub의 호스트 키는 설치할 때 `/etc/signet/watch/known_hosts`에 넣어 두었습니다(저장소의 `etc/github_known_hosts`에 고정해 둔 값입니다). 믿고 쓰기 전에 지문을 한 번 확인해 두면 좋습니다.
 
 ```bash
-ssh-keyscan -t ed25519 github.com | sudo tee /etc/signet/watch/known_hosts
-ssh-keygen -lf /etc/signet/watch/known_hosts
+ssh-keygen -lf /etc/signet/watch/known_hosts      # SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU
 ```
 
-두 번째 명령이 출력한 지문을 GitHub 문서의 "GitHub's SSH key fingerprints"와 꼭 대조해 보세요. 다르면 쓰면 안 됩니다. 감시는 이 파일에 없는 호스트에는 접속하지 않습니다.
+GitHub 문서의 "GitHub's SSH key fingerprints"에 나온 ED25519 지문과 같아야 합니다. 감시는 이 파일에 없는 호스트에는 접속하지 않습니다. GitHub가 키를 바꾸면 이 파일을 새 키로 바꿔 줘야 합니다.
 
 ### 5. `projects.toml` 처음 채우기
 
-서버 설정은 `/etc/signet/projects.toml` 하나에 다 들어 있습니다(root 소유). 설치가 넣어 둔 예시를 고쳐서 스택을 적습니다.
+서버 설정은 `/etc/signet/projects.toml`에 있습니다(root 소유). 설치가 넣어 둔 예시를 고쳐서 스택을 적습니다.
+
+**스택마다 파일 하나로 적을 수도 있습니다.** `/etc/signet/stacks.d/<이름>.toml`에 그 스택의 항목을 머리글(`[stacks.myapp]`) 없이 적습니다. 표는 `[allow]` 하나뿐입니다. `signet add-stack`이 만드는 것이 이 파일입니다. 스택을 더하고 빼는 일이 파일 하나를 놓고 지우는 일이 되고, 한 스택을 고치다 다른 스택의 설정을 건드릴 일이 없습니다. 같은 이름을 `projects.toml`과 양쪽에 적으면 설정 오류입니다.
+
+```toml
+# /etc/signet/stacks.d/myapp.toml
+repo = "octocat/myapp"
+branch = "main"
+deploy_dir = "/srv/myapp"
+template = "compose"
+mode = "enforce"
+require = [".env"]
+url = "https://myapp.example.com"
+
+[allow]
+binds = ["/srv/myapp-data"]
+```
 
 ```bash
 sudoedit /etc/signet/projects.toml
@@ -208,7 +258,6 @@ template = "compose"             # 배포 절차. 아래 "배포 켜기" 참고
 | `[ops] listen` | 조회 창구의 주소. 바꾸면 `signet-ops`를 다시 시작해야 합니다 |
 | `[host] disks`, `ups`, `cert_host` | 수집할 것. `ups = "이름@localhost"`(NUT), `cert_host = "example.com"`(이 서버 443의 인증서 만료일) |
 | `[backups.<이름>]` | `dir`, `pattern`, `max_age_hours`. 그 폴더의 최신 파일이 기한 안에 만들어졌는지 봅니다 |
-| `[edge]` | [도메인 연결](#도메인-연결-선택) |
 | `[remote_stacks]` | [앱에서 스택 관리](#앱에서-등록하고-스택-관리하기-선택) |
 
 전체 예시는 [etc/projects.example.toml](etc/projects.example.toml)에 있습니다.
@@ -340,7 +389,7 @@ handle @ops {
 
 조회만 쓸 거라면 `GET`·`HEAD`가 아닌 요청을 프록시에서 끊어 두어도 됩니다(`@write not method GET HEAD` / `respond @write 405`). [앱에서 등록·스택 관리](#앱에서-등록하고-스택-관리하기-선택)를 쓰려면 `POST`도 창구까지 가야 합니다.
 
-`signet setup-edge`로 Caddy를 띄웠다면 아래 설정은 이미 돼 있으니 이 부분은 건너뛰어도 됩니다([도메인 연결](#도메인-연결-선택)).
+조회와 창구가 받는 POST 경로만 넘기고 나머지는 프록시에서 끊어 두기를 권합니다. 받는 POST 경로는 [명세](../docs/ops-api-spec.md)에 있습니다. 이 블록은 signet이 써 주지 않습니다. 직접 적습니다.
 
 프록시가 컨테이너 안에 있으면 `127.0.0.1`로는 붙을 수 없습니다. 이럴 때는 창구가 그 docker 네트워크의 게이트웨이 주소에서 듣게 하고, 그 대역을 허용해 줍니다. 아래 주소는 docker 기본 브리지의 값입니다. 자기 네트워크의 값으로 바꿔서 쓰세요(`docker network inspect <네트워크>`로 볼 수 있습니다).
 
@@ -376,7 +425,7 @@ sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin de
 sudo install -d -o deploy -g deploy -m 755 /srv/myapp
 ```
 
-계정과 같은 이름의 그룹이 있어야 합니다. 그래서 위 명령에 `--user-group`을 붙였습니다.
+파일은 그 계정과 그 계정의 기본 그룹으로 씁니다. 그룹 이름이 계정 이름과 달라도 됩니다.
 
 저장소에 올리지 않는 파일은 이 폴더에 직접 만들어 둡니다. `.env`와 compose override 파일(`docker-compose.override.yml` 등)이 그런 것들인데, 이 파일들은 저장소에 같은 이름이 있더라도 덮어쓰지 않습니다. 이런 파일이 없을 때는 아예 배포하지 않게 하고 싶다면 스택에 `require = [".env"]`를 적어 두세요.
 
@@ -494,8 +543,6 @@ CI 결과는 품질을 확인하는 용도입니다. 배포를 허락하는 것�
 | `프로젝트 설정` | 푼 파일의 `signet.config.toml`을 읽어 검사합니다. 틀렸을 때만 기록에 나옵니다 |
 | `파일 동기화` | 푼 파일을 배포 폴더에 반영합니다 ([아래](#파일이-반영되는-방식)) |
 | 배포 절차의 단계들 | 정해진 절차 또는 서버 스크립트. `::step::` 줄마다 단계 하나입니다 |
-| `도메인 연결` | `[edge]`를 쓰는 서버에서, 스택의 블록이 달라졌을 때 ([도메인 연결](#도메인-연결-선택)) |
-| `접속 확인` | 저장소가 `[check]`를 적었을 때. 그 주소가 2xx·3xx로 답하는지 인증서까지 봅니다 |
 
 다 끝나면 `deploy_succeeded` 사건을 내고 그 커밋을 지금 배포본으로 적습니다.
 
@@ -516,7 +563,7 @@ CI 결과는 품질을 확인하는 용도입니다. 배포를 허락하는 것�
 
 `[deploy]`의 단계는 **그 스택의 컨테이너 안에서만** 돕니다. 저장소에 든 스크립트를 서버에서 직접 실행하는 일은 없습니다. 호스트에서 해야 하는 일이 있으면 서버 스크립트 방식을 쓰세요. 반대로 서버 스크립트를 쓰는 스택에서는 저장소의 `[deploy]`를 쓰지 않고, 기록에 그렇게 남깁니다.
 
-알려진 문제가 하나 있습니다. 지금은 중간 단계가 실패해도 `이미지 정리`가 뒤따라 돌기 때문에, 기록의 `failed_step`이 `이미지 정리`로 남습니다. 실제로 어느 단계에서 멈췄는지는 배포 로그에서 확인해야 합니다.
+`Compose 설정 확인` 앞에는 `정책 검사` 단계가 있습니다. compose가 호스트에 손을 뻗는 설정(특권, 배포 폴더 밖의 경로 마운트 등)을 서버가 허락한 것만 통과시킵니다([보안 설정](#compose-정책-검사)). 실패한 배포는 반영한 파일을 이전 배포본으로 되돌립니다.
 
 ### 파일이 반영되는 방식
 
@@ -565,7 +612,7 @@ sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force --c
 
 ## 저장소의 signet.config.toml
 
-마이그레이션, 확인 주소, 도메인처럼 프로젝트가 아는 것은 프로젝트 저장소 최상위의 `signet.config.toml`에 둡니다. 없어도 됩니다. 이 파일은 **서명한 커밋에 든 값만** 적용됩니다.
+정해진 배포 절차 사이에 끼울 단계는 프로젝트 저장소 최상위의 `signet.config.toml`에 둡니다. 없어도 됩니다. 없으면 compose 파일을 그대로 빌드해 올립니다. signet이 저장소에서 읽는 설정은 이 `[deploy]`가 전부입니다. 이 파일은 **서명한 커밋에 든 값만** 적용됩니다.
 
 ```toml
 [deploy]                    # 정해진 절차에 끼울 단계
@@ -581,258 +628,94 @@ after = []
 - `run`은 셸을 거치지 않습니다. 셸이 필요하면 `run = ["sh", "-c", "…"]`처럼 목록으로 적습니다.
 - `before`와 `after`는 각각 8개까지 적을 수 있습니다. `name`을 적지 않으면 `<서비스>: <명령 이름>`이 단계 이름이 됩니다.
 - 형식이 틀리면 그 배포는 `failed`(`프로젝트 설정`)로 끝납니다. 이때는 파일을 아직 반영하지 않은 상태입니다.
-- 도메인(`[expose]` 또는 `[edge]`·`[services]`·`[hosts]`)과 확인 주소(`[check]`)는 바로 아래 절에서 다룹니다.
+- `[deploy]`와 `[branch.<브랜치>.deploy]` 밖의 표는 읽지 않습니다. 주소와 헬스체크는 여기에 적지 않습니다. 주소는 [서버의 프록시](#주소-열기-리버스-프록시)에, 헬스체크는 compose 파일에 적습니다.
 
-전체 규칙은 [명세 6.7](../docs/ops-api-spec.md)에, 예시는 [docs/examples/shop/](../docs/examples/shop/)에 있습니다.
+전체 규칙은 [명세 6.7](../docs/ops-api-spec.md)에 있습니다. 새 프로젝트를 시작할 때는 [docs/examples/shop/](../docs/examples/shop/)의 틀(`compose.yaml`, `.env.example`, `signet.config.toml`)을 가져다 쓰세요. 서버마다 다른 값이 전부 `.env`로 빠져 있어서, 같은 저장소가 어느 서버에서나 고치지 않고 올라갑니다.
 
-## 도메인 연결 (선택)
+## 주소 열기 (리버스 프록시)
 
-프로젝트를 배포할 때 `https://blog.example.com` 같은 주소까지 자동으로 열어 주는 기능입니다. 쓰지 않아도 배포는 그대로 됩니다. 주소를 직접 관리하고 싶다면 이 절은 건너뛰어도 됩니다.
+**signet은 주소를 열지 않습니다.** 도메인, HTTPS 인증서, 경로 규칙은 서버의 리버스 프록시(Caddy, nginx, Traefik 등)가 맡고, 그 설정은 서버 주인이 직접 관리합니다. signet은 프록시가 무엇인지 모르고, 프록시의 설정을 읽거나 쓰지 않습니다. 프록시가 없는 서버에서도 그대로 동작합니다.
 
-### signet은 Caddy를 씁니다
+이렇게 나눈 이유는 이렇습니다.
 
-주소 연결과 HTTPS는 signet이 직접 하지 않고 [Caddy](https://caddyserver.com)라는 웹 서버에 맡깁니다. 둘이 맡는 일은 이렇게 나뉩니다.
+- 서명 확인과 배포는 프록시가 죽어 있어도, 인증서가 만료돼도 돌아야 합니다.
+- 어느 주소를 누구에게 열지는 서버의 정책입니다. 저장소의 커밋으로 바뀌지 않게, 서버에 들어온 사람만 바꾸게 둡니다.
+- 프록시를 바꾸거나 여러 서버에 같은 저장소를 올려도 signet과 저장소는 손댈 것이 없습니다.
 
-- Caddy는 80·443 포트에서 방문자의 요청을 받아 프로젝트 컨테이너로 넘겨줍니다. HTTPS 인증서도 Let's Encrypt에서 알아서 받아 오고 갱신합니다.
-- signet은 프로젝트마다 Caddy 설정 파일을 하나씩 써 주고, Caddy에게 다시 읽으라고 알립니다. 잘못된 설정이면 반영하지 않고, 반영한 뒤 사이트가 죽으면 되돌립니다.
+### 프로젝트를 프록시에 붙이는 방법
 
-Caddy는 docker 컨테이너로 돌아야 합니다. signet이 프로젝트 컨테이너를 docker 네트워크 안의 이름으로 연결하기 때문입니다. nginx 같은 다른 웹 서버는 지원하지 않습니다.
+프록시가 docker 컨테이너라면, 프로젝트의 compose 파일에서 주소를 열 서비스를 프록시와 같은 네트워크에 붙입니다. 네트워크 이름은 서버마다 다르므로 변수로 적고, 값은 배포 폴더의 `.env`에 둡니다(`.env`는 서버에만 있는 파일입니다).
 
-### 먼저 서버 상태를 살펴봅니다
+```yaml
+# 저장소의 compose.yaml
+services:
+  web:
+    build: .
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      retries: 6
+    networks:
+      default:
+      edge:
+        aliases: ["${COMPOSE_PROJECT_NAME}-web"]    # 프록시가 부를 이름. 스택마다 달라야 합니다
 
-어떤 경우에 해당하는지 모르겠다면 이 명령부터 실행하세요. 아무것도 바꾸지 않고 살펴보기만 합니다.
+networks:
+  edge:
+    name: ${EDGE_NETWORK}
+    external: true
+```
 
 ```bash
-signet setup-edge --check
+# 서버의 /srv/blog/.env
+COMPOSE_PROJECT_NAME=blog
+EDGE_NETWORK=edge-net
 ```
 
+그다음 프록시 설정에 블록을 더하고 프록시가 다시 읽게 합니다. Caddy라면 이렇습니다.
+
 ```
-서버를 살펴봤습니다.
-  docker                   있음
-  Caddy 컨테이너           없음
-  서버에 직접 설치된 Caddy 없음
-  80번 포트                비어 있음
-  443번 포트               비어 있음
-  signet 의 도메인 연결    아직 없음
-
-Caddy 를 새로 띄울 수 있는 상태입니다. 진행하려면:  sudo signet setup-edge <도메인>
+blog.example.com {
+	reverse_proxy blog-web:8080
+}
 ```
-
-결과에 따라 아래 네 경우 가운데 하나를 따라가면 됩니다. 명령이 어느 경우인지 판단해서 할 일을 알려 줍니다.
-
-| 살펴본 결과 | 해당하는 경우 |
-|---|---|
-| Caddy가 어디에도 없고 80·443 포트가 비어 있다 | [경우 1](#경우-1-caddy가-없는-서버) |
-| Caddy 컨테이너가 "웹 서버로 사용 중"이다 | [경우 2](#경우-2-이미-caddy-컨테이너를-쓰고-있는-서버) |
-| 서버에 직접 설치된 Caddy가 "실행 중"이다 | [경우 3](#경우-3-서버에-직접-설치한-caddy가-있는-서버) |
-| 80·443 포트를 다른 프로그램(nginx, apache 등)이 쓰고 있다 | [경우 4](#경우-4-다른-웹-서버가-있는-서버) |
-
-### 경우 1: Caddy가 없는 서버
-
-명령 하나로 끝납니다. 도메인은 `https://` 없이 이름만 적습니다.
 
 ```bash
-sudo signet setup-edge example.com
+docker exec <caddy 컨테이너> caddy validate --config /etc/caddy/Caddyfile   # 먼저 검사
+docker exec <caddy 컨테이너> caddy reload   --config /etc/caddy/Caddyfile
 ```
 
-무엇을 할지 먼저 보여 주고 진행할지 묻습니다. `y`를 누르면 이 순서로 진행합니다.
+프록시를 호스트에 직접 설치했다면 서비스의 포트를 `127.0.0.1:<포트>`로 내어 놓고 그 주소로 넘기면 됩니다. DNS 레코드도 직접 추가합니다.
 
-| 단계 | 하는 일 |
-|---|---|
-| 1 | docker 네트워크 `signet-edge`를 만듭니다. Caddy와 프로젝트 컨테이너가 여기서 만납니다 |
-| 2 | `/etc/signet/edge/`에 Caddy 설정(`Caddyfile`)과 `docker-compose.yml`을 만듭니다 |
-| 3 | Caddy 컨테이너 `signet-edge`를 띄웁니다. 처음에는 이미지를 내려받느라 1~2분 걸립니다 |
-| 4 | `/etc/signet/projects.toml`에 `[edge]`를 더하고, 창구가 Caddy의 요청을 받도록 `[ops] listen`을 바꿉니다. 바꾸기 전 내용은 `projects.toml.before-edge`로 남깁니다 |
-| 5 | 창구가 Caddy를 거쳐 응답하는지 확인합니다 |
+### 프록시 설정도 서명한 커밋으로 바꾸고 싶다면
 
-이미 돌고 있는 프로젝트 컨테이너와 서버 방화벽은 건드리지 않습니다.
-
-끝나면 **직접 해야 할 일 세 가지**를 화면에 알려 줍니다.
-
-1. **DNS에 주소 등록하기.** 도메인을 산 곳이나 Cloudflare 같은 DNS 서비스에서 합니다. signet은 DNS를 건드리지 않습니다.
-
-   | 이름 | 가리킬 곳 | 쓰임 |
-   |---|---|---|
-   | `signet.example.com` | 이 서버의 공인 IP | Signet 앱이 접속하는 주소 |
-   | `*.example.com` 또는 프로젝트마다 쓸 이름 | 이 서버의 공인 IP | 프로젝트 주소 |
-
-2. **밖에서 80·443 포트로 서버에 닿게 하기.** 집이나 사무실이면 공유기의 포트 포워딩에 두 포트를 넣습니다. 서버 방화벽을 쓰고 있으면 두 포트를 엽니다(ufw라면 `sudo ufw allow 80,443/tcp`). 이 두 가지가 돼 있어야 Caddy가 인증서를 받아 올 수 있습니다.
-
-3. **Signet 앱에 서버 주소 넣기.** `https://signet.example.com/ops/v1`입니다. 계정이 아직 없으면 `sudo signet add-account <아이디>`로 먼저 만듭니다.
-
-**서버 방화벽을 쓰고 있을 때.** Caddy 컨테이너에서 창구로 가는 연결을 방화벽이 막으면, 5단계에서 실패하고 넣어야 할 명령을 그대로 알려 줍니다. 예를 들면 이렇습니다.
-
-```
-Caddy 는 떴습니다. 다만 서버 방화벽(ufw)이 Caddy 컨테이너에서 창구로 가는 길을 막고 있습니다.
-아래 명령으로 그 길 하나만 열어 주세요. 밖으로 여는 것이 아니라 서버 안의 컨테이너에서 오는 연결만 허용합니다.
-
-     sudo ufw allow from 172.22.0.0/16 to 172.22.0.1 port 3300 proto tcp comment 'signet-edge'
-```
-
-이 명령을 넣으면 바로 연결됩니다. `setup-edge`를 다시 실행할 필요는 없습니다. signet이 방화벽을 직접 바꾸지 않는 것은, 방화벽 규칙은 서버 주인이 알고 넣어야 한다고 보기 때문입니다.
-
-쓸 수 있는 옵션입니다.
-
-| 옵션 | 뜻 |
-|---|---|
-| `--ops-host signet.example.com` | 창구를 열 주소. 적지 않으면 `signet.<도메인>`입니다 |
-| `--email me@example.com` | 인증서에 문제가 생겼을 때 Let's Encrypt가 알려 줄 메일 주소 |
-| `--local-certs` | 공인 인증서 대신 Caddy가 직접 만든 인증서를 씁니다. 인터넷에 열지 않는 내부망이나 시험용입니다. 브라우저와 앱에 인증서 경고가 뜹니다 |
-| `--http-port`, `--https-port` | 바깥에 여는 포트. 80·443이 아니면 공인 인증서를 받을 수 없으니 `--local-certs`와 함께 씁니다 |
-| `--yes` | 묻지 않고 진행합니다 |
-
-### 경우 2: 이미 Caddy 컨테이너를 쓰고 있는 서버
-
-signet이 Caddy를 하나 더 띄우면 80·443 포트가 겹칩니다. 그래서 새로 띄우지 않고 **지금 쓰는 Caddy에 연결**합니다. 지금 설정에서 지우는 것은 없고 몇 줄을 더합니다. `sudo signet setup-edge example.com`을 실행하면 컨테이너 이름을 채워서 아래 내용을 그대로 보여 줍니다.
-
-1. **Caddyfile 맨 위 전역 블록에 한 줄 더하기.** signet이 사이트를 끊지 않고 설정을 다시 읽히는 통로입니다. 컨테이너 안에서만 열리고 네트워크로는 열리지 않습니다.
-
-   ```
-   {
-       admin unix//config/admin.sock
-   }
-   ```
-
-   `admin off`라고 적혀 있었다면 그 줄을 이것으로 바꿉니다.
-
-2. **Caddyfile 맨 끝에 한 줄 더하기.** signet이 프로젝트마다 써 주는 설정을 읽어 들입니다.
-
-   ```
-   import sites/*.caddy
-   ```
-
-3. **Caddy 컨테이너에 폴더 하나 연결하기.** compose 파일의 `volumes`에 더하고 `docker compose up -d`로 컨테이너를 다시 만듭니다. 이때 사이트가 몇 초 끊깁니다.
-
-   ```yaml
-   - /var/lib/signet/edge/sites:/etc/caddy/sites:ro
-   ```
-
-4. **`/etc/signet/projects.toml` 끝에 `[edge]` 붙여 넣기.** `<컨테이너>`는 Caddy 컨테이너 이름, `network`는 그 컨테이너가 붙어 있는 docker 네트워크 이름입니다(`docker inspect <컨테이너> --format '{{json .NetworkSettings.Networks}}'`로 볼 수 있습니다).
-
-   ```toml
-   [edge]
-   domain    = "example.com"
-   network   = "여기에-네트워크-이름"
-   sites_dir = "/var/lib/signet/edge/sites"
-   validate  = ["docker", "exec", "<컨테이너>", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
-   reload    = ["docker", "exec", "<컨테이너>", "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", "--address", "unix//config/admin.sock"]
-   adapt     = ["docker", "exec", "<컨테이너>", "caddy", "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
-   check_urls = ["https://example.com/"]
-   ```
-
-다 했으면 `signet setup-edge --check`를 실행해서 `signet 의 도메인 연결` 줄에 "설정됨"이 나오는지 봅니다.
-
-두 가지를 더 챙기면 좋습니다.
-
-- Caddyfile과 그 폴더는 root만 고칠 수 있게 둡니다. signet이 root로 그 설정을 검사하고 반영하기 때문에, 다른 계정이 그 파일을 고칠 수 있으면 그 계정이 사이트 전체를 바꿀 수 있게 됩니다.
-- 이미 운영 중인 사이트를 signet에 맡기려면, 지금 Caddyfile에 있는 그 사이트의 블록을 `/etc/signet/edge-base/<스택>.caddy`로 옮겨 둡니다. 저장소에 설정이 들어오기 전까지 signet이 그 블록을 그대로 써서, 옮기는 동안 사이트가 끊기지 않습니다.
-
-창구(`/ops/*`)를 밖에서 보게 하는 방법은 [조회 창구 열기](#조회-창구-열기)에 있습니다.
-
-### 경우 3: 서버에 직접 설치한 Caddy가 있는 서버
-
-`apt install caddy`처럼 서버에 직접 설치해서 systemd로 돌리는 Caddy입니다. **이 Caddy는 signet과 연결할 수 없습니다.** signet은 프로젝트 컨테이너를 docker 네트워크 안의 이름(`blog-web` 같은)으로 연결하는데, 컨테이너 밖에서 도는 Caddy는 그 이름을 알 수 없습니다.
-
-둘 중 하나를 고릅니다.
-
-**가) signet이 띄우는 Caddy로 옮기기**
-
-```bash
-sudo cp /etc/caddy/Caddyfile ~/Caddyfile.backup     # 1. 지금 설정을 보관합니다
-sudo systemctl disable --now caddy                  # 2. 지금 Caddy 를 끕니다
-sudo signet setup-edge example.com                  # 3. 경우 1 과 같습니다
-```
-
-그다음 보관해 둔 설정의 사이트들을 `/etc/signet/edge/Caddyfile`에 옮겨 적고 반영합니다. 2번과 3번 사이에는 사이트가 열리지 않으니 한가한 시간에 하세요.
-
-```bash
-docker exec signet-edge caddy reload --config /etc/caddy/Caddyfile --address unix//config/admin.sock
-```
-
-옮겨 적을 때 하나만 주의하면 됩니다. 예전 설정에서 `reverse_proxy localhost:8000`처럼 서버 자신을 가리키던 곳은, 컨테이너 안에서는 `localhost`가 컨테이너 자신이라 통하지 않습니다. 그 프로그램을 docker 네트워크 `signet-edge`에 붙이고 그 이름으로 적어야 합니다.
-
-**나) 지금 Caddy를 그대로 쓰기**
-
-도메인 연결 기능 없이 signet을 씁니다. 배포는 그대로 되고, 주소 연결만 지금처럼 직접 관리합니다. 더 할 일은 없습니다.
-
-설치만 돼 있고 꺼져 있는 Caddy는 문제가 되지 않습니다. `setup-edge`가 그대로 두고 진행합니다. 다만 나중에 그 Caddy를 켜면 포트가 겹칩니다.
-
-### 경우 4: 다른 웹 서버가 있는 서버
-
-nginx나 apache가 80·443 포트를 쓰고 있으면 Caddy를 띄울 수 없습니다. 웹 서버는 한 포트에 하나만 열 수 있습니다. 무엇이 쓰고 있는지는 `sudo ss -ltnp | grep -E ':(80|443) '`로 볼 수 있습니다.
-
-이럴 때는 둘 중 하나를 고릅니다.
-
-- 그 웹 서버를 끄고 Caddy로 옮깁니다. 끈 뒤 `sudo signet setup-edge example.com`을 실행하고, 그 웹 서버가 내보내던 사이트를 `/etc/signet/edge/Caddyfile`에 Caddy 문법으로 다시 적습니다.
-- 그 웹 서버를 그대로 두고, 도메인 연결 없이 signet을 씁니다. 배포는 그대로 됩니다. 창구를 밖에서 보려면 그 웹 서버에서 `/ops/`를 창구로 넘기도록 직접 설정합니다.
-
-### 프로젝트에서 주소 열기
-
-서버 준비가 끝났으면, 프로젝트 저장소의 `signet.config.toml`에 이렇게 적고 서명한 커밋을 올립니다. 배포가 끝날 때 `https://blog.example.com`이 열립니다.
+프록시 설정을 저장소 하나에 두고 그 저장소를 signet의 스택으로 등록하면 됩니다. 프록시가 compose로 돌고 있으면 정해진 절차로 그대로 배포됩니다. 설정만 바뀐 커밋은 컨테이너를 다시 만들지 않으므로, 다시 읽히는 단계를 저장소에 적어 둡니다.
 
 ```toml
-[expose]
-subdomain = "blog"      # 하위 도메인만 적습니다. 뒤의 example.com 은 서버 설정에서 붙습니다
-service   = "web"       # compose 파일의 서비스 이름
-port      = 8000        # 그 서비스가 듣는 포트
-
-[check]
-path = "/healthz"       # 선택. 배포 뒤 실제 주소로 접속해서 확인합니다
+# 프록시 저장소의 signet.config.toml
+[deploy]
+before = [ { service = "caddy", run = "caddy validate --config /etc/caddy/Caddyfile", name = "설정 검사" } ]
+after  = [ { service = "caddy", run = "caddy reload --config /etc/caddy/Caddyfile", name = "다시 읽기" } ]
 ```
 
-경로마다 규칙이 다르거나 주소가 여러 개인 프로젝트는 Caddy 블록을 저장소에 직접 두는 방식을 씁니다. 형식은 [명세](../docs/ops-api-spec.md) 6.7절에 있습니다.
+`before`는 새 설정 파일을 반영한 뒤, 도는 프록시를 건드리기 전에 새 컨테이너에서 한 번 실행됩니다. 여기서 실패하면 배포가 멈추고 도는 프록시는 옛 설정 그대로입니다. 다만 배포 폴더의 파일은 이미 새 것이므로, 고친 커밋을 올리기 전에 프록시를 다시 시작하면 뜨지 않습니다.
 
-### 배포 때 일어나는 일
+### 배포가 잘 됐는지는 컨테이너가 답합니다
 
-1. 커밋의 `signet.config.toml`을 읽고 값을 검사합니다. 다른 스택이 쓰는 이름과 `reserved`의 이름은 거부합니다. 직접 방식의 블록은 최상위 구조, 지시어, 넘길 곳을 검사합니다.
-2. 서비스를 `network`에 `<스택>-<서비스>`라는 이름으로 붙입니다. 이미 그렇게 붙어 있으면 넘어가고, 아니면 배포 폴더에 compose override를 만듭니다. 서버에 직접 쓴 override가 있는 스택은 거기에 별칭을 적어 줘야 합니다. 없으면 무엇을 추가해야 하는지 알려 주면서 실패합니다.
-3. 배포 절차가 끝나면 `sites_dir/<스택>.caddy`를 씁니다. 내용이 그대로면 여기서 끝납니다.
-4. `validate` → `adapt`로 바꾸기 전후 비교(이 스택의 호스트 밖은 그대로여야 합니다) → `reload` → `check_urls` 확인 순서로 진행합니다. 어디서든 실패하면 파일을 이전 내용으로 되돌리고(이미 반영했으면 다시 반영하고) 배포를 실패로 끝냅니다. 원래부터 죽어 있던 주소는 판정에서 뺍니다.
-5. 새 이름이 DNS에서 조회되지 않으면 `dns_missing` 사건을 냅니다.
-6. `[check]`가 있으면 그 주소를 인증서까지 확인합니다(첫 주소는 최대 90초).
+signet은 프록시를 거쳐 주소를 확인하지 않습니다. 배포의 성공·실패는 compose의 `healthcheck`로 판정합니다([정해진 절차](#정해진-절차-compose)). 그러니 "떴다"고 말할 수 있는 조건을 헬스체크에 적어 두세요. 헬스체크가 없는 서비스는 실행만 되면 통과합니다.
 
-스택의 블록은 이런 순서로 정해집니다. 저장소 설정이 있으면 그것으로 만든 블록을 쓰고, 없으면 `base_dir`의 기본 블록을 쓰고, 그것도 없으면 블록이 없습니다. 설정에서 빠진(제외된) 스택이 저장소 설정으로 열어 둔 블록은 다음 배포 주기에 걷어 냅니다.
+주소가 밖에서 열리는지(DNS, 인증서, 경로 규칙)는 배포와 별개로 감시해야 합니다. 인증서 만료일은 `[host] cert_host`를 적으면 signet이 같이 봅니다.
 
-### `[edge]` 설정 항목
+### 앱에 주소 보이기
 
-`setup-edge`가 써 주는 내용이고, 경우 2에서는 직접 적습니다. `[edge]`가 없으면 signet은 저장소의 도메인 설정을 무시합니다.
+스택에 `url`을 적으면 앱의 스택 화면에 그 주소가 링크로 나옵니다. 표시만 합니다.
 
-| 항목 | 필수 | 뜻 |
-|---|---|---|
-| `domain` | ○ | 하위 도메인 뒤에 붙는 도메인 |
-| `network` | ○ | Caddy 컨테이너가 붙어 있는 docker 네트워크. 이미 있어야 합니다 |
-| `sites_dir` | ○ | 스택마다 `<스택>.caddy`를 쓰는 폴더. Caddy에 읽기 전용으로 연결합니다 |
-| `validate`, `reload` | ○ | 설정을 검사하고 다시 읽히는 명령 |
-| `adapt` | | 바꾸기 전후를 비교하는 데 쓰는 명령. 있으면 한 스택이 다른 사이트를 건드리는 것을 막습니다 |
-| `check_urls` | | 설정을 바꾼 뒤에도 응답해야 하는 주소들 |
-| `check_resolve` | | 확인할 때 DNS 대신 이 주소로 직접 붙습니다. 보통 `127.0.0.1` |
-| `site_template` | | 간단 방식 블록의 틀. `{host}` `{upstream}` `{stack}`을 씁니다 |
-| `base_dir` | | 스택별 기본 블록 폴더. 기본값은 `/etc/signet/edge-base` |
-| `reserved` | | 프로젝트가 쓸 수 없는 하위 도메인 |
-| `lan` | | 직접 방식 블록의 `{signet.lan}`에 들어갈 내부망 대역 |
-
-### 되돌리기
-
-`setup-edge`로 만든 것을 걷어 내려면 이렇게 합니다. 프로젝트 컨테이너는 그대로 남습니다.
-
-```bash
-docker compose -f /etc/signet/edge/docker-compose.yml down
-sudo cp /etc/signet/projects.toml.before-edge /etc/signet/projects.toml
-sudo rm /etc/systemd/system/signet-ops.service.d/edge.conf
-sudo systemctl daemon-reload && sudo systemctl restart signet-ops
+```toml
+[stacks.blog]
+repo = "you/blog"
+deploy_dir = "/srv/blog"
+url = "https://blog.example.com"
 ```
-
-방화벽에 규칙을 넣었다면 그것도 지웁니다. 발급받은 인증서까지 지우려면 첫 줄 끝에 `-v`를 붙입니다.
-
-### 잘 안 될 때
-
-| 증상 | 볼 곳 |
-|---|---|
-| 주소로 접속이 안 된다 | DNS가 서버를 가리키는지(`dig +short blog.example.com`), 80·443 포트가 밖에서 열려 있는지 |
-| 인증서 경고가 뜬다 | `docker logs signet-edge`에 발급 실패 이유가 나옵니다. 대개 DNS나 포트 문제입니다 |
-| 앱이 서버에 접속하지 못한다 | `curl -i https://signet.example.com/ops/v1/status`가 401이면 정상입니다. 502면 방화벽이 Caddy에서 창구로 가는 길을 막고 있습니다 |
-| 배포가 "도메인 연결"에서 실패한다 | 배포 기록에 Caddy가 알려 준 이유가 그대로 남습니다. 사이트는 이전 설정으로 되돌려져 있습니다 |
-| 지금 상태를 모르겠다 | `signet setup-edge --check` |
 
 ## 앱에서 등록하고 스택 관리하기 (선택)
 
@@ -937,6 +820,10 @@ sudo ls -t /var/lib/signet/state/deploy-logs | head      # 배포 로그
 sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force
 sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force --commit <40자>
 
+sudo signet doctor                                       # 서버 전체 점검
+sudo signet check myapp                                  # 스택 하나를 배포 없이 미리 확인
+signet version                                           # 설치된 버전
+
 sudo ./token.sh list                                     # 조회 토큰
 sudo ./token.sh revoke <기기>
 ```
@@ -961,8 +848,13 @@ signet 자신은 자동으로 배포하지 않습니다. 서버에서 직접 받
 
 ```bash
 cd /opt/signet && sudo git pull
-cd signet-server && sudo ./install.sh
+cd signet-server && sudo ./install.sh --require-signed
+sudo signet doctor
 ```
+
+- 버전은 `signet-server/VERSION`에 있고, 설치하면 `VERSION.json`과 `/status`의 `server_version`에 `version`·`tag`·`commit`·`signed`가 남습니다. 서버가 여러 대일 때 어느 서버가 어느 코드인지 여기서 봅니다.
+- `--require-signed`를 붙이면 signet 자신도 서명한 커밋일 때만 설치됩니다. signet이 프로젝트에 요구하는 것과 같은 기준입니다.
+- 버전을 올리기 전에 [UPGRADING.md](UPGRADING.md)에서 그 버전의 "올릴 때 할 일"을 확인하세요.
 
 ## 파일 위치
 
@@ -978,9 +870,9 @@ cd signet-server && sudo ./install.sh
 | `/etc/signet/accounts.json` | 계정(비밀번호 해시, OTP 키). `signet add-account`가 만듭니다 | root, `signet-ops` 읽기 |
 | `/usr/local/bin/signet` | 관리 명령 | root |
 | `/etc/signet/gh-token`, `gh-owner` | GitHub 토큰(선택)과 그 주인의 계정 이름 | root 600 / 644 |
-| `/etc/signet/edge-base/` | 스택별 기본 블록 (서버 관리자가 씁니다) | root |
-| `/etc/signet/stacks.d/` | 원격으로 추가한 스택, 제외 표시 | root |
-| `/var/lib/signet/edge/sites/` | 스택별 엣지 블록 (signet이 씁니다) | root |
+| `/etc/signet/stacks.d/` | 스택별 설정(`<이름>.toml`), 앱으로 추가한 스택(`<이름>.json`), 제외 표시 | root |
+| `/etc/signet/pending_signers.json`, `revoked_signers` | 승인을 기다리는 서명 키, 폐기한 키 | root |
+| `/var/lib/signet/deploy-private/` | 실패한 배포의 컨테이너 로그 | root 700 |
 | `/var/lib/signet/mirror`, `pending` | 감시가 받은 원본과 넘기는 묶음. 신뢰하지 않는 영역입니다 | `signet` |
 | `/var/lib/signet/intake` | 검증이 쓰는 저장소 보관소 | root |
 | `/var/lib/signet/stage` | 배포할 커밋을 잠깐 풀어 두는 곳 | root |
@@ -990,6 +882,86 @@ cd signet-server && sudo ./install.sh
 
 서버마다 다른 것은 `/etc/signet`과 `signet-ops.service.d/local.conf`뿐입니다. 이 설정의 사본은 저장소에 올리지 않습니다. PC에도 두고 싶으면 `local/`(올라가지 않는 폴더) 아래에 두세요. 위치는 `.signet.env`의 `SIGNET_SITE_DIR`로 정합니다.
 
+## 보안 설정
+
+배포를 켜기 전에 한 번 읽어 두세요. 여기 적은 것들은 기본으로 조여 있고, 풀려면 서버 설정에 적어야 합니다.
+
+### 배포 폴더의 주인
+
+signet은 배포 폴더에서 `docker compose`를 root로 돌립니다. 그 폴더의 주인은 compose 파일과 `.env`를 바꿔치기할 수 있으므로, 서명을 확인하는 의미가 있으려면 폴더의 주인이 아무나여서는 안 됩니다. 배포 전에 아래를 확인하고, 어긋나면 컨테이너를 건드리기 전에 `설정` 단계에서 실패합니다.
+
+- 배포 폴더의 주인은 root이거나 **로그인할 수 없는 계정**(셸이 `nologin`·`false`)입니다.
+- 배포 폴더, compose 파일, `.env`, compose override를 그룹이나 다른 계정이 쓸 수 없습니다.
+- `.env`와 override의 주인은 root이거나 배포 폴더의 주인입니다.
+
+전용 계정을 만들어 쓰는 것을 권합니다.
+
+```bash
+sudo useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent --no-create-home signet-deploy
+sudo chown signet-deploy: /srv/myapp && sudo chmod 755 /srv/myapp
+sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
+```
+
+앱으로 추가하는 스택의 폴더 주인은 `[remote_stacks] deploy_user = "signet-deploy"`로 정합니다. 적지 않으면 `deploy_root`의 주인을 따릅니다. 폴더 주인을 믿을 수 있어서 이 검사가 필요 없다면 스택에 `trust_deploy_owner = true`를 적습니다.
+
+### compose 정책 검사
+
+정해진 절차(`template = "compose"`)를 쓰는 스택은 빌드하기 전에 `정책 검사` 단계를 거칩니다. `docker compose config`의 결과, 곧 저장소의 파일과 서버의 override·`.env`를 합친 값을 보고 호스트에 손을 뻗는 설정을 막습니다. 서명한 커밋이라도 마찬가지입니다.
+
+| 기본으로 막는 것 | 허락하는 곳 |
+|---|---|
+| 배포 폴더 밖의 호스트 경로 마운트 (`docker.sock`, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file` 포함) | `binds` |
+| `cap_add` | `cap_add` |
+| `devices` | `devices` |
+| `security_opt`의 `unconfined`·`label:disable` | `security_opt` |
+| `privileged`, `device_cgroup_rules` | `privileged` (서비스 이름) |
+| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`, 다른 컨테이너에 붙기(`container:`) | `host` (서비스 이름) |
+| 배포 폴더 밖의 빌드 컨텍스트 | 허락하지 않습니다 |
+
+```toml
+[stacks.myapp.allow]
+binds = ["/srv/myapp-data"]         # 이 경로와 그 아래
+cap_add = ["NET_BIND_SERVICE"]
+```
+
+걸리면 배포 기록에 무엇이 어느 서비스에서 걸렸는지 나옵니다. 앱으로 추가한 스택에는 허락 목록이 없습니다. 필요하면 그 스택을 `projects.toml`로 옮겨 적으세요. Dockerfile의 `RUN`은 빌드 샌드박스 안에서 돌므로 검사하지 않습니다.
+
+### 실패한 배포는 되돌립니다
+
+배포가 실패하면 반영했던 파일을 이전 배포본으로 되돌립니다(`파일 되돌림` 단계). 새 커밋이 더한 파일도 지워서, 배포 폴더는 늘 마지막으로 성공한 커밋과 같습니다.
+
+컨테이너까지 되돌리려면 스택에 `rollback = true`를 적습니다. 배포 전에 도는 컨테이너들의 이미지를 붙잡아 두었다가, 실패하면 그 이미지로 다시 올립니다(`컨테이너 되돌림` 단계). 기본은 꺼져 있습니다. `[deploy] before`의 마이그레이션이 이미 돌았다면 옛 코드가 새 스키마와 맞지 않을 수 있기 때문입니다. 되돌릴 수 있는 마이그레이션만 쓰는 프로젝트에서 켜세요.
+
+### 서명 키와 계정
+
+- **새 서명 키는 OTP를 확인한 요청일 때만 바로 허락됩니다.** OTP를 켜지 않은 계정이 보낸 키는 대기 목록에 들어가고 `signer_pending` 알림이 옵니다. 서버에서 `sudo signet approve-signer <이름>`을 해야 그 키로 서명한 커밋이 배포됩니다. 모든 키를 서버에서 승인하려면 `[accounts] signer_requires = "approve"`를 적습니다.
+- **키를 빼려면** `sudo signet remove-signer <이름 또는 지문>`입니다. 뺀 키는 `/etc/signet/revoked_signers`에 올라가고, 허용 목록에 다시 들어가더라도 그 키의 서명은 받지 않습니다. 조회 토큰만 빼려면 `sudo signet revoke-token <기기>`, 지금 상태는 `signet list-signers`로 봅니다.
+- **스택 추가·제외는 OTP를 켠 계정만** 할 수 있습니다. 재배포 요청은 OTP 없이도 됩니다. 앱에서 제외할 수 있는 것은 앱으로 추가한 스택뿐이고, `projects.toml`에 적은 스택까지 앱에서 다루려면 `[remote_stacks] manage_all = true`를 적습니다.
+- **모든 커밋의 서명을 요구하려면** 스택에 `require_signed = "all"`을 적습니다. 기본은 끝 커밋만 봅니다. 끝 커밋에 서명한 사람이 그 안의 변경 전체를 보증한다는 뜻입니다. 남의 서명 없는 커밋을 병합하면 그 내용도 보증한 것이 됩니다.
+
+### 로그인 시도
+
+- 틀린 시도는 주소당 10분에 5번, 계정당 20번까지입니다. 이미 등록한 PC의 앱은 자기 조회 토큰을 같이 보내므로 계정 단위 제한에 걸리지 않습니다. 남이 틀린 비밀번호를 계속 보내도 주인의 PC에서는 로그인됩니다.
+- 틀린 시도가 3번 쌓이면 `login_failed` 알림이 옵니다(같은 대상은 10분에 한 번).
+- 비밀번호는 맞았는데 OTP가 틀리면 `otp_failed`(긴급) 알림이 옵니다. 비밀번호가 새어 나갔다는 뜻일 수 있습니다. 5번 이어지면 그 계정의 OTP 확인을 10분 잠그고, 잠글 때마다 두 배로 늘려 하루까지 갑니다.
+
+### 창구에 닿는 길
+
+- 창구는 `X-Forwarded-For`를 **이 서버 자신과 `[ops] trusted_proxies`에 적은 주소**가 붙였을 때만 믿습니다. 프록시가 컨테이너라면 그 주소를 꼭 적으세요. 적지 않으면 모든 요청이 프록시 주소 하나로 세어져 시도 제한이 한꺼번에 걸립니다.
+- systemd의 `IPAddressAllow`와 방화벽도 그 프록시 주소 하나로 좁히세요. 대역 전체를 열면 같은 docker 네트워크의 다른 컨테이너가 프록시의 제한을 건너뛰고 창구에 직접 닿습니다.
+
+```toml
+[ops]
+listen = "172.17.0.1:3300"
+trusted_proxies = ["172.17.0.5"]    # 리버스 프록시 컨테이너의 고정 주소
+```
+
+### 배포 기록에 담기는 것
+
+- 배포 폴더 `.env`의 값(8자 이상)과 같은 문자열은 배포 기록에서 `***`로 가립니다.
+- 배포가 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이라 무엇이 찍힐지 모릅니다. 그래서 창구로 나가는 배포 기록에 싣지 않고 `/var/lib/signet/deploy-private/<배포 id>.log`(root만 읽음)에 둡니다. 앱에서도 보고 싶으면 `[ops] expose_container_logs = true`를 적습니다.
+- 배포 로그는 90일, 배포 기록은 1000건을 남깁니다. `[retention] deploy_logs_days`, `deploys_keep`으로 바꿉니다.
+
 ## 보안 설계
 
 설계하면서 지킨 원칙을 적어 둡니다.
@@ -998,5 +970,6 @@ cd signet-server && sudo ./install.sh
 - 허용 키 목록은 GitHub를 거치지 않는 길로만 바뀝니다. root가 파일을 고치거나, 계정 확인을 거친 등록 요청으로만 바뀝니다.
 - root는 남이 소유한 폴더에서 git을 실행하지 않습니다. 배포 폴더에는 그 주인의 권한으로 씁니다.
 - 창구는 기록 파일을 읽어 보여 줍니다. 계정을 만들지 않았으면 그것이 전부이고, 서버에 무언가를 시키는 길이 없습니다. 계정을 만들었으면 계정을 확인한 요청을 파일로 내려놓는 일까지 합니다. 허용 키 목록과 설정을 고치는 것은 그 요청을 다시 검사하는 root 부품입니다.
-- 서명된 커밋은 root와 같은 신뢰를 받습니다. 배포 절차가 저장소의 Dockerfile을 빌드하고 실행하기 때문입니다. 결국 서명 키를 지키는 것이 전부입니다.
+- 서명된 커밋이 할 수 있는 일에도 테두리를 둡니다. 저장소의 Dockerfile을 빌드하고 컨테이너로 실행하는 것까지는 믿지만, 그 컨테이너가 호스트에 손을 뻗는 설정은 서버가 허락한 것만 통과합니다([정책 검사](#compose-정책-검사)). 서버 스크립트 방식(`/etc/signet/deploy/<스택>.sh`)은 root가 직접 쓴 절차라 이 검사를 거치지 않습니다.
+- 배포 폴더의 주인은 서명 없이도 배포 내용을 바꿀 수 있는 자리입니다. 그래서 로그인할 수 없는 계정이나 root여야 합니다.
 - GitHub 토큰에는 읽기 권한만 줍니다. 새더라도 저장소를 바꿀 수 없습니다. CI 결과는 품질 확인용이고 보안 판단에는 쓰지 않습니다.

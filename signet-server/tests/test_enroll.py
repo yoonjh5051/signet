@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from signet import common as c, enroll  # noqa: E402
+from signet import accounts, common as c, enroll  # noqa: E402
 
 
 class EnrollTest(unittest.TestCase):
@@ -17,6 +17,9 @@ class EnrollTest(unittest.TestCase):
         os.makedirs(f"{d}/state")
         c.STATE, c.ETC, c.EVENTS = f"{d}/state", d, f"{d}/state/events.jsonl"
         enroll.ALLOWED, enroll.TOKENS = f"{d}/allowed_signers", f"{d}/ops-tokens"
+        enroll.PENDING, enroll.REVOKED = f"{d}/pending_signers.json", f"{d}/revoked_signers"
+        accounts.FILE = f"{d}/accounts.json"
+        self.d = d
         open(enroll.ALLOWED, "w").write("# 머리말\n")
         open(enroll.TOKENS, "w").close()
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/k"], check=True)
@@ -47,6 +50,69 @@ class EnrollTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 enroll.apply(dict(self.req, **bad))
         self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
+
+
+    def test_without_otp_waits_for_approval(self):
+        """OTP 를 확인하지 않은 요청의 새 키는 허용 목록에 들어가지 않는다. 서버에서 승인해야 한다."""
+        enroll.apply(dict(self.req, otp=False, account="alice"))
+        self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
+        self.assertEqual(open(enroll.TOKENS).read(), "")                  # 조회 토큰도 아직이다
+        self.assertEqual(oct(os.stat(enroll.PENDING).st_mode & 0o777), "0o600")
+        s = json.load(open(f"{c.STATE}/signers.json"))
+        self.assertEqual((s["signers"], [p["principal"] for p in s["pending"]]), ([], ["pc1"]))
+        self.assertNotIn(self.req["key"], json.dumps(s))                  # 창구에는 지문만 나간다
+        enroll.apply(dict(self.req, otp=False, token_sha256="c" * 64))    # 같은 키를 다시 보내면 요청이 바뀔 뿐
+        self.assertEqual(len(enroll.pending()), 1)
+        with self.assertRaises(ValueError):
+            enroll.approve("nobody")
+        self.assertIn("허락했습니다", enroll.approve("pc1"))
+        self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
+        self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + " pc1\n")
+        self.assertEqual(enroll.pending(), [])
+        self.assertEqual(self.events(), ["signer_pending", "signer_pending", "signer_added"])
+        self.assertIn("approve-signer pc1", open(c.EVENTS).readline())
+
+    def test_approve_mode_and_unconfirmed_account(self):
+        with open(f"{self.d}/projects.toml", "w") as f:
+            f.write('[accounts]\nsigner_requires = "approve"\n')
+        enroll.apply(self.req)                                            # OTP 를 확인했어도 기다린다
+        self.assertEqual(len(enroll.pending()), 1)
+        enroll.remove_signer("pc1")                                       # 대기 중인 요청을 버린다
+        self.assertEqual(enroll.pending(), [])
+        os.unlink(f"{self.d}/projects.toml")
+        accounts.save({"web": {"pw": {}, "unconfirmed": True}, "cli": {"pw": {}}})
+        enroll.apply(dict(self.req, account="web"))                       # 관리 화면에서 만든 뒤 확인하지 않은 계정
+        self.assertEqual(len(enroll.pending()), 1)
+        enroll.apply(dict(self.req, account="cli"))
+        self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
+
+    def test_remove_and_revoke(self):
+        enroll.apply(self.req)
+        fp = json.load(open(f"{c.STATE}/signers.json"))["signers"][0]["fingerprint"]
+        self.assertIn("pc1", enroll.list_signers())
+        with self.assertRaises(ValueError):
+            enroll.remove_signer("nobody")
+        self.assertIn("폐기했습니다", enroll.remove_signer(fp))             # 지문으로도 고른다
+        self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
+        self.assertEqual(open(enroll.TOKENS).read(), "")
+        self.assertIn(self.req["key"], open(enroll.REVOKED).read())
+        with self.assertRaises(ValueError):                               # 폐기한 키는 다시 등록되지 않는다
+            enroll.apply(self.req)
+        self.assertEqual(json.load(open(f"{c.STATE}/signers.json"))["signers"], [])
+        self.assertEqual(self.events(), ["signer_added", "signer_removed"])
+        open(enroll.TOKENS, "w").write("d" * 64 + " phone\n")
+        enroll.revoke_token("phone")
+        self.assertEqual(open(enroll.TOKENS).read(), "")
+        with self.assertRaises(ValueError):
+            enroll.revoke_token("phone")
+
+    def test_too_many_pending(self):
+        for i in range(enroll.MAX_PENDING):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/p{i}"], check=True)
+            t, k = open(f"{self.d}/p{i}.pub").read().split()[:2]
+            enroll.apply(dict(self.req, principal=f"p{i}", key=k, otp=False))
+        with self.assertRaises(ValueError):
+            enroll.apply(dict(self.req, otp=False))
 
 
 if __name__ == "__main__":

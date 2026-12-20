@@ -60,6 +60,22 @@ class SignatureTest(unittest.TestCase):
         self.assertEqual(r["status"], "untrusted")
         self.assertIsNone(r["principal"])
 
+    def test_revoked_key(self):
+        """폐기 목록에 오른 키의 서명은, 그 키가 허용 목록에 남아 있어도 받지 않는다."""
+        d = self.tmp.name
+        self.addCleanup(setattr, verify, "REVOKED", verify.REVOKED)
+        verify.REVOKED = f"{d}/revoked"
+        open(verify.REVOKED, "w").close()                              # 비어 있으면 없는 것과 같다
+        self.assertEqual(verify.check_signature(self.repo, self.signed)["status"], "valid")
+        pub = open(f"{d}/mine.pub").read().split()
+        with open(verify.REVOKED, "w") as f:
+            f.write(f"{pub[0]} {pub[1]} me 2026-12-20\n")
+        r = verify.check_signature(self.repo, self.signed)
+        self.assertEqual((r["status"], r["principal"]), ("untrusted", None))
+        with open(verify.REVOKED, "w") as f:                           # 다른 키를 폐기한 것은 영향이 없다
+            f.write(open(f"{d}/other.pub").read())
+        self.assertEqual(verify.check_signature(self.repo, self.signed)["status"], "valid")
+
     def test_empty_allowed_list(self):
         old, verify.ALLOWED = verify.ALLOWED, "/dev/null"
         try:

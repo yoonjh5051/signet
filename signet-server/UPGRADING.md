@@ -1,0 +1,30 @@
+# 버전을 올릴 때
+
+버전마다 기존 서버에서 손봐야 하는 것을 적습니다. 올린 뒤에는 `sudo signet doctor`로 확인하세요.
+
+```bash
+cd /opt/signet && sudo git pull
+cd signet-server && sudo ./install.sh --require-signed
+sudo signet doctor
+```
+
+## 0.9.0
+
+리버스 프록시와 분리하고, 배포 경로와 창구를 조인 버전입니다. 기본값이 조여졌으므로 **올리기 전에 아래를 맞추지 않으면 배포가 멈춥니다.**
+
+| 무엇 | 하지 않으면 | 하는 법 |
+|---|---|---|
+| 프록시 주소 | signet이 더는 프록시 설정을 쓰지 않습니다. 저장소의 `signet.config.toml`에 남은 `[expose]`·`[edge]`·`[check]`는 읽지 않습니다 | 스택마다 프록시 설정에 블록을 직접 적습니다. `signet setup-edge`는 없어졌습니다 |
+| 믿을 프록시 | 프록시가 컨테이너면 모든 요청이 주소 하나로 세어져 로그인 제한이 한꺼번에 걸립니다 | `sudo signet init --proxy container --proxy-ip <주소>` 또는 `[ops] trusted_proxies` |
+| 배포 폴더의 주인 | 주인이 로그인 계정이면 배포가 `설정` 단계에서 실패합니다 | 전용 계정으로 바꿉니다([README](README.md#배포-폴더의-주인)). 믿는 계정이면 스택에 `trust_deploy_owner = true` |
+| compose 정책 | 배포 폴더 밖의 경로 마운트, `cap_add`, `privileged` 등이 있으면 `정책 검사`에서 실패합니다 | `sudo signet check <스택>`이 보여 주는 허락 목록을 설정에 적습니다 |
+| 관리 화면의 계정 요청 | 직접 만든 화면으로 계정을 만드는 서버에서 요청이 거부됩니다 | `[accounts] web_requests = true` |
+| OTP | OTP를 켜지 않은 계정은 앱에서 스택을 추가·제외할 수 없고, 새 서명 키는 승인 대기로 들어갑니다 | `sudo signet set-otp <이름>`. 대기 중인 키는 `sudo signet approve-signer <이름>` |
+| 앱 | 로그인 요청에 조회 토큰을 같이 보내도록 바뀌었습니다. 옛 앱도 동작하지만 계정 잠금 예외는 받지 못합니다 | 앱을 새로 빌드합니다 |
+
+새로 생긴 것 (손볼 필요 없음)
+
+- 명령: `signet init`, `add-stack`, `remove-stack`, `check`, `doctor`, `version`, `approve-signer`, `remove-signer`, `revoke-token`, `list-signers`, `confirm-account`
+- 스택별 설정 파일 `/etc/signet/stacks.d/<이름>.toml`. `projects.toml`의 `[stacks.*]`도 그대로 읽습니다. 옮기려면 스택의 항목을 머리글 없이 그 파일에 적고, `[stacks.<이름>.allow]`는 `[allow]`로 바꾼 뒤 `projects.toml`에서 지웁니다
+- 실패한 배포는 파일을 이전 배포본으로 되돌립니다. `rollback = true`면 컨테이너도 되돌립니다
+- `install.sh --require-signed`, `--no-start`
