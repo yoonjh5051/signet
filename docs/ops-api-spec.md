@@ -523,9 +523,16 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - `GET /ops/ui/`, `/ops/ui/app.js`, `/ops/ui/app.css` — 정적 파일. 그 밖의 경로는 404.
 - `POST /web/login` `{"username", "password", "otp"?}` → `200 {"status": "ok"}` 와 세션 쿠키(`__Secure-signet_web`, `HttpOnly`·`Secure`·`SameSite=Strict`·`Path=/ops`). 본문에 세션 값은 없다. 오류는 6.1절과 같고, 서버가 `web_require_otp` 인데 OTP 를 켜지 않은 계정이면 `403 otp_setup_required`.
 - `POST /web/logout` → 쿠키를 지운다.
-- `GET /web/me` → `{"account", "role", "otp", "can": {"redeploy", "pause", "approve", "rollback"}}`, 세션이 없으면 401.
+- `GET /web/me` → `{"account", "role", "otp", "can": {"redeploy", "pause", "approve", "rollback", "admin"}}`, 세션이 없으면 401.
 - 쿠키가 있으면 3·4절의 조회를 Bearer 토큰 없이 받는다(`/repos` 는 제외). `POST /stacks/redeploy`·`/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve` 도 받는다(본문에 `session` 없이).
 - 쿠키로 하는 `POST` 는 `X-Signet-Web: 1` 머리와 `Content-Type: application/json` 이 있어야 하고, `Origin` 이 있으면 `Host` 와 같아야 한다. 아니면 403.
+- 관리(`admin` 계정, 서버가 `web_admin = false` 면 404). 전부 `202 {"status": "accepted"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`).
+  - `GET /web/accounts` → `{"accounts": [{"name", "role", "otp", "created_at", "me"}], "max"}`
+  - `POST /web/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove", "name", "password"?, "role"?}`. 자기 계정의 `role`·`remove` 는 `400 self`, 비밀번호가 10자 미만이면 `400 weak_password`
+  - `POST /web/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다
+  - `POST /web/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. 사건 `gh_token_changed`·`owners_changed`(warning)
+  - `POST /web/signers/remove` `{"name"}`
+  - `POST /stacks`·`/stacks/remove`, `GET /repos` 도 `admin` 의 쿠키로 받는다
 - `GET /events?tail=1&limit=N` — 과거를 건너뛰지 않고 마지막 N건과 지금의 `cursor` 를 준다(화면이 처음 열릴 때 쓴다).
 
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
@@ -592,7 +599,7 @@ v0.10: 계정 역할. 형식은 더하기만 했다.
 v0.10: 계정 역할 말고 더해진 것. 기존 필드는 그대로다.
 
 - `/status`: `server_id`(32자리 16진수, 서버마다 고정), `server_name`, `remote_stacks.owners`, `notify`(`{"ok", "last_sent_at", "since"}` 또는 null), `stacks[].group`, `stacks[].signers`(null 이면 제한 없음), `stacks[].paused`, `state` 값 `paused`, `signature.note`(서명은 유효하지만 그 스택에 허락되지 않은 서명자일 때. 이때 `status` 는 `untrusted` 이고 `principal` 은 남는다)
-- `/status`: `remote_rollback`, `stacks[].approval`, `stacks[].rollback_to`, `state` 값 `waiting_approval`
+- `/status`: `remote_stacks.owners_added`(웹에서 더한 소유자), `remote_rollback`, `stacks[].approval`, `stacks[].rollback_to`, `state` 값 `waiting_approval`
 - 배포 기록: `approved_by`·`approved_via`, `rollback`·`rollback_by` (해당할 때만 있다)
 - 경로: 6.10절(일시정지·재개), 6.13절(웹 화면), 6.11절(승인), 6.12절(되돌리기), `/events` 의 `tail`
 - 사건: `stack_paused`·`stack_resumed`(warning), `notify_failed`(warning)·`notify_ok`(info), `deploy_approval_pending`(warning)·`deploy_approved`(info)·`deploy_approval_declined`(warning)·`approval_rejected`(warning), `deploy_rollback`(critical)·`rollback_rejected`(warning)

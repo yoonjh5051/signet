@@ -39,7 +39,7 @@ MAX_ACCOUNTS = 16
 #   deployer  + 자기 서명 키 등록, 재배포 요청
 #   admin     + 스택 추가·제외
 ROLES = ("viewer", "deployer", "admin")
-NEEDS = {"signer": "deployer", "redeploy": "deployer", "stacks": "admin"}
+NEEDS = {"signer": "deployer", "redeploy": "deployer", "stacks": "admin", "accounts": "admin"}
 ROLE_KO = {"viewer": "조회", "deployer": "배포", "admin": "관리"}
 
 

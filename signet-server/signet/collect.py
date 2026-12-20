@@ -297,6 +297,7 @@ def main():
             "enabled": bool((cfg.get("remote_stacks") or {}).get("deploy_root")),
             "owner": c.gh_owner(refresh=True),      # 추가할 수 있는 저장소의 소유자
             "owners": c.owners(cfg),                # 토큰 주인과 [remote_stacks] owners 전체
+            "owners_added": c.added_owners(),       # 그 가운데 웹 화면에서 더한 것(거기서 지울 수 있다)
             "templates": ["compose"],
         },
         "stacks": stacks(cfg, prev),

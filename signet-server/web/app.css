@@ -134,6 +134,17 @@ pre.log { margin: 0; background: var(--surface); border: 1px solid var(--line); 
 .live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .live.off::before { background: var(--text-3); }
 .head-row .live { margin-bottom: 22px; }
+.pad { padding: 16px; }
+.line-top { border-top: 1px solid var(--line); }
+.form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.pad > .form-row:first-child { margin-top: 0; }
+.form-row input, .form-row select, td select { border: 1px solid var(--line-strong); background: var(--surface); color: var(--text); border-radius: 6px; padding: 7px 10px; font: inherit; font-size: 13.5px; min-width: 0; }
+.form-row input { flex: 1 1 180px; max-width: 320px; }
+.form-row input:focus, .form-row select:focus, td select:focus { outline: 2px solid var(--focus); outline-offset: 0; border-color: transparent; }
+td select:disabled { opacity: .6; }
+.hint { margin: 10px 0 0; font-size: 12.5px; color: var(--text-3); }
+.sub-h { margin: 18px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+th.s-role { width: 150px; } th.s-otp { width: 90px; } th.s-act { width: 44%; }
 .rollback { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; font-size: 13px; color: var(--text-2); }
 
 .empty { padding: 44px 20px; text-align: center; color: var(--text-3); }

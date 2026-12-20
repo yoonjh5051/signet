@@ -22,11 +22,12 @@ sudo signet doctor
 - 서버 이름 `[host] name`, 스택 묶음 `group`. `/status`에 `server_id`·`server_name`이 더해졌습니다
 - 일시정지와 재개: `signet pause-stack`·`resume-stack`, `POST /stacks/pause`·`/stacks/resume`
 - 앱 밖 알림: `/etc/signet/notify-url`, `[notify]`, `signet notify-test`. 새 계정 `signet-notify`와 유닛 `signet-notify.timer`가 생깁니다. 주소 파일이 없으면 아무것도 보내지 않습니다
-- 웹 화면: `[ops] web = true`를 적은 서버에서만 `/ops/ui/`가 열립니다
+- 웹 화면: `[ops] web = true`를 적은 서버에서만 `/ops/ui/`가 열립니다. `admin` 계정은 여기서 계정·권한·GitHub 토큰·스택·서명 키를 관리합니다(`web_admin = false`로 끌 수 있습니다)
+- `signet init`이 계정이 없는 서버에 `admin` 계정을 만들고 비밀번호를 한 번 보여 줍니다
 - 관리자 승인: 스택에 `approval = "required"`를 적은 경우에만 배포 전에 승인을 기다립니다. `signet approve-deploy`·`reject-deploy`·`list-approvals`, `POST /deploys/approve`
 - 되돌리기: `signet rollback-stack`. 원격(`POST /stacks/rollback`)은 `[ops] remote_rollback = true`를 적은 서버만 받습니다. `run.py deploy --force --commit`에 `--pause`가 생겼습니다
 
-프록시에서 `/ops/v1`의 경로를 골라 넘기는 서버는, 쓰려는 기능에 맞춰 `POST /ops/v1/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve`·`/web/login`·`/web/logout`과 `GET /ops/ui/*`를 더해야 합니다. 더하지 않으면 그 기능만 프록시에서 막히고 나머지는 그대로 돕니다.
+프록시에서 `/ops/v1`의 경로를 골라 넘기는 서버는, 쓰려는 기능에 맞춰 `POST /ops/v1/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve`·`/web/*`와 `GET /ops/ui/*`를 더해야 합니다. 더하지 않으면 그 기능만 프록시에서 막히고 나머지는 그대로 돕니다.
 
 ## 0.9.0
 

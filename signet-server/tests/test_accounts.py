@@ -280,8 +280,8 @@ class AccountsTest(unittest.TestCase):
             return res
 
         v, d, o = login("vera"), login("dan"), login("old")
-        self.assertEqual((v["role"], v["can"]), ("viewer", {"signer": False, "redeploy": False, "stacks": False}))
-        self.assertEqual((d["role"], d["can"]), ("deployer", {"signer": True, "redeploy": True, "stacks": False}))
+        self.assertEqual((v["role"], v["can"]), ("viewer", {"signer": False, "redeploy": False, "stacks": False, "accounts": False}))
+        self.assertEqual((d["role"], d["can"]), ("deployer", {"signer": True, "redeploy": True, "stacks": False, "accounts": False}))
         self.assertEqual((o["role"], o["can"]["stacks"]), ("admin", True))
         add = {"name": "app", "repo": "me/app"}
         self.assertEqual(self.post("/stacks", add, auth=v["session"]), (403, {"error": "forbidden"}))
@@ -393,7 +393,7 @@ class AccountsTest(unittest.TestCase):
             self.assertIn(attr, sc)
         self.assertEqual(r.json, {"status": "ok"})                      # 세션 값은 본문에 싣지 않는다
         me = self.web("GET", "/web/me", cookie=cookie).json
-        self.assertEqual((me["account"], me["role"], me["can"]), ("dan", "deployer", {"redeploy": True, "pause": True, "approve": True, "rollback": False}))
+        self.assertEqual((me["account"], me["role"], me["can"]), ("dan", "deployer", {"redeploy": True, "pause": True, "approve": True, "rollback": False, "admin": False}))
 
         # 웹 세션으로 조회. 저장소 목록은 주지 않는다. 세션이 없으면 401
         self.assertEqual(self.web("GET", "/status", cookie=cookie).json, {"stacks": []})
@@ -424,9 +424,14 @@ class AccountsTest(unittest.TestCase):
         got = self.dropped()
         self.assertEqual([(r["action"], r["decision"], r["via"], r["account"]) for r in got if r.get("action") == "deploy_approve"],
                          [("deploy_approve", "approve", "web", "dan")])
-        # 스택 추가·제외는 웹 세션으로 받지 않는다
+        # 스택 추가·제외는 admin 만. 웹 관리를 끈 서버([ops] web_admin = false)에서는 웹 세션으로 받지 않는다
+        self.assertEqual(self.web("POST", "/stacks", {"name": "x", "repo": "me/x"}, cookie=cookie).status, 403)
+        serve.WEB["admin"] = False
+        self.addCleanup(lambda: serve.WEB.update(admin=True))
         self.assertEqual(self.web("POST", "/stacks", {"name": "x", "repo": "me/x"}, cookie=cookie).status, 401)
         self.assertEqual(self.web("POST", "/stacks/remove", go, cookie=cookie).status, 401)
+        self.assertEqual(self.web("POST", "/web/accounts", {"op": "remove", "name": "vera"}, cookie=cookie).status, 404)
+        serve.WEB["admin"] = True
         reqs = [(r.get("action"), r.get("account"), r.get("reason")) for r in got + self.dropped() if r.get("action", "").startswith("stack")]
         self.assertEqual(sorted(reqs, key=str), sorted([("stack_redeploy", "dan", None), ("stack_redeploy", "dan", None), ("stack_pause", "dan", "점검")], key=str))
 
@@ -452,6 +457,107 @@ class AccountsTest(unittest.TestCase):
         # OTP 를 요구하는 서버: 켜지 않은 계정은 웹에 들어오지 못한다
         serve.WEB["require_otp"] = True
         self.assertEqual(self.web("POST", "/web/login", {"username": "vera", "password": PW}).json, {"error": "otp_setup_required"})
+
+    def test_web_admin(self):
+        """웹 화면의 관리: 창구는 세션·역할·형식만 보고 내려놓고, root 부품이 다시 검사해 반영한다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False, admin=True)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        enroll.ENROLL = f"{self.d}/enroll"
+        enroll.ALLOWED, enroll.REVOKED, enroll.PENDING = f"{self.d}/allowed", f"{self.d}/revoked", f"{self.d}/pending.json"
+        c.GH_TOKEN_FILE, c.GH_OWNER_FILE = f"{self.d}/gh-token", f"{self.d}/gh-owner"
+        open(f"{self.d}/projects.toml", "w").write("")
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        rc, dc = self.web_login("root1")[0], self.web_login("dan")[0]
+
+        def run():
+            enroll.main()
+            return a.load()
+
+        # 계정 목록: admin 만
+        self.assertEqual(self.web("GET", "/web/accounts", cookie=dc).status, 403)
+        self.assertEqual(self.web("GET", "/web/accounts").status, 401)
+        got = self.web("GET", "/web/accounts", cookie=rc).json
+        self.assertEqual([(x["name"], x["role"], x["otp"], x["me"]) for x in got["accounts"]],
+                         [("dan", "deployer", False, False), ("root1", "admin", False, True)])
+        self.assertNotIn("pw", json.dumps(got))
+        self.assertEqual(self.web("GET", "/web/me", cookie=rc).json["can"]["admin"], True)
+
+        # 추가·역할·비밀번호·삭제
+        post = lambda body, ck=rc: self.web("POST", "/web/accounts", body, cookie=ck)     # noqa: E731
+        self.assertEqual(post({"op": "add", "name": "eve", "password": PW, "role": "viewer"}, dc).status, 403)
+        self.assertEqual(post({"op": "add", "name": "eve", "password": "short", "role": "viewer"}).json, {"error": "weak_password"})
+        self.assertEqual(post({"op": "add", "name": "Eve!", "password": PW, "role": "viewer"}).status, 400)
+        self.assertEqual(post({"op": "add", "name": "eve", "password": PW, "role": "owner"}).json, {"error": "invalid_role"})
+        self.assertEqual(post({"op": "remove", "name": "root1"}).json, {"error": "self"})
+        self.assertEqual(post({"op": "role", "name": "root1", "role": "viewer"}).json, {"error": "self"})
+        self.assertEqual(post({"op": "add", "name": "eve", "password": PW, "role": "viewer"}).status, 202)
+        for fn in glob.glob(f"{self.d}/enroll/*.json"):                 # 요청 파일에 비밀번호 원문이 없다
+            self.assertNotIn(PW, open(fn).read())
+        acc = run()
+        self.assertEqual(a.role_of(acc["eve"]), "viewer")
+        self.assertTrue(a.check_password(acc, "eve", PW))
+        post({"op": "role", "name": "eve", "role": "deployer"})
+        post({"op": "passwd", "name": "eve", "password": PW + "2"})
+        acc = run()
+        self.assertEqual(a.role_of(acc["eve"]), "deployer")
+        self.assertTrue(a.check_password(acc, "eve", PW + "2"))
+        post({"op": "remove", "name": "eve"})
+        self.assertNotIn("eve", run())
+
+        # 자기 비밀번호: 누구나, 현재 비밀번호를 확인한다
+        self.assertEqual(self.web("POST", "/web/password", {"current": "wrong", "new": PW + "3"}, cookie=dc).status, 403)
+        self.assertEqual(self.web("POST", "/web/password", {"current": PW, "new": PW + "3"}, cookie=dc).status, 202)
+        self.assertTrue(a.check_password(run(), "dan", PW + "3"))
+
+        # root 부품의 재검사: 창구를 건너뛴 요청, 내려간 역할, 마지막 admin
+        def raw(req):
+            with open(f"{self.d}/enroll/x{time.time_ns()}.json", "w") as f:
+                json.dump(dict(req, action="web_admin"), f)
+            os.chmod(f.name, 0o640)
+        raw({"op": "add", "name": "mallory", "role": "admin", "pw": a.hash_password(PW), "account": "dan"})
+        raw({"op": "add", "name": "mallory", "role": "admin", "pw": a.hash_password(PW)})
+        raw({"op": "passwd", "name": "root1", "pw": a.hash_password(PW), "account": "dan"})
+        raw({"op": "remove", "name": "root1", "account": "root1"})
+        raw({"op": "role", "name": "root1", "role": "viewer", "account": "root1"})
+        acc = run()
+        self.assertNotIn("mallory", acc)
+        self.assertEqual(a.role_of(acc["root1"]), "admin")
+        self.assertTrue(a.check_password(acc, "root1", PW))
+        types = [json.loads(line)["type"] for line in open(c.EVENTS)]
+        self.assertGreaterEqual(types.count("admin_rejected"), 5)
+
+        # GitHub: 토큰과 소유자
+        gh = lambda body, ck=rc: self.web("POST", "/web/github", body, cookie=ck)         # noqa: E731
+        tok = "github_pat_" + "A1b2" * 10
+        self.assertEqual(gh({"op": "token", "token": tok}, dc).status, 403)
+        self.assertEqual(gh({"op": "token", "token": "hello"}).json, {"error": "invalid_token"})
+        self.assertEqual(gh({"op": "token", "token": tok}).status, 202)
+        self.assertEqual(gh({"op": "owner_add", "owner": "my-org"}).status, 202)
+        self.assertEqual(gh({"op": "owner_add", "owner": "bad name"}).status, 400)
+        run()
+        self.assertEqual(open(c.GH_TOKEN_FILE).read(), tok + "\n")
+        self.assertEqual(os.stat(c.GH_TOKEN_FILE).st_mode & 0o777, 0o600)
+        self.assertEqual(c.added_owners(), ["my-org"])
+        self.assertIn("my-org", c.owners({}))
+        events = open(c.EVENTS).read()
+        self.assertNotIn(tok, events)                                   # 토큰은 사건에 싣지 않는다
+        gh({"op": "owner_remove", "owner": "My-Org"})
+        run()
+        self.assertEqual(c.added_owners(), [])
+
+        # 서명 키 제거
+        open(enroll.ALLOWED, "w").write('alice namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOoLg57JMLotmV0B4KAUwnSYNJhsr8XsnFcOXT/WotSf\n')
+        self.assertEqual(self.web("POST", "/web/signers/remove", {"name": "alice"}, cookie=dc).status, 403)
+        self.assertEqual(self.web("POST", "/web/signers/remove", {"name": "alice"}, cookie=rc).status, 202)
+        run()
+        self.assertNotIn("alice", open(enroll.ALLOWED).read())
+
+        # 스택 추가·제외와 저장소 목록도 admin 의 웹 세션으로
+        self.assertEqual(self.web("POST", "/stacks", {"name": "app", "repo": "me/app"}, cookie=rc).status, 202)
+        self.assertEqual(self.web("GET", "/repos", cookie=rc).status, 200)
+        self.assertEqual(self.web("GET", "/repos", cookie=dc).status, 401)
 
     def test_web_static_files(self):
         serve.WEB.update(on=True)

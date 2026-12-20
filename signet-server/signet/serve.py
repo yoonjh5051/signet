@@ -43,7 +43,9 @@ REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
 # ── 기본 웹 페이지([ops] web = true 일 때만). 꺼져 있으면 아래 경로는 전부 404 다 ──
-WEB = {"on": False, "ttl": 3600, "require_otp": False}
+WEB = {"on": False, "ttl": 3600, "require_otp": False, "admin": True}    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
+GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
+OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 ROLLBACK = {"on": False}        # [ops] remote_rollback
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 UI = "/ops/ui"
@@ -455,6 +457,8 @@ class H(BaseHTTPRequestHandler):
             if b is None:
                 self.close_connection = True
                 return self.send(400, {"error": "bad_request"})
+            if path != "/web/login":
+                return self.web_admin(path, acc, b)
             got = self.login(acc, b)
             if not got:
                 return
@@ -468,6 +472,12 @@ class H(BaseHTTPRequestHandler):
                 while len(_web) >= LIMITS["web_sessions"]:
                     del _web[next(iter(_web))]
                 _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1])
+            if WEB["admin"] and accounts.can(accounts.role_of(acc.get(got[0])), "stacks"):
+                try:                               # 스택을 추가할 때 고를 저장소 목록을 새로 받아 두게 한다
+                    drop({"action": "repos_refresh", "ip": self.peer(), "account": got[0],
+                          "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+                except OSError:
+                    pass
             # 세션 값은 쿠키로만 준다(스크립트가 읽지 못한다). 본문에는 싣지 않는다.
             self.extra_headers = [("Set-Cookie", self.cookie(token, WEB["ttl"]))]
             return self.send(200, {"status": "ok"})
@@ -485,9 +495,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, {"error": "not_found"})
         if path.startswith("/stacks") or path == "/deploys/approve":
             who = self.session()
-            # 웹 화면에서는 재배포, 일시정지·재개, 승인, 되돌리기를 받는다. 스택 추가·제외는 앱에서 한다.
-            if not who and path in ("/stacks/redeploy", "/stacks/pause", "/stacks/resume", "/stacks/rollback",
-                                    "/deploys/approve"):
+            # 웹 화면에서도 받는다. 스택 추가·제외는 웹 관리를 켠 서버에서만(기본은 켜져 있다).
+            if not who and (WEB["admin"] or path not in ("/stacks", "/stacks/remove")):
                 who = self.web_session()
                 if who and not self.web_post_ok():
                     self.close_connection = True
@@ -587,6 +596,72 @@ class H(BaseHTTPRequestHandler):
             return self.send(500, {"error": "unavailable"})
         return self.send(202, {"status": "accepted", "action": action, "name": text("name")})
 
+    def web_admin(self, path, acc, b):
+        """웹 화면의 관리 요청. 여기서는 세션·역할·형식만 보고 요청을 내려놓는다. 반영은 root 부품이 다시 검사한 뒤에 한다.
+
+        비밀번호는 여기서 scrypt 로 계산한 값만 넘긴다(원문은 파일에 닿지 않는다).
+        """
+        who = self.web_session()
+        if not who:
+            self.close_connection = True
+            return self.send(401, {"error": "session_required"})
+        text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
+        req = {"action": "web_admin", "account": who[0], "ip": self.peer(),
+               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+        def pw(value):
+            return accounts.hash_password(value) if 10 <= len(value) <= 200 else None
+
+        if path == "/web/password":                # 자기 비밀번호: 역할과 무관하게 누구나
+            if not accounts.check_password(acc, who[0], text("current")):
+                time.sleep(1)
+                return self.send(403, {"error": "invalid_credentials"})
+            rec = pw(text("new"))
+            if not rec:
+                return self.send(400, {"error": "weak_password"})
+            req.update(op="passwd", name=who[0], pw=rec)
+        elif not WEB["admin"]:
+            return self.send(404, {"error": "not_found"})
+        elif not accounts.can(who[2], "accounts"):
+            return self.send(403, {"error": "forbidden"})
+        elif path == "/web/accounts":
+            op, name = text("op"), text("name")
+            if op not in ("add", "role", "passwd", "clear_otp", "remove") or not accounts.NAME_RE.match(name):
+                return self.send(400, {"error": "invalid_name" if op else "bad_request"})
+            if name == who[0] and op in ("role", "remove"):
+                return self.send(400, {"error": "self"})      # 자기 역할을 내리거나 자신을 지워 잠기는 일을 막는다
+            req.update(op=op, name=name)
+            if op in ("add", "role"):
+                if text("role") not in accounts.ROLES:
+                    return self.send(400, {"error": "invalid_role"})
+                req["role"] = text("role")
+            if op in ("add", "passwd"):
+                rec = pw(text("password"))
+                if not rec:
+                    return self.send(400, {"error": "weak_password"})
+                req["pw"] = rec
+        elif path == "/web/github":
+            op = text("op")
+            if op == "token":
+                if not GH_TOKEN_RE.match(text("token")):
+                    return self.send(400, {"error": "invalid_token"})
+                req.update(op="gh_token", token=text("token"))
+            elif op in ("owner_add", "owner_remove"):
+                if not OWNER_RE.match(text("owner")):
+                    return self.send(400, {"error": "invalid_name"})
+                req.update(op=op, owner=text("owner"))
+            else:
+                return self.send(400, {"error": "bad_request"})
+        else:                                      # /web/signers/remove
+            if not SIGNER_RE.match(text("name")):
+                return self.send(400, {"error": "invalid_name"})
+            req.update(op="signer_remove", name=text("name"))
+        try:
+            drop(req)
+        except OSError:
+            return self.send(500, {"error": "unavailable"})
+        return self.send(202, {"status": "accepted", "op": req["op"]})
+
     def do_GET(self):
         u = urlsplit(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -609,9 +684,17 @@ class H(BaseHTTPRequestHandler):
                                    "can": {"redeploy": accounts.can(web[2], "redeploy"),
                                            "pause": accounts.can(web[2], "redeploy"),
                                            "approve": accounts.can(web[2], "redeploy"),
-                                           "rollback": ROLLBACK["on"] and accounts.can(web[2], "stacks")}})
+                                           "rollback": ROLLBACK["on"] and accounts.can(web[2], "stacks"),
+                                           "admin": WEB["admin"] and accounts.can(web[2], "accounts")}})
+        if path == "/web/accounts" and WEB["on"]:
+            if not (web and WEB["admin"] and accounts.can(web[2], "accounts")):
+                return self.send(403 if web else 401, {"error": "forbidden" if web else "unauthorized"})
+            return self.send(200, {"accounts": [
+                {"name": n, "role": accounts.role_of(r), "otp": bool(isinstance(r, dict) and r.get("otp")),
+                 "created_at": r.get("created_at") if isinstance(r, dict) else None, "me": n == web[0]}
+                for n, r in sorted(accounts.load().items())], "max": LIMITS["accounts"]})
         # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
-        if not self.authed() and not (web and path != "/repos"):
+        if not self.authed() and not (web and (path != "/repos" or (WEB["admin"] and accounts.can(web[2], "stacks")))):
             time.sleep(0.5)
             return self.send(401, {"error": "unauthorized"})
 
@@ -699,6 +782,7 @@ def main():
         WEB["ttl"] = 60 * (wm if isinstance(wm, int) and not isinstance(wm, bool) and 5 <= wm <= 720 else 60)
         WEB["require_otp"] = ops.get("web_require_otp") is True
         ROLLBACK["on"] = ops.get("remote_rollback") is True
+        WEB["admin"] = ops.get("web_admin") is not False
         for t in ops.get("trusted_proxies", []) or []:
             try:
                 TRUSTED.append(ipaddress.ip_network(t, strict=False))

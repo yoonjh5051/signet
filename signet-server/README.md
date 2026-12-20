@@ -1057,7 +1057,7 @@ web_sessions = 16      # 웹 화면의 세션
 
 ## 웹 화면 (선택)
 
-앱을 깔지 않은 곳에서도 브라우저로 상태를 볼 수 있습니다. 기본은 꺼져 있습니다.
+브라우저에서 서버를 보고 관리하는 화면입니다. 관리자 계정으로 들어가 계정을 만들고 권한을 주고, GitHub 토큰과 스택을 관리합니다. 기본은 꺼져 있습니다.
 
 ![개요 화면](../docs/images/web-overview.png)
 
@@ -1066,16 +1066,24 @@ web_sessions = 16      # 웹 화면의 세션
 web = true
 # web_session_minutes = 60     # 5~720
 # web_require_otp = true       # OTP 를 켠 계정만 로그인하게 한다
+# web_admin = false            # 관리(계정·GitHub·스택·키)를 웹에서 받지 않고 조회와 배포 조작만 남긴다
 ```
 
-`sudo systemctl restart signet-ops` 뒤에 `https://<도메인>/ops/ui/`로 엽니다. signet 계정으로 로그인합니다.
+`sudo systemctl restart signet-ops` 뒤에 `https://<도메인>/ops/ui/`로 엽니다. `sudo signet init`이 만든 `admin` 계정(비밀번호는 그때 한 번 보입니다)이나 `sudo signet add-account <이름> --role admin`으로 만든 계정으로 로그인합니다.
 
-- 볼 수 있는 것: 스택 상태, 배포 기록과 단계·로그, 알림(실시간), 서명 키 목록.
-- 할 수 있는 것: 실패하거나 건너뛴 커밋의 재배포 요청, 일시정지와 재개, 배포 승인·거부, (켠 서버에서) 되돌리기. 할 수 있는 계정에만 단추가 보이고, 요청은 앱과 같은 길(요청 파일 → root 부품의 재검사)을 탑니다.
-- 할 수 없는 것: 계정 관리, 서명 키 등록·승인, 스택 추가·제외. 이 화면이 뚫려도 계정이나 키가 늘지 않게 하려는 것입니다.
+| 역할 | 할 수 있는 것 |
+|---|---|
+| 조회(`viewer`) | 스택 상태, 배포 기록과 로그, 알림, 서명 키 목록 보기. 자기 비밀번호 바꾸기 |
+| 배포(`deployer`) | 위에 더해 재배포 요청, 일시정지·재개, 승인자로 지정된 스택의 승인·거부 |
+| 관리(`admin`) | 위에 더해 계정 추가·삭제·역할·비밀번호 재설정·OTP 끄기, GitHub 토큰 교체와 저장소 소유자 추가, 스택 추가·제외, 서명 키 제거, (켠 서버에서) 되돌리기 |
+
+- 화면의 요청은 전부 앱과 같은 길을 탑니다. 창구는 세션과 역할, 형식만 보고 요청을 내려놓고, root 부품이 계정과 역할을 다시 확인한 뒤 반영합니다. 결과는 알림으로 옵니다.
+- 비밀번호는 창구에서 해시로 바꿔 넘깁니다. 원문은 파일에 남지 않습니다.
+- 자기 계정을 지우거나 자기 역할을 바꿀 수 없고, 마지막 `admin` 계정은 지우거나 내릴 수 없습니다.
+- 웹에서 하지 않는 것: OTP 켜기(`sudo signet set-otp`), 새 서명 키의 등록과 승인(앱과 `sudo signet approve-signer`). 비밀번호 하나로 들어온 사람이 자기 서명 키를 넣어 배포까지 가는 길을 막아 두려는 것입니다. **`admin` 계정에는 OTP를 켜 두세요.**
 - HTTPS에서만 됩니다. 세션은 `HttpOnly`·`Secure`·`SameSite=Strict` 쿠키에 담기고, 스크립트가 읽지 못합니다.
 - 화면은 정적 파일 셋(`index.html`·`app.js`·`app.css`)이고 외부 자원을 부르지 않습니다. 커밋 제목과 배포 로그는 글자 그대로만 보여 줍니다.
-- 프록시에서 경로를 골라 넘기는 서버라면 `/ops/ui/*`와 `POST /ops/v1/web/login`·`/ops/v1/web/logout`·`/ops/v1/deploys/approve`·`/ops/v1/stacks/rollback`을 더해야 합니다(`sudo signet init`이 보여 주는 안내 참고).
+- 프록시에서 경로를 골라 넘기는 서버라면 `GET /ops/ui/*`와 `POST /ops/v1/web/*`·`/ops/v1/deploys/approve`·`/ops/v1/stacks/rollback`을 더해야 합니다(`sudo signet init`이 보여 주는 안내 참고).
 
 ## 앱 밖 알림 (선택)
 

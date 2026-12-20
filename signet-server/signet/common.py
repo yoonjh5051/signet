@@ -19,7 +19,8 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 # 창구가 받는 POST 경로(PREFIX 뒤). 창구와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
 OPS_PREFIX = "/ops/v1"
 OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
-            "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout")
+            "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout",
+            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -171,13 +172,21 @@ def server_id():
         return None
 
 
+OWNERS_FILE = "owners.json"      # 웹 화면에서 더한 소유자(root 가 쓴다). 설정 파일의 owners 에 더해진다
+
+
+def added_owners():
+    v = read_json(f"{ETC}/{OWNERS_FILE}", [])
+    return [o for o in v if isinstance(o, str) and OWNER_RE.match(o)] if isinstance(v, list) else []
+
+
 def owners(cfg):
     """원격으로 추가할 수 있는 저장소의 소유자: gh-token 의 주인과 [remote_stacks] owners. 설정에 적힌 표기 그대로."""
     out = []
     me = gh_owner()
     if me:
         out.append(me)
-    for o in (cfg.get("remote_stacks") or {}).get("owners") or []:
+    for o in ((cfg.get("remote_stacks") or {}).get("owners") or []) + added_owners():
         if isinstance(o, str) and OWNER_RE.match(o) and o.lower() not in [x.lower() for x in out]:
             out.append(o)
     return out

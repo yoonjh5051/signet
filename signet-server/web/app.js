@@ -8,7 +8,7 @@
 
   var API = "/ops/v1";
   var root = document.getElementById("app");
-  var S = { me: null, tab: "overview", status: null, deploys: null, events: [], signers: null,
+  var S = { me: null, tab: "overview", status: null, deploys: null, events: [], signers: null, accounts: null, repos: null,
             open: null, detail: {}, cursor: "", live: false, asking: null, busy: {}, err: null, unseen: 0 };
   var timers = { status: 0, events: 0 };
 
@@ -82,6 +82,13 @@
     rate_limited: "로그인 시도 횟수를 초과했습니다. 10분 후 다시 시도하세요.",
     otp_locked: "인증 코드 입력이 잠겼습니다. 잠시 후 다시 시도하세요.",
     forbidden: "권한이 없습니다.",
+    weak_password: "비밀번호는 10자 이상이어야 합니다.",
+    invalid_name: "이름 형식이 올바르지 않습니다.",
+    invalid_role: "역할을 선택하세요.",
+    invalid_token: "토큰 형식이 올바르지 않습니다.",
+    invalid_repo: "저장소를 선택하세요.",
+    invalid_branch: "브랜치 이름이 올바르지 않습니다.",
+    self: "자기 계정에는 할 수 없습니다.",
     session_required: "세션이 만료되었습니다.",
     not_found: "지원하지 않는 기능입니다."
   };
@@ -175,7 +182,11 @@
         }
       }
       S.live = true;
-      if (S.tab === "events" || evs.length) draw();
+      if (!first) evs.forEach(function (e) {        // 거부된 요청은 바로 알린다
+        if (/_rejected$/.test(e.type || "") && e.type !== "deploy_rejected") toast((e.title || "요청 거부") + (e.detail ? " · " + e.detail : ""), true);
+      });
+      if (S.tab === "settings") { if (evs.length && !first) loadAdmin(true); }   // 입력 중인 칸을 지우지 않는다
+      else if (S.tab === "events" || evs.length) draw();
       // 바로 빈 응답이 오면(기다리는 자리가 찼을 때) 1초 쉰다
       timers.events = setTimeout(pollEvents, !evs.length && Date.now() - started < 1000 ? 1000 : 0);
     }).catch(function () {
@@ -183,6 +194,34 @@
       if (S.tab === "events") draw();
       timers.events = setTimeout(pollEvents, 8000);
     });
+  }
+
+  // ── 관리 ──
+  function loadAdmin(quiet) {
+    if (!S.me || !S.me.can.admin) return;
+    api("GET", "/web/accounts").then(function (res) {
+      if (res.ok) S.accounts = res.data;
+      if (S.tab === "settings" && !(quiet && typing())) draw();
+    });
+    api("GET", "/repos").then(function (res) {
+      var had = !!S.repos;
+      if (res.ok) S.repos = res.data;
+      if (res.ok && !had && S.tab === "settings" && !typing()) draw();
+    });
+  }
+  function typing() {
+    var el = document.activeElement;
+    return !!el && (el.tagName === "INPUT" || el.tagName === "SELECT") && root.contains(el);
+  }
+  // 관리 요청은 접수만 된다. 결과는 사건으로 오고, 목록은 잠시 뒤에 다시 읽는다.
+  function send(path, body, done) {
+    S.asking = null;
+    return api("POST", path, body).then(function (res) {
+      if (res.ok) { toast(done); setTimeout(function () { loadAdmin(); loadStatus(); if (S.signers) loadSigners(); }, 2500); }
+      else toast(word(res), true);
+      draw();
+      return res.ok;
+    }).catch(function () { toast("서버에 연결할 수 없습니다.", true); });
   }
 
   // ── 스택에 하는 일 ──
@@ -428,21 +467,144 @@
       out.push(h("h2", { text: "등록된 키" }));
     }
     out.push(list.length ? h("div", { class: "panel" }, h("table", { class: "stack" },
-      h("thead", null, h("tr", null, ["이름", "지문", "종류"].map(function (t) { return h("th", { text: t }); }))),
+      h("thead", null, h("tr", null, ["이름", "지문", "종류"].concat(S.me.can.admin ? [""] : []).map(function (t) { return h("th", { text: t }); }))),
       h("tbody", null, list.map(function (k) {
         return h("tr", null, h("td", null, h("span", { class: "name", text: k.principal || "" })),
           h("td", { "data-label": "지문" }, h("span", { class: "mono", text: k.fingerprint || "" })),
-          h("td", { "data-label": "종류" }, h("span", { class: "muted", text: k.key_type || "" })));
+          h("td", { "data-label": "종류" }, h("span", { class: "muted", text: k.key_type || "" })),
+          S.me.can.admin ? h("td", { class: "actions" }, confirmBtn("key:" + k.principal, "제거", "이 키로는 더 배포할 수 없습니다", function () {
+            send("/web/signers/remove", { name: k.principal }, k.principal + " 제거 요청됨");
+          })) : null);
       })))) : h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "등록된 키 없음" }), "키를 등록해야 배포할 수 있습니다.")));
     return out;
   }
 
-  var TABS = [["overview", "개요"], ["deploys", "배포"], ["events", "알림"], ["signers", "서명 키"]];
+  function input(attrs) { return h("input", attrs); }
+  function row() { return h("div", { class: "form-row" }, Array.prototype.slice.call(arguments)); }
+  function confirmBtn(key, label, text, fn) {
+    if (S.asking && S.asking.key === key)
+      return h("span", { class: "inline" }, h("span", { class: "muted", text: text }),
+        h("button", { class: "btn danger", text: label, onclick: fn }),
+        h("button", { class: "btn quiet", text: "취소", onclick: function () { S.asking = null; draw(); } }));
+    return h("button", { class: "btn quiet", text: label, onclick: function () { S.asking = { key: key }; draw(); } });
+  }
+
+  function settingsView() {
+    var out = [h("h1", { text: "설정" })], me = S.me, admin = me.can.admin;
+
+    // 내 비밀번호
+    var cur = input({ type: "password", placeholder: "현재 비밀번호", autocomplete: "current-password" });
+    var nw = input({ type: "password", placeholder: "새 비밀번호 (10자 이상)", autocomplete: "new-password" });
+    out.push(h("h2", { text: "내 비밀번호" }), h("div", { class: "panel pad" }, row(cur, nw,
+      h("button", { class: "btn", text: "변경", onclick: function () {
+        send("/web/password", { current: cur.value, "new": nw.value }, "비밀번호 변경 요청됨");
+      } }))));
+    if (!admin) return out;
+
+    // 계정
+    var acc = S.accounts;
+    out.push(h("h2", { text: "계정" }));
+    if (!acc) out.push(h("div", { class: "panel" }, h("div", { class: "skeleton" })));
+    else {
+      var nName = input({ placeholder: "아이디", autocapitalize: "none", spellcheck: "false", maxlength: "32" });
+      var nPw = input({ type: "password", placeholder: "비밀번호 (10자 이상)", autocomplete: "new-password" });
+      var nRole = h("select", { "aria-label": "역할" }, ["viewer", "deployer", "admin"].map(function (r) {
+        return h("option", { value: r, text: ROLE[r] });
+      }));
+      out.push(h("div", { class: "panel" }, h("table", { class: "stack" },
+        h("thead", null, h("tr", null, [["계정", ""], ["역할", "s-role"], ["OTP", "s-otp"], ["", "s-act"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
+        h("tbody", null, acc.accounts.map(function (a) {
+          var sel = h("select", { "aria-label": a.name + " 역할", disabled: a.me, onchange: function () {
+            send("/web/accounts", { op: "role", name: a.name, role: sel.value }, a.name + " 역할 변경 요청됨");
+          } }, ["viewer", "deployer", "admin"].map(function (r) { return h("option", { value: r, selected: r === a.role, text: ROLE[r] }); }));
+          var resetKey = "pw:" + a.name, acts = [];
+          if (S.asking && S.asking.key === resetKey) {
+            var p = input({ type: "password", placeholder: "새 비밀번호", autocomplete: "new-password" });
+            acts.push(h("span", { class: "inline" }, p,
+              h("button", { class: "btn", text: "변경", onclick: function () {
+                send("/web/accounts", { op: "passwd", name: a.name, password: p.value }, a.name + " 비밀번호 변경 요청됨");
+              } }),
+              h("button", { class: "btn quiet", text: "취소", onclick: function () { S.asking = null; draw(); } })));
+            setTimeout(function () { p.focus(); }, 0);
+          } else {
+            if (!a.me) acts.push(h("button", { class: "btn quiet", text: "비밀번호 재설정", onclick: function () { S.asking = { key: resetKey }; draw(); } }));
+            if (a.otp) acts.push(confirmBtn("otp:" + a.name, "OTP 끄기", "", function () {
+              send("/web/accounts", { op: "clear_otp", name: a.name }, a.name + " OTP 끄기 요청됨");
+            }));
+            if (!a.me) acts.push(confirmBtn("rm:" + a.name, "삭제", "", function () {
+              send("/web/accounts", { op: "remove", name: a.name }, a.name + " 삭제 요청됨");
+            }));
+          }
+          return h("tr", null,
+            h("td", null, h("span", { class: "name", text: a.name }), a.me ? h("span", { class: "tag", text: "나" }) : null),
+            h("td", { "data-label": "역할" }, sel),
+            h("td", { "data-label": "OTP" }, a.otp ? "켜짐" : h("span", { class: "muted", text: "꺼짐" })),
+            h("td", { class: "actions" }, acts));
+        }))),
+        h("div", { class: "pad line-top" }, row(nName, nPw, nRole,
+          h("button", { class: "btn primary", text: "계정 추가", onclick: function () {
+            send("/web/accounts", { op: "add", name: nName.value.trim(), password: nPw.value, role: nRole.value }, "계정 추가 요청됨");
+          } })),
+          h("p", { class: "hint", text: "조회: 보기만 · 배포: 재배포·일시정지·승인·키 등록 · 관리: 계정·스택·설정 (" + acc.accounts.length + "/" + acc.max + ")" }))));
+    }
+
+    // GitHub
+    var s = S.status || {}, rs = s.remote_stacks || {}, gh = s.github;
+    var tok = input({ type: "password", placeholder: "새 토큰 (github_pat_…)", autocomplete: "off", spellcheck: "false" });
+    var own = input({ placeholder: "조직 또는 계정 이름", autocapitalize: "none", spellcheck: "false", maxlength: "39" });
+    var added = rs.owners_added || [];
+    out.push(h("h2", { text: "GitHub" }), h("div", { class: "panel pad" },
+      h("div", { class: "kv" }, h("span", { text: "토큰" }), h("span", { class: gh && gh.token !== "ok" ? "sig bad" : "", text: !gh ? "없음" : gh.token === "ok" ? "정상" : "거부됨" })),
+      h("div", { class: "kv" }, h("span", { text: "토큰 주인" }), h("span", { class: "mono", text: rs.owner || "–" })),
+      row(tok, h("button", { class: "btn", text: "토큰 교체", onclick: function () {
+        send("/web/github", { op: "token", token: tok.value.trim() }, "토큰 교체 요청됨");
+      } })),
+      h("h3", { class: "sub-h", text: "스택으로 추가할 수 있는 저장소 소유자" }),
+      (rs.owners || []).map(function (o) {
+        var mine = added.indexOf(o) >= 0;
+        return h("div", { class: "kv" }, h("span", { class: "mono", text: o }),
+          mine ? confirmBtn("own:" + o, "삭제", "", function () { send("/web/github", { op: "owner_remove", owner: o }, o + " 삭제 요청됨"); })
+               : h("span", { class: "muted", text: o === rs.owner ? "토큰 주인" : "서버 설정" }));
+      }),
+      row(own, h("button", { class: "btn", text: "소유자 추가", onclick: function () {
+        send("/web/github", { op: "owner_add", owner: own.value.trim() }, "소유자 추가 요청됨");
+      } }))));
+
+    // 스택
+    out.push(h("h2", { text: "스택" }));
+    if (!rs.enabled) out.push(h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "스택 추가가 꺼져 있습니다" }), "서버 설정의 [remote_stacks] deploy_root 가 필요합니다.")));
+    else {
+      var repos = (S.repos && S.repos.repos) || [];
+      var rSel = h("select", { "aria-label": "저장소" }, h("option", { value: "", text: repos.length ? "저장소 선택" : "저장소 목록 없음" }),
+        repos.map(function (r) { return h("option", { value: r.full_name, text: r.full_name }); }));
+      var rBranch = input({ placeholder: "브랜치 (기본 main)", spellcheck: "false", maxlength: "100" });
+      var rName = input({ placeholder: "스택 이름 (소문자·숫자·-)", autocapitalize: "none", spellcheck: "false", maxlength: "32" });
+      rSel.addEventListener("change", function () {
+        var hit = repos.filter(function (r) { return r.full_name === rSel.value; })[0];
+        if (hit && !rBranch.value) rBranch.value = hit.default_branch || "";
+        if (hit && !rName.value) rName.value = String(hit.name || "").toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 32);
+      });
+      var managed = (s.stacks || []).filter(function (x) { return x.managed; });
+      out.push(h("div", { class: "panel pad" },
+        row(rSel, rBranch, rName, h("button", { class: "btn primary", text: "스택 추가", onclick: function () {
+          send("/stacks", { name: rName.value.trim(), repo: rSel.value, branch: rBranch.value.trim() || "main" }, "스택 추가 요청됨");
+        } })),
+        h("p", { class: "hint", text: "추가한 뒤 개요에 보이는 배포 키를 GitHub 저장소의 Deploy keys 에 등록하면 첫 배포가 시작됩니다." }),
+        managed.map(function (x) {
+          return h("div", { class: "kv" }, h("span", null, h("b", { text: x.name }), " ", h("span", { class: "mono muted", text: x.repo + " @ " + x.branch })),
+            confirmBtn("st:" + x.name, "제외", "폴더와 컨테이너는 남습니다", function () { send("/stacks/remove", { name: x.name }, x.name + " 제외 요청됨"); }));
+        })));
+    }
+    return out;
+  }
+
+  var TABS = [["overview", "개요"], ["deploys", "배포"], ["events", "알림"], ["signers", "서명 키"], ["settings", "설정"]];
   var ROLE = { admin: "관리", deployer: "배포", viewer: "조회" };
   function draw() {
     var keepY = window.scrollY, view;
     if (!S.me) { root.replaceChildren(loginView()); return; }
-    var body = S.tab === "deploys" ? deploysView() : S.tab === "events" ? eventsView() : S.tab === "signers" ? signersView() : overview();
+    var body = S.tab === "deploys" ? deploysView() : S.tab === "events" ? eventsView() : S.tab === "signers" ? signersView() :
+      S.tab === "settings" ? settingsView() : overview();
     view = [
       h("header", { class: "top" }, h("div", { class: "top-in" },
         h("div", { class: "brand" }, "signet", S.status && S.status.server_name ? h("small", { text: S.status.server_name }) : null),
@@ -466,6 +628,7 @@
     if (tab === "events") S.unseen = 0;
     if (tab === "deploys") loadDeploys();
     if (tab === "signers") loadSigners();
+    if (tab === "settings") loadAdmin();
     try { history.replaceState(null, "", "#" + tab); } catch (e) { /* 주소를 못 바꿔도 화면은 된다 */ }
     draw(); window.scrollTo(0, 0);
   }
@@ -482,6 +645,7 @@
       draw(); loadStatus(); pollEvents(true);
       if (S.tab === "deploys") loadDeploys();
       if (S.tab === "signers") loadSigners();
+      if (S.tab === "settings") loadAdmin();
     }).catch(function () { S.me = null; draw(); });
   }
   document.addEventListener("visibilitychange", function () { if (!document.hidden && S.me) loadStatus(); });

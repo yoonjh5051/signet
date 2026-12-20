@@ -131,7 +131,8 @@ def proxy_help(listen, domain):
 
   프록시에서 경로를 골라서만 넘긴다면, 쓰는 기능에 맞춰 아래도 넘겨야 합니다.
     일시정지·재개      POST /ops/v1/stacks/pause, /ops/v1/stacks/resume
-    웹 화면([ops] web)  GET /ops/ui/*,  POST /ops/v1/web/login, /ops/v1/web/logout
+    웹 화면([ops] web)  GET /ops/ui/*,  POST /ops/v1/web/*
+    승인·되돌리기      POST /ops/v1/deploys/approve, /ops/v1/stacks/rollback
   웹 화면은 HTTPS 로만 쓸 수 있습니다(세션 쿠키가 Secure 입니다)."""
 
 
@@ -212,8 +213,16 @@ def init(argv):
     except Exception:
         have = {}
     if not have:
-        out.append("계정이 아직 없습니다. 앱에서 로그인하려면:\n"
-                   "  sudo signet add-account <이름>\n  sudo signet set-otp <이름>      (서명 키를 서버의 승인 없이 바로 등록하려면 필요)")
+        # 기본 관리자 계정. 이 계정으로 웹 화면에 들어가 나머지(계정·권한·GitHub·스택)를 관리한다.
+        import secrets
+        from . import admin
+        pw = secrets.token_urlsafe(12)
+        admin.add_account("admin", pw, role="admin")
+        out.append("관리자 계정을 만들었습니다. 비밀번호는 지금만 보입니다.\n"
+                   f"  아이디    admin\n  비밀번호  {pw}\n"
+                   "웹 화면을 켜면([ops] web = true) https://<도메인>/ops/ui/ 에서 이 계정으로 로그인해\n"
+                   "계정·권한·GitHub·스택을 관리합니다. 로그인한 뒤 설정에서 비밀번호를 바꾸세요.\n"
+                   "  OTP 켜기: sudo signet set-otp admin")
     elif not any(v.get("otp") for v in have.values() if isinstance(v, dict)):
         out.append("OTP 를 켠 계정이 없습니다:  sudo signet set-otp <이름>")
     out.append("이어서:  sudo signet add-stack <이름> <소유자/저장소>   ·   점검은  sudo signet doctor")

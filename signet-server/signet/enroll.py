@@ -351,6 +351,85 @@ def authorize(req, what):
     return who
 
 
+def web_admin(req):
+    """웹 화면의 관리 요청. 요청한 계정이 지금도 admin 인지 여기서 다시 본다(자기 비밀번호 변경만 예외).
+
+    계정을 지우거나 역할을 내려 admin 이 하나도 남지 않게 되는 요청은 받지 않는다.
+    """
+    op, name = req.get("op"), req.get("name")
+    who = req.get("account")
+    if op == "passwd" and name == who:
+        if who not in accts.load():
+            raise ValueError(f"없는 계정의 요청: {who}")
+    else:
+        who = authorize(req, "accounts")
+    by = f"{who} 계정이"
+    acc = accts.load()
+
+    def last_admin(n):
+        return accts.role_of(acc.get(n)) == "admin" and not any(
+            accts.role_of(v) == "admin" for k, v in acc.items() if k != n)
+
+    if op in ("add", "passwd"):
+        if not accts.valid_pw_record(req.get("pw")):
+            raise ValueError("비밀번호 형식 오류")
+        pw = {k: req["pw"][k] for k in ("salt", "hash", "n", "r", "p")}
+        if op == "add":
+            return admin.add_account(name, pw=pw, by=by, role=req.get("role"))
+        return admin.passwd(name, pw=pw, by=by)
+    if op == "role":
+        if name == who or (req.get("role") != "admin" and last_admin(name)):
+            raise ValueError("마지막 admin 계정의 역할은 바꿀 수 없음" if name != who else "자기 역할은 바꿀 수 없음")
+        return admin.set_role(name, req.get("role"), by=by)
+    if op == "clear_otp":
+        return admin.clear_otp(name, by=by)
+    if op == "remove":
+        if name == who or last_admin(name):
+            raise ValueError("마지막 admin 계정은 지울 수 없음" if name != who else "자기 계정은 지울 수 없음")
+        return admin.remove_account(name, by=by)
+    if op == "signer_remove":
+        if not (isinstance(name, str) and c.SIGNER_NAME_RE.match(name)):
+            raise ValueError("키 이름 형식 오류")
+        out = remove_signer(name)
+        return out
+    if op == "gh_token":
+        tok = req.get("token")
+        if not (isinstance(tok, str) and re.fullmatch(r"(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}", tok)):
+            raise ValueError("토큰 형식 오류")
+        tmp = f"{c.GH_TOKEN_FILE}.tmp.{os.getpid()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(tok + "\n")
+        os.replace(tmp, c.GH_TOKEN_FILE)
+        fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
+        os.close(fd)
+        c.emit("gh_token_changed", "warning", "GitHub 토큰 교체", by, account=who)
+        return "토큰 교체"
+    if op in ("owner_add", "owner_remove"):
+        o = req.get("owner")
+        if not (isinstance(o, str) and c.OWNER_RE.match(o)):
+            raise ValueError("소유자 이름 형식 오류")
+        cur = c.added_owners()
+        low = [x.lower() for x in cur]
+        if op == "owner_add":
+            if o.lower() in [x.lower() for x in c.owners(c.load_config())]:
+                raise ValueError(f"이미 있는 소유자: {o}")
+            if len(cur) >= 16:
+                raise ValueError("소유자는 16개까지")
+            cur.append(o)
+        else:
+            if o.lower() not in low:
+                raise ValueError(f"웹에서 더한 소유자가 아님: {o}")
+            cur = [x for x in cur if x.lower() != o.lower()]
+        c.write_json(f"{c.ETC}/{c.OWNERS_FILE}", cur)
+        os.chmod(f"{c.ETC}/{c.OWNERS_FILE}", 0o644)
+        fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
+        os.close(fd)
+        c.emit("owners_changed", "warning", "저장소 소유자 " + ("추가" if op == "owner_add" else "삭제"), f"{o} · {by}", account=who)
+        return "소유자 변경"
+    raise ValueError("처리할 수 없는 요청")
+
+
 def main():
     rc_all = 0
     with c.Lock("enroll"):
@@ -384,6 +463,8 @@ def main():
                 elif action == "stack_rollback":
                     authorize(req, "stacks")
                     stacks.rollback(req)
+                elif action == "web_admin":
+                    web_admin(req)
                 elif action == "repos_refresh":
                     # 로그인한 앱이 저장소 목록을 새로 달라고 한 것. 조회는 네트워크가 있는 부품이 한다.
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
@@ -399,7 +480,9 @@ def main():
             except Exception as e:
                 rc_all = 1
                 print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
-                if action == "deploy_approve":
+                if action == "web_admin":
+                    c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200])
+                elif action == "deploy_approve":
                     c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200])
                 elif action in ("stack_add", "stack_remove", "stack_redeploy", "stack_pause", "stack_resume",
                                 "stack_rollback"):
