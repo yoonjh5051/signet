@@ -130,6 +130,21 @@ def can_approve(st, account, role):
     return account in ap if ap else role == "admin"
 
 
+def web_opts():
+    """projects.toml 의 [ops] web, web_admin. 반환: (웹 화면을 켰는가, 웹에서 관리를 받는가).
+
+    root 부품이 창구가 본 설정을 다시 볼 때 쓴다. 읽지 못하면 둘 다 꺼진 것으로 본다.
+    """
+    try:
+        with open(f"{ETC}/projects.toml", "rb") as f:
+            ops = tomllib.load(f).get("ops")
+    except (OSError, ValueError):
+        ops = None
+    ops = ops if isinstance(ops, dict) else {}
+    on = ops.get("web") is True
+    return on, on and ops.get("web_admin") is not False
+
+
 def rollback_opts(cfg):
     """반환: (원격 되돌리기를 받는가, 되돌릴 수 있는 배포본 개수). [ops] remote_rollback, rollback_depth(1~20, 기본 5)"""
     ops = cfg.get("ops") if isinstance(cfg.get("ops"), dict) else {}

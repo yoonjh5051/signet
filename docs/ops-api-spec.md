@@ -526,7 +526,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - `GET /web/me` → `{"account", "role", "otp", "can": {"redeploy", "pause", "approve", "rollback", "admin"}}`, 세션이 없으면 401.
 - 쿠키가 있으면 3·4절의 조회를 Bearer 토큰 없이 받는다(`/repos` 는 제외). `POST /stacks/redeploy`·`/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve` 도 받는다(본문에 `session` 없이).
 - 쿠키로 하는 `POST` 는 `X-Signet-Web: 1` 머리와 `Content-Type: application/json` 이 있어야 하고, `Origin` 이 있으면 `Host` 와 같아야 한다. 아니면 403.
-- 관리(`admin` 계정, 서버가 `web_admin = false` 면 404). 전부 `202 {"status": "accepted"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`).
+- 관리(`admin` 계정, 서버가 `web_admin = false` 면 404). 전부 `202 {"status": "accepted"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`). root 부품도 `[ops] web`·`web_admin` 을 다시 보고, 꺼 둔 서버에서는 반영하지 않는다(자기 비밀번호는 `web` 만 켜져 있으면 된다).
   - `GET /web/accounts` → `{"accounts": [{"name", "role", "otp", "created_at", "me"}], "max"}`
   - `POST /web/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove", "name", "password"?, "role"?}`. 자기 계정의 `role`·`remove` 는 `400 self`, 비밀번호가 10자 미만이면 `400 weak_password`
   - `POST /web/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다

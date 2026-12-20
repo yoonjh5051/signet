@@ -466,7 +466,7 @@ class AccountsTest(unittest.TestCase):
         enroll.ENROLL = f"{self.d}/enroll"
         enroll.ALLOWED, enroll.REVOKED, enroll.PENDING = f"{self.d}/allowed", f"{self.d}/revoked", f"{self.d}/pending.json"
         c.GH_TOKEN_FILE, c.GH_OWNER_FILE = f"{self.d}/gh-token", f"{self.d}/gh-owner"
-        open(f"{self.d}/projects.toml", "w").write("")
+        open(f"{self.d}/projects.toml", "w").write("[ops]\nweb = true\n")
         admin.add_account("root1", PW, role="admin")
         admin.add_account("dan", PW, role="deployer")
         rc, dc = self.web_login("root1")[0], self.web_login("dan")[0]
@@ -558,6 +558,26 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web("POST", "/stacks", {"name": "app", "repo": "me/app"}, cookie=rc).status, 202)
         self.assertEqual(self.web("GET", "/repos", cookie=rc).status, 200)
         self.assertEqual(self.web("GET", "/repos", cookie=dc).status, 401)
+        self.dropped()
+
+        # 꺼 둔 서버: 창구가 내려놓은 관리 요청이라도 root 부품이 반영하지 않는다(창구가 뚫린 경우)
+        rejected = lambda: sum(json.loads(line)["type"] == "admin_rejected" for line in open(c.EVENTS))   # noqa: E731
+        mallory = {"op": "add", "name": "mallory", "role": "admin", "pw": a.hash_password(PW), "account": "root1"}
+        n = rejected()
+        open(f"{self.d}/projects.toml", "w").write("[ops]\nweb = true\nweb_admin = false\n")
+        raw(mallory)
+        raw({"op": "passwd", "name": "dan", "pw": a.hash_password(PW + "4"), "account": "dan"})
+        acc = run()
+        self.assertNotIn("mallory", acc)
+        self.assertTrue(a.check_password(acc, "dan", PW + "4"))        # 자기 비밀번호는 웹 화면만 켜져 있으면 된다
+        self.assertEqual(rejected(), n + 1)
+        open(f"{self.d}/projects.toml", "w").write("")                  # 웹 화면을 켜지 않은 서버
+        raw(mallory)
+        raw({"op": "passwd", "name": "dan", "pw": a.hash_password(PW + "5"), "account": "dan"})
+        acc = run()
+        self.assertNotIn("mallory", acc)
+        self.assertTrue(a.check_password(acc, "dan", PW + "4"))
+        self.assertEqual(rejected(), n + 3)
 
     def test_web_static_files(self):
         serve.WEB.update(on=True)

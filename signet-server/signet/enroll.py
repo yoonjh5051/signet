@@ -355,9 +355,15 @@ def web_admin(req):
     """웹 화면의 관리 요청. 요청한 계정이 지금도 admin 인지 여기서 다시 본다(자기 비밀번호 변경만 예외).
 
     계정을 지우거나 역할을 내려 admin 이 하나도 남지 않게 되는 요청은 받지 않는다.
+    웹 화면이나 웹 관리를 꺼 둔 서버에서는 창구가 내려놓았더라도 반영하지 않는다(창구가 뚫려도 꺼 둔 것은 꺼진 채다).
     """
     op, name = req.get("op"), req.get("name")
     who = req.get("account")
+    web_on, admin_on = c.web_opts()
+    if not web_on:
+        raise ValueError("웹 화면 꺼짐")
+    if not admin_on and not (op == "passwd" and name == who):
+        raise ValueError("웹 관리 꺼짐")
     if op == "passwd" and name == who:
         if who not in accts.load():
             raise ValueError(f"없는 계정의 요청: {who}")
