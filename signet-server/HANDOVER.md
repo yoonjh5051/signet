@@ -1,0 +1,490 @@
+# signet-server 인수인계: 0.10부터 0.13까지 (2026-12-20)
+
+> 이 문서의 `example.com`, `octocat`, `alice`는 자리 표시다. 특정 서버의 주소나 이름은 이 저장소 어디에도 적지 않는다.
+
+## 0. 이 문서
+
+Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Linux에서 서버 시험을 돌릴 수 있는 Claude Code**다. 이 PC에서는 서버 시험(`signet-server/tests`)이 돌지 않아서 서버 쪽 일을 넘긴다.
+
+- 아직 아무것도 구현하지 않았다. 코드는 0.9.0 그대로다.
+- 계획은 코드를 읽고 세운 것이고 실행해서 확인한 것이 아니다. 아래에서 함수 이름으로 가리킨 곳은 읽은 그대로지만, 설계가 실제로 맞물리는지는 만들면서 확인해야 한다. 어긋나는 곳이 나오면 이 문서보다 코드와 2절의 원칙을 따른다.
+- 서버(`signet-server`), 명세(`docs/ops-api-spec.md`), 응답 예시(`docs/examples/`)가 넘기는 범위다. 앱(`signet-client`)은 Windows에서만 빌드되므로 이 PC에서 이어서 만든다. 앱이 무엇을 기대하는지는 10절에 적었다.
+- 먼저 읽을 것: [README.md](README.md)의 "보안 설정"과 "보안 설계", [../docs/ops-api-spec.md](../docs/ops-api-spec.md), [../signet-client/HANDOVER.md](../signet-client/HANDOVER.md) 3절.
+- 3절의 "정해야 할 것"은 사용자가 아직 답하지 않았다. 적어 둔 기본값으로 진행하되, 그 항목에 닿는 일을 시작하기 전에 사용자에게 한 번 확인한다.
+- 커밋과 push는 사용자가 시킬 때 한다.
+
+만들려는 것은 두 갈래다.
+
+| 갈래 | 내용 | 원칙 |
+|---|---|---|
+| 누구에게나 필요한 것 | 사건에 계정 이름, 앱 밖 알림, 일시정지, 기본 웹 페이지 | 기본 기능으로 넣는다 |
+| 여럿이 쓸 때 필요한 것 | 계정 역할, 스택별 서명자, 관리자 승인 뒤 배포, 서버 묶음 | **설정으로 켠다. 기본은 꺼져 있다** |
+
+혼자 쓰는 서버가 설정을 건드리지 않고 올렸을 때 0.9.0과 똑같이 동작해야 한다. 이것이 모든 단계의 통과 기준이다.
+
+## 1. 지금 코드에서 확인한 한계
+
+| 한계 | 확인한 곳 |
+|---|---|
+| 계정에 역할이 없다. 로그인한 세션이면 누구나 스택을 추가·제외·재배포한다 | `accounts.py`의 기록 형식, `serve.py` `do_POST`의 `/stacks` 분기 |
+| 지운 계정의 세션이 만료(10분)까지 통한다. 세션을 쓸 때 계정이 아직 있는지 다시 보지 않는다 | `serve.py` `session()` |
+| 서명 키가 서버 전체에 통한다. 스택별로 서명자를 좁힐 수 없다 | `verify.py` `check_signature`, `deploy.py` `tick` |
+| 배포 전에 사람이 승인하는 단계가 없다. 서명, 이력, CI, 실행이 전부다 | `deploy.py` `tick` |
+| 스택 추가·제외·재배포 사건에 계정 이름이 없다. 요청에는 `account`가 있는데 사건에는 IP만 남긴다 | `stacks.py` `add`, `remove`, `redeploy` |
+| 대기 중인 서명 키의 승인은 서버 명령으로만 된다 | `enroll.py` `approve` |
+| 알림 통로가 Windows 앱 하나다. PC가 꺼져 있으면 긴급 사건을 받지 못한다 | 명세 8절 "미정" |
+| 웹 화면이 없다. Windows가 아닌 기기에서는 상태를 `curl`로만 본다 | README "signet에는 웹 화면이 없습니다" |
+| 앱에서 배포를 멈추거나 되돌릴 수 없다. 서버에서 되돌려도 `enforce` 스택은 다음 주기에 끝 커밋을 다시 올린다 | README "되돌리기" |
+| 원격 스택은 토큰 주인 개인 계정의 저장소만 받는다 | `stacks.py` `add`, `repos.py` `fetch` |
+| 한도가 코드에 박혀 있다. 서명 키 8, 대기 키 8, 계정 16, 원격 스택 16, 세션 8 | `enroll.py`, `accounts.py`, `stacks.py`, `serve.py`의 상수 |
+| 스택을 차례로 하나씩 배포한다. 한 스택이 길어지면(한도 40분) 나머지가 기다린다 | `deploy.py` `main` |
+| 이 저장소에 CI가 없다 | `.github` 없음 |
+
+문서가 코드와 어긋난 곳도 있다. 단계 0에서 같이 고친다.
+
+- `signet/admin.py` 맨 위 설명의 "스택 관리는 OTP 를 켠 계정만 할 수 있다"는 v0.7에서 바뀐 내용이다.
+- 명세 1절은 서버가 관찰 모드라고 적혀 있고, 7절은 "서버에 명령하는 기능은 만들지 않는다. 예외는 자기 공개 키 등록 하나다"라고 적혀 있다. 스택 관리가 이미 들어가 있다.
+- 명세 5절의 "OTP 등록·비밀번호 변경은 브라우저에서: `https://example.com/account`"와 `../signet-client/HANDOVER.md` 9.7절의 `[expose]`·`[edge]`·`dns_missing`은 없어진 기능이다.
+
+## 2. 지킬 것
+
+새 기능이 아래 가운데 하나라도 깨면 그 기능을 고친다.
+
+1. **믿는 것은 서명 키다.** 역할과 승인은 서명 위에 더하는 조건이고 서명을 대신하지 못한다. 어떤 계정, 어떤 역할, 어떤 승인도 서명 없는 커밋을 배포시키지 못한다.
+2. **창구(`serve`, `signet-ops` 계정)는 읽고, 요청 파일을 내려놓는 데까지만 한다.** 새로 생기는 쓰기는 전부 root 부품(`enroll`)이 값을 다시 검사해서 반영한다. 창구가 역할을 확인했더라도 `enroll`이 `accounts.json`을 직접 읽어 다시 확인한다.
+3. **창구가 뚫려도 계정을 만들 수 없다.** 지금 계정 요청은 `accounts/requests/` 폴더에서만 받고 `enroll` 폴더의 것은 거부한다. 이 성질을 유지한다. 그래서 기본 웹 페이지에는 계정 관리가 없다.
+4. **표준 라이브러리만 쓴다.** 웹 페이지도 빌드 도구, 외부 스크립트, 외부 글꼴 없이 정적 파일 몇 개로 만든다.
+5. **서버는 밖에서 들어오는 연결을 늘리지 않는다.** 웹훅을 받지 않는다. 서버끼리 서로 알지 못한다. 서버 여러 대를 묶는 일은 앱이 한다(10절).
+6. **`.env`는 서버에서 직접 쓴다.** 서버마다 다른 값과 비밀을 두는 자리다. 원격으로 `.env`나 허락 목록(`allow`)을 쓰는 길은 만들지 않는다. 한계로 보지 않고 의도한 동작으로 둔다.
+7. **`--force`와 이력을 다시 잇는 일은 서버의 root만 한다.** 강제 푸시 뒤에 원격으로 다시 잇는 기능은 만들지 않는다.
+8. **프록시를 다루지 않는다.** 웹 페이지가 생겨도 프록시 설정은 서버 주인이 적는다.
+9. **응답 형식은 더하기만 한다.** 있던 필드의 뜻을 바꾸지 않는다. 앱은 모르는 필드를 무시하고 모르는 enum 값을 "알 수 없음"으로 읽는다.
+10. **공개 저장소다.** 특정 서버의 주소, 이름, 계정을 소스·문서·시험·커밋 메시지에 적지 않는다.
+
+문서의 말투는 지금 것을 따른다. `README.md`와 `UPGRADING.md`는 합니다체로, 읽는 사람에게 설명하듯 쓴다. 명세와 이 문서는 한다체다. 조사는 붙여 쓴다(`GitHub에`).
+
+## 3. 정해야 할 것
+
+사용자의 답이 필요한 것과 그때까지 쓸 기본값이다.
+
+| # | 무엇 | 기본값 | 닿는 단계 |
+|---|---|---|---|
+| 1 | `../signet-client/HANDOVER.md` 3절 4번 "서버에 명령하는 기능은 만들지 않는다"를 더 푼다. 승인, 일시정지, 되돌리기가 여기에 걸린다 | 푼다. 스택 관리에서 이미 한 번 풀었고, 사용자가 승인 기능을 예로 들었다. 그 문서와 명세 7절의 문구를 함께 고친다 | 2, 4 |
+| 2 | 기본 웹 페이지의 범위 | 조회 전부, 재배포, 일시정지. 승인은 서버가 세션 승인을 허락했을 때만. 스택 추가·제외와 계정 관리는 넣지 않는다 | 3 |
+| 3 | 승인을 무엇으로 받나 | 서명이 기본이다. 세션(로그인 + OTP) 승인은 `[approval] accept`에 적은 서버만 받는다 | 2 |
+| 4 | 웹 로그인에 OTP를 강제하나 | 강제하지 않는다. v0.7에서 OTP를 선택으로 되돌린 것과 맞춘다. 강제하려면 `[ops] web_require_otp = true` | 3 |
+| 5 | 이 저장소에 CI(GitHub Actions)를 넣나 | 넣는다. 시험만 돌리고 비밀이 없다 | 0 |
+| 6 | 원격 되돌리기를 넣나 | 넣되 기본은 꺼 둔다. 이력 확인을 건너뛰는 기능이라 따로 켜야 한다 | 4 |
+
+## 4. 단계
+
+단계마다 버전 하나로 내고, 그대로 설치해 쓸 수 있는 상태로 끝낸다. 뒤 단계는 앞 단계 위에 선다.
+
+| 단계 | 버전 | 내용 | 앱이 고칠 것 |
+|---|---|---|---|
+| 0 | 0.9.1 | CI, 어긋난 문서 정리 | 없음 |
+| 1 | 0.10.0 | 사건에 계정 이름, 역할, 스택별 서명자, 한도 설정, 조직 저장소, 서버 이름과 묶음 표시 | 없어도 된다 |
+| 2 | 0.11.0 | 관리자 승인 뒤 배포 | 승인 화면 |
+| 3 | 0.12.0 | 기본 웹 페이지 | 없음 |
+| 4 | 0.13.0 | 일시정지, 원격 되돌리기, 앱 밖 알림 | 단추 몇 개 |
+
+단계마다 함께 고칠 것은 같다.
+
+- `VERSION`, `UPGRADING.md`(그 버전에서 손볼 것. 없으면 "손볼 필요 없음"으로), `README.md`, `etc/projects.example.toml`
+- 명세의 버전과 9절 "달라진 점", 새 응답은 `docs/examples/`에 새 파일로
+- `signet check`와 `signet doctor`가 새 설정을 보고 틀린 곳을 알려 주게
+- 시험. 지금 방식(임시 폴더에 `c.STATE`·`c.ETC`를 돌려 놓고 `unittest`)을 그대로 쓴다
+
+`docs/examples/`의 기존 파일은 앱의 단위 시험이 읽는다. 필드를 더하는 것은 괜찮고, 있던 값을 바꾸거나 지우면 이 PC의 `cargo test`가 깨진다.
+
+## 5. 단계 0: 바탕 (0.9.1)
+
+**CI.** `.github/workflows/test.yml` 하나를 둔다.
+
+- `ubuntu-latest`에서 `cd signet-server && python3 -I -m unittest discover -s tests`. 시험이 `git`, `ssh-keygen`, `rsync`, `bash`를 실제로 부르므로 러너에 있는지 먼저 확인한다. docker는 시험이 가짜로 바꿔 부르는 것으로 읽었는데, 러너에서 실제로 그런지도 본다.
+- `windows-latest`에서 `cd signet-client && cargo test --locked`. `.signet.env`가 없으면 빈 값으로 빌드된다.
+- `permissions: contents: read`만 준다. 비밀을 쓰지 않는다. 가져다 쓰는 액션은 커밋 해시로 고정한다.
+- 이 CI는 시험만 한다. 배포와는 아무 관계가 없다는 것을 최상위 README의 "저장소 구성"에 한 줄 적는다.
+
+**문서 정리.** 1절 끝에 적은 어긋난 곳을 지금 코드에 맞춘다. 3절 1번의 답을 받기 전이므로 "서버에 명령하는 기능" 문구는 지금 있는 기능(키 등록, 스택 추가·제외·재배포)까지만 맞춰 적는다.
+
+끝났다는 기준: 두 작업이 모두 통과한다. 서버 코드는 `admin.py`의 설명 말고는 바뀌지 않는다.
+
+## 6. 단계 1: 권한 바탕 (0.10.0)
+
+서버만 바뀐다. 0.9 앱이 그대로 동작해야 한다.
+
+### 6.1 사건에 계정 이름
+
+`stacks.add`·`remove`·`redeploy`와 `enroll.apply`가 요청의 `account`를 사건에 싣는다. 값은 `accounts.NAME_RE`로 다시 검사한 것만 쓴다.
+
+- 사건에 `account` 필드를 더한다: `stack_added`, `stack_removed`, `deploy_retry`, `signer_added`, `signer_pending`, `signer_token_renewed`.
+- `detail` 끝에도 `· 계정 alice`를 붙인다. 앱은 `detail`을 그대로 보여 주므로 앱을 고치지 않아도 보인다.
+- 서버에서 명령으로 한 일은 `account`가 없다. 지금처럼 `ip`가 `"local"`이다.
+
+이 `account`는 창구가 적어 넘긴 값이다. 창구가 뚫리면 꾸밀 수 있다는 점을 README의 계정 절에 적는다.
+
+### 6.2 계정 역할
+
+`accounts.json`의 계정 기록에 `role`을 더한다.
+
+| 역할 | 조회·웹 로그인 | 자기 서명 키 등록 | 재배포·일시정지 | 스택 추가·제외 | 승인·되돌리기·키 승인 |
+|---|---|---|---|---|---|
+| `viewer` | ○ | × | × | × | × |
+| `deployer` | ○ | ○ | ○ | × | × |
+| `admin` | ○ | ○ | ○ | ○ | ○ |
+
+- `role`이 없는 기록은 `admin`으로 읽는다. 지금 있는 계정이 그대로 전부 할 수 있어야 하기 때문이다. 모르는 값은 `viewer`로 읽는다.
+- 명령: `signet set-role <이름> <역할>`, `signet add-account <이름> --role <역할>`. `admin.main`이 지금은 인자를 정확히 둘만 받으므로 손봐야 한다. `list-accounts`와 `accounts/list.json`에 역할을 보인다. 바꾸면 `account_changed`(warning)를 낸다.
+- 새 계정의 기본 역할은 `[accounts] default_role`로 정한다. 적지 않으면 `admin`이다.
+- 직접 만든 관리 화면의 요청(`account_add`)은 `role`을 실어 보낼 수 있다. 다만 그 화면이 만든 계정이 `admin`이 되는 것은 서버가 `[accounts] web_roles = true`를 적었을 때만이다. 적지 않으면 요청의 `role`을 무시하고 `default_role`을 쓴다. 새 동작 `account_set_role`도 같은 조건으로 받는다.
+- 마지막 `admin` 계정의 역할을 내리거나 지우려 하면 명령이 경고를 보여 주고 한 번 더 묻는다. 막지는 않는다. 서버 명령으로 언제든 되돌릴 수 있다.
+
+확인은 두 곳에서 한다.
+
+- 창구: 세션을 쓸 때마다 `accounts.load()`로 그 계정이 아직 있는지와 지금 역할을 본다. 세션에 역할을 넣어 두지 않는다. 그래야 역할을 내리거나 계정을 지우면 바로 반영된다. 모자라면 `403 {"error": "forbidden"}`으로 답한다. `POST /signers`는 `viewer`면 `forbidden`이다.
+- root 부품: `enroll`이 요청의 `account`로 `accounts.json`을 다시 읽어 같은 표로 판단한다. 계정이 없거나 역할이 모자라면 거부하고 `stack_rejected`나 `signer_rejected`를 낸다.
+
+`viewer`는 앱에서 쓸 수 없다. 앱이 조회 토큰을 받는 길이 키 등록뿐이기 때문이다. `viewer`는 웹 페이지(단계 3)로 본다. README에 그렇게 적는다.
+
+### 6.3 스택별 서명자
+
+스택에 `signers`를 적으면 그 이름의 키로 서명한 커밋만 그 스택에 배포된다.
+
+```toml
+[stacks.shop]
+signers = ["alice", "build-pc"]     # allowed_signers 의 이름. 적지 않으면 허용된 키 전부
+```
+
+- 판정 함수를 `verify.py`에 하나 둔다(`check_signature`를 감싸는 것). 서명이 `valid`인데 서명자가 그 스택의 `signers`에 없으면 `status`를 `untrusted`로 내리고 `note`에 `이 스택에 허락되지 않은 서명자`를 넣는다. `principal`과 `fingerprint`는 그대로 채운다. enum 값을 늘리지 않으려는 것이다.
+- `verify.process`와 `deploy.tick`이 같은 함수를 쓴다. `tick`의 거부 사유는 `note`가 있으면 그것을 쓴다. `require_signed = "all"`의 커밋마다 하는 확인에도 같은 함수를 쓴다.
+- `load_config`에서 형식을 본다. 문자열 목록이고 이름은 `enroll.NAME_RE`와 같은 규칙이다. 틀리면 설정 오류다.
+- 원격으로 추가한 스택은 요청으로 `signers`를 정할 수 없다. `load_config`가 `.json` 스택에서 지우는 목록(`allow`, `trust_deploy_owner` …)에 이 단계부터 새로 생기는 스택 항목을 전부 더한다: `signers`, `approval`, `approvers`, `group`. 원격 스택의 기본값은 `[remote_stacks] signers = [...]`로 준다(`deploy_user`와 같은 방식).
+- `signet check <스택>`은 `signers`에 적은 이름이 `allowed_signers`에 없으면 알려 준다.
+- `/status`의 `stacks[].signers`에 목록을 싣는다. 적지 않은 스택은 `null`이다.
+
+### 6.4 한도 설정
+
+```toml
+[limits]
+signers = 8            # 허용 키
+pending_signers = 8
+accounts = 16
+remote_stacks = 16
+sessions = 8
+```
+
+범위는 1에서 256까지다. 적지 않으면 지금 값이다. 범위를 벗어나면 기본값을 쓰고 `signet doctor`가 알려 준다. `accounts.settings()`처럼 `projects.toml`을 읽는 함수 하나에 모으고, 각 모듈의 상수는 그 함수의 기본값으로 옮긴다. 창구는 요청 때마다 설정 파일을 다시 읽지 않아도 된다(`sessions`는 창구를 다시 시작해야 반영된다고 README에 적는다).
+
+### 6.5 조직 저장소
+
+```toml
+[remote_stacks]
+deploy_root = "/srv"
+owners = ["my-org"]     # 토큰 주인 말고 더 허락할 소유자
+```
+
+- `stacks.add`의 소유자 확인을 "토큰 주인이거나 `owners`에 있다"로 바꾼다. 비교는 지금처럼 대소문자를 가리지 않고, 저장하는 이름은 설정에 적힌 표기를 쓴다.
+- `repos.fetch`는 `owners`가 있으면 `affiliation=owner,organization_member`로 받아 허락된 소유자의 것만 남긴다.
+- fine-grained 토큰은 소유자(Resource owner) 하나의 저장소만 읽는 것으로 알고 있다. 그렇다면 조직 저장소를 쓰는 서버는 토큰을 그 조직 것으로 만들어야 하고, 이때 `gh-owner`(토큰을 만든 사람)와 저장소의 소유자가 달라진다. `owners`가 필요한 경우가 바로 이것이다. 실제 토큰으로 `user/repos`가 무엇을 돌려주는지 확인한 뒤 README의 "GitHub 토큰"에 맞게 적는다.
+- `/status`의 `remote_stacks.owner`는 그대로 두고 `remote_stacks.owners`(토큰 주인 포함 전체 목록)를 더한다.
+
+### 6.6 서버 이름과 묶음 표시
+
+앱이 서버 여러 대를 묶어 보여 줄 때 쓰는 표시다. 서버는 값을 내보내기만 한다.
+
+- `install.sh`가 `/etc/signet/server-id`를 없을 때만 만든다(무작위 16바이트를 16진으로, root 644). `/status`의 `server_id`로 나간다. 단계 2의 승인 서명에도 들어간다.
+- `[host] name = "home"`을 적으면 `/status`의 `server_name`으로 나간다. 적지 않으면 `null`이다. 글자는 `NAME_RE`와 같다.
+- 스택에 `group = "prod"`를 적으면 `stacks[].group`으로 나간다. 표시용이다.
+
+### 6.7 (선택) 대기 중인 서명 키를 원격으로 승인
+
+`[accounts] remote_signer_approval = true`를 적은 서버만 받는다. 기본은 받지 않는다.
+
+- `POST /signers/approve` `{"fingerprint": "SHA256:…", "otp": "123456"}`. `admin` 세션이어야 하고, 그 계정에 OTP가 켜져 있어야 하며, **이 요청에 실은 코드**를 창구가 확인한다. 로그인 때 확인한 것으로 갈음하지 않는다.
+- `[accounts] signer_requires = "approve"`인 서버에서는 켜 두어도 받지 않는다. 그 서버는 모든 키를 서버에서 승인하겠다고 적은 것이다.
+- `enroll`은 역할을 다시 확인하고 지금의 `approve()`를 부른다. 사건 `signer_added`의 `detail`은 `서버에서 승인` 대신 `계정 alice 가 승인`이다.
+
+### 6.8 끝났다는 기준
+
+- 기존 시험이 고치지 않고 통과한다.
+- 새 시험: 역할별로 되는 것과 안 되는 것(창구의 `403`, `enroll`의 거부 둘 다), `role` 없는 기록은 `admin`, 지운 계정의 세션은 바로 거부, `signers`에 없는 서명자의 커밋은 `rejected`·`서명`, `require_signed = "all"`과 함께일 때, 한도를 바꿨을 때, `owners`의 저장소 추가.
+- 명세 v0.10. `forbidden`(403), 사건의 `account`, `/status`의 `server_id`·`server_name`·`stacks[].group`·`stacks[].signers`·`remote_stacks.owners`, `signature.note`, `POST /signers/approve`.
+
+## 7. 단계 2: 관리자 승인 뒤 배포 (0.11.0)
+
+### 7.1 설정
+
+```toml
+[approval]
+approvers = ["alice", "bob"]   # 승인에 쓸 수 있는 서명 키의 이름 (allowed_signers 의 이름)
+accept = ["signature"]         # 받는 방법. "signature", "session". 기본은 서명만
+self_approve = false           # 커밋에 서명한 사람이 스스로 승인할 수 있는가
+timeout_hours = 72             # 이만큼 기다리다 건너뛴다 (1~720)
+
+[stacks.shop]
+approval = "required"          # 이 스택은 승인을 받아야 배포한다. 적지 않으면 승인 없이 배포한다
+approvers = ["alice"]          # 이 스택만 다르게 할 때
+```
+
+- `approval = "required"`인 스택이 하나도 없으면 이 단계의 코드는 아무 일도 하지 않는다.
+- 혼자 쓰는 서버에서 "운영 스택은 한 번 더 확인하고 올린다"로 쓰려면 `self_approve = true`를 적는다.
+- `approvers`가 비어 있고 `accept`에 `session`도 없는데 `approval = "required"`인 스택이 있으면 서버 명령으로만 승인된다. `signet check`가 이 상태를 알려 준다.
+
+### 7.2 판정 순서에 끼는 자리
+
+`deploy.tick`에서 서명, 이력, `require_signed`, CI를 지난 다음에 본다. 순서를 지킨다. 승인은 서명과 이력을 통과한 커밋에만 의미가 있다.
+
+1. 스택이 승인을 요구하지 않으면 지나간다.
+2. `state/deploy/<스택>.approval.json`의 `commit`이 지금의 끝 커밋과 정확히 같고 `decision`이 `approve`면 지나간다. 배포 기록에 `approved_by`와 `approved_via`를 싣는다.
+3. `decision`이 `reject`면 `finish(… "skipped", "승인", "승인 거부: <누가>")`로 끝낸다.
+4. 아직 없으면 기다린다. `d["waiting"]`에 `{"commit", "since", "approval": "pending"}`을 적고, 그 커밋에 대해 한 번만 `deploy_approval_pending`을 낸다.
+5. `timeout_hours`가 지나면 `skipped`·`승인`·`승인 대기 시간 초과`로 끝낸다.
+
+- 승인은 커밋 하나에 대한 것이다. 기다리는 동안 새 커밋이 올라오면 그 커밋은 새로 승인받아야 한다.
+- `skipped`로 끝난 커밋은 지금의 재배포 요청(`.retry`)으로 다시 열 수 있다. 다시 열면 `approval.json`도 지우고 승인을 새로 기다린다. `tick`에서 `.retry`를 처리하는 자리에 이 일을 더한다.
+- CI가 도는 동안 미리 온 승인도 받는다. `deploy_approval_pending`은 CI를 지난 뒤에 낸다. CI에서 떨어질 커밋으로 승인자를 부르지 않으려는 것이다.
+- 승인을 기다리는 동안 `tick`은 30초마다 다시 돈다. `ci_gate`가 그때마다 GitHub에 묻지 않게, CI가 통과한 커밋은 `d["waiting"]`에 적어 두고 다시 묻지 않는다. 승인은 사흘까지 기다릴 수 있다.
+- `--force`로 하는 손 배포는 지금처럼 승인을 보지 않는다.
+- `collect.stacks`의 `state`에 `waiting_approval`을 더하고, `stacks[].approval`에 `{"required": true, "state": "pending" | "approved" | null, "commit", "since", "by"}`를 싣는다. 승인을 요구하지 않는 스택은 `null`이다.
+
+### 7.3 승인을 받는 세 가지 길
+
+**서버 명령.** 늘 된다.
+
+```sh
+sudo signet list-approvals
+sudo signet approve-deploy <스택> [커밋]     # 커밋을 적지 않으면 지금 기다리는 것
+sudo signet reject-deploy <스택>
+```
+
+**서명.** 앱이 아래 글을 `ssh-keygen -Y sign -n signet-approve`로 서명해 보낸다. 줄 끝은 `\n` 하나, 마지막 줄에도 붙는다. 앱과 서버가 글자 하나까지 같아야 하므로 명세에 이 형식을 그대로 적는다.
+
+```
+signet-approve-v1
+server=<server_id>
+stack=<스택 이름>
+commit=<40자>
+action=approve
+```
+
+`action`은 `approve`, `reject`, `rollback`(단계 4)이다.
+
+```
+POST /deploys/approve      Authorization: Bearer sgt_…   (조회 토큰)
+{"stack": "shop", "commit": "…40자", "action": "approve",
+ "principal": "alice", "signature": "-----BEGIN SSH SIGNATURE-----\n…"}
+```
+
+- 창구는 조회 토큰과 형식만 본다(이름, 40자 16진, `signature`는 2KB 이하). 조회 토큰은 승인 권한이 아니다. 아무나 요청 파일을 쌓지 못하게 하려는 문턱이다. 창구는 서명을 확인하지 않는다.
+- 이 경로는 계정이 하나도 없는 서버에서도 받는다. 지금 `do_POST`는 계정이 없으면 모든 POST에 404로 답하므로, 그 조건을 "계정이 없고 승인을 요구하는 스택도 없으면"으로 고친다.
+- `enroll`(root)이 확인한다. 순서대로다.
+  1. `principal`이 그 스택의 `approvers`에 있다.
+  2. `allowed_signers`에서 그 이름의 키를 꺼내 임시 파일에 `<이름> namespaces="signet-approve" <종류> <키>`로 적는다. 지금 `allowed_signers`의 줄은 `namespaces="git"`이라 그대로는 검증되지 않는다.
+  3. 위 글을 자기가 가진 값(`server-id`, 요청의 스택·커밋·`action`)으로 다시 만들어 `ssh-keygen -Y verify -f <임시 파일> -I <이름> -n signet-approve -s <서명 파일> -r <revoked_signers>`에 표준 입력으로 준다. 폐기한 키는 승인도 못 한다. `-r`은 `check_signature`처럼 폐기 목록이 비어 있지 않을 때만 붙인다.
+  4. `commit`이 그 스택이 지금 본 끝 커밋(`state/stacks/<스택>.json`의 `tip`)과 같다. 지난 커밋에 대한 승인은 받지 않는다.
+  5. `self_approve = false`면 승인한 키의 지문이 그 커밋에 서명한 키의 지문과 달라야 한다. 이름이 아니라 지문으로 비교한다. 같은 키를 다른 이름으로 두 번 등록해 둘 수 있기 때문이다.
+- 통과하면 `approval.json`을 쓰고 `deploy_approved`(info)나 `deploy_approval_declined`(warning)를 낸다. 서명이 틀리면 `approval_rejected`를 `critical`로 낸다. 누군가 승인을 꾸며 보낸 것일 수 있다. 그 밖의 거부(지난 커밋, 승인자가 아님)는 `warning`이다.
+- 같은 서명을 다시 보내도 같은 커밋을 다시 승인할 뿐이다. `server=`가 들어 있어서 같은 저장소를 올리는 다른 서버로 옮겨 쓸 수 없다.
+
+**세션.** `accept`에 `session`을 적은 서버만 받는다. 웹 페이지에서 승인하려면 이것이 필요하다. 브라우저에는 서명 키가 없다.
+
+```
+POST /deploys/approve      Authorization: Bearer sgs_…  (또는 웹 세션)
+{"stack": "shop", "commit": "…", "action": "approve", "otp": "123456"}
+```
+
+- `admin` 역할이어야 하고, 그 계정에 OTP가 켜져 있어야 하며, 이 요청에 실은 코드를 창구가 확인한다. OTP가 없는 계정은 세션으로 승인하지 못한다(`403 forbidden`).
+- `enroll`은 역할과 끝 커밋을 다시 확인한다. OTP는 창구만 확인할 수 있다.
+- `self_approve = false`를 지키려면 그 커밋에 서명한 키를 어느 계정이 등록했는지 알아야 한다. 키를 등록할 때 `/etc/signet/signer_meta.json`(root 600)에 `{<지문>: {"account", "added_at"}}`를 남긴다(`enroll._allow`를 부르는 두 곳). 승인하는 계정이 그 계정과 같으면 거부한다. 손으로 넣은 키처럼 등록한 계정을 모르는 키로 서명한 커밋은 세션으로 승인하지 못하고 서명 승인만 받는다.
+- `GET /signers`의 항목에 `account`(없으면 `null`)를 더한다.
+
+서명 승인과 세션 승인의 차이를 README에 적는다. 창구가 뚫리면 세션 승인은 꾸밀 수 있고 서명 승인은 꾸밀 수 없다. 어느 쪽이든 승인만으로는 배포되지 않는다. 그 커밋은 이미 서명과 이력을 통과한 것이어야 한다. 그래서 세션 승인을 꾸며서 얻는 것은 "두 번째 사람의 확인을 건너뛴다"까지다.
+
+### 7.4 끝났다는 기준
+
+- 승인을 요구하는 스택이 없으면 기존 시험이 그대로 통과한다.
+- 새 시험: 승인 전에는 배포하지 않고 `waiting_approval`, 승인 뒤 배포와 기록의 `approved_by`, 거부, 시간 초과, 새 커밋이 오면 승인이 넘어가지 않음, 재배포 요청으로 다시 열기, 서명 검증(맞는 서명, 다른 스택·다른 커밋·다른 `server_id`로 만든 서명, 승인자가 아닌 키, 폐기한 키, 스스로 승인), 세션 승인(역할, OTP 없음, 등록 계정을 모르는 키).
+- 서명 시험은 `test_signature.py`처럼 임시 키를 만들어 실제 `ssh-keygen`으로 한다.
+- 명세 v0.11. 위 서명 글의 형식, `POST /deploys/approve`, `stacks[].approval`, `state`의 `waiting_approval`, 배포 기록의 `approved_by`·`approved_via`, 사건 넷, `/status`의 `approval`(`{"accept": […], "self_approve": bool}`. 앱이 어떤 단추를 보일지 정하는 데 쓴다).
+
+## 8. 단계 3: 기본 웹 페이지 (0.12.0)
+
+signet이 직접 내놓는 화면이다. Windows 앱이 없는 기기(전화기, 다른 OS)에서 상태를 보고, 급한 일 몇 가지를 할 수 있게 한다. 지금 README의 "계정 관리를 자기 웹 화면에 맡기기"와는 다른 것이다. 그쪽은 계정을 만드는 화면을 서버 주인이 따로 만들어 붙이는 길이고, 그대로 둔다.
+
+### 8.1 켜기
+
+```toml
+[ops]
+web = true                   # 기본은 꺼져 있다. 꺼져 있으면 아래 경로가 전부 404
+web_session_minutes = 60     # 5~720
+web_require_otp = false      # true 면 OTP 를 켠 계정만 웹에 로그인한다
+```
+
+- 계정이 하나도 없으면 켜 두어도 로그인할 수 없다.
+- 화면은 `/ops/ui/`에서 나온다. 지금 프록시가 `/ops/*`를 창구로 넘기고 있으면 프록시를 고치지 않아도 된다. POST 경로만 골라 넘기도록 조여 둔 서버는 `/ops/ui/*`와 새 경로를 더해야 한다. `signet init`의 안내(`setup.proxy_help`)에 이 내용을 더한다.
+- `[ops] web`을 바꾸면 `signet-ops`를 다시 시작한다(`listen`과 같다).
+
+### 8.2 파일
+
+`signet-server/web/`에 `index.html`, `app.js`, `app.css` 셋을 두고 `install.sh`가 `/usr/local/lib/signet/web/`으로 복사한다(root 644).
+
+- 빌드 단계가 없다. 틀(프레임워크), 외부 스크립트, 외부 글꼴, 외부 그림을 쓰지 않는다. 받은 그대로 읽고 검토할 수 있는 크기로 둔다.
+- 창구는 이 세 파일만 내준다. 요청 주소에서 파일 경로를 만들지 않고, 주소 세 개를 파일 세 개에 고정해 둔다.
+- 이 파일들은 로그인 전에 받는 것이다. 서버 이름, 버전, 스택 이름 같은 것을 넣지 않는다.
+- 전화기 화면에서 쓸 수 있어야 한다. 밝은 테마와 어두운 테마는 `prefers-color-scheme`을 따른다. 문구는 한국어 합니다체다.
+
+### 8.3 로그인과 세션
+
+| 경로 | 하는 일 |
+|---|---|
+| `POST /ops/v1/web/login` | 아이디·비밀번호·(OTP). 지금 `login()`을 그대로 쓴다. 시도 제한과 `otp_required`·`otp_locked`도 같다 |
+| `POST /ops/v1/web/logout` | 세션을 지운다 |
+| `GET /ops/v1/web/me` | `{"account", "role", "otp", "expires_at", "can": {…}}`. 화면이 어떤 단추를 보일지 정한다 |
+
+- 로그인하면 `Set-Cookie: __Secure-signet_web=sgw_…; HttpOnly; Secure; SameSite=Strict; Path=/ops; Max-Age=<초>`를 준다. 스크립트가 세션 값을 읽지 못하게 하려는 것이다. 응답 본문에는 세션 값을 싣지 않는다.
+- 웹 세션은 앱의 관리 세션(`sgs_`)과 다른 표에 둔다. 메모리에만 있고, 창구를 다시 시작하면 전부 로그아웃된다. 개수는 `[limits] web_sessions`(기본 16)다.
+- 웹 세션이 있으면 조회(`/status`, `/deploys`, `/deploys/{id}`, `/events`, `/signers`)를 조회 토큰 없이 받는다. `do_GET`의 `authed()` 자리에 "조회 토큰이거나 웹 세션"을 둔다. `/repos`는 주지 않는다(스택 추가를 웹에 넣지 않는다).
+- 세션을 쓸 때마다 계정이 아직 있는지와 역할을 다시 본다(6.2와 같다).
+- 쿠키로 인증하는 POST는 아래를 전부 만족해야 받는다. 하나라도 어긋나면 `403 forbidden`이다.
+  - `X-Signet-Web: 1` 헤더가 있다. 다른 사이트의 폼이나 단순 요청은 이 헤더를 붙이지 못한다.
+  - `Origin`이 있으면 `https://<Host 헤더>`와 같다.
+  - `Content-Type`이 `application/json`이다.
+- 창구는 CORS 헤더를 내지 않는다.
+
+### 8.4 응답 헤더와 화면에 그리는 방식
+
+`/ops/ui/`의 응답에 붙인다.
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Cache-Control: no-store
+```
+
+- `index.html`에 인라인 스크립트와 인라인 스타일을 두지 않는다. 위 정책이 막는다.
+- **서버가 준 글자는 전부 `textContent`로만 넣는다.** 커밋 제목, 사건의 `title`·`detail`, 배포 로그, 스택 이름은 저장소에 push할 수 있는 사람이 정하는 값이다. `innerHTML`, `insertAdjacentHTML`, 문자열로 만든 마크업을 쓰지 않는다. 시험에서 `app.js`에 이 이름들이 없는지 확인한다.
+- `stacks[].url`은 `https://`로 시작하고 `collect.URL_RE`에 맞는 것만 링크로 만든다. `rel="noopener noreferrer"`를 붙인다.
+
+### 8.5 화면
+
+한 페이지에 탭 넷이다.
+
+| 탭 | 보여 주는 것 |
+|---|---|
+| 개요 | 스택마다 상태, 끝 커밋과 서명, CI, 배포본, 마지막 배포. 서버의 디스크·컨테이너·UPS·백업·인증서·버전. `generated_at`이 3분 넘게 지났으면 정보가 오래됐다고 알린다 |
+| 배포 | 최근 기록. 누르면 단계별 시간과 로그 |
+| 알림 | 사건 목록. `/events?wait=25`를 탭 하나에 연결 하나로 받는다. 바로 빈 응답이 오면 1초 쉰다(명세 4절의 규칙) |
+| 서명 키 | 허용된 키와 승인을 기다리는 키 |
+
+할 수 있는 일은 역할이 허락하는 단추만 보인다. 판단은 늘 서버가 한다. 화면에서 단추를 숨기는 것은 편의다.
+
+| 일 | 조건 |
+|---|---|
+| 재배포 | `deployer` 이상. 지금 `/stacks/redeploy`를 웹 세션으로도 받는다 |
+| 승인·거부 | `admin`이고 서버의 `accept`에 `session`이 있을 때. 누를 때마다 OTP를 묻는다(7.3) |
+| 일시정지·재개 | 단계 4에서 더한다 |
+| 대기 중인 서명 키 승인 | 6.7을 켠 서버만 |
+
+넣지 않는 것은 이렇다.
+
+- 계정 만들기, 비밀번호 바꾸기, OTP 설정. 2절 3번 때문이다.
+- 서명 키 등록. 브라우저에는 키가 없다.
+- 스택 추가·제외. 배포 키를 GitHub에 등록하는 일이 따라오는 흐름이라 "기본" 화면의 범위를 넘는다고 보았다. 3절 2번에서 사용자가 달리 정하면 더한다.
+
+### 8.6 README에 적을 것
+
+- 웹을 켜면 인터넷 쪽에 로그인 화면이 하나 생긴다. 그래서 기본이 꺼져 있다. 켤 때는 OTP를 켠 계정을 쓰기를 권한다.
+- 조회만 할 사람에게는 `viewer` 역할의 계정을 준다.
+- 화면은 세션이 끝나면 다시 로그인을 묻는다. 창구를 다시 시작해도 그렇다.
+
+### 8.7 끝났다는 기준
+
+- `[ops] web`을 적지 않으면 `/ops/ui/`와 `/web/*`가 404다.
+- 새 시험(`test_accounts.py`의 창구 시험과 같은 방식): 로그인과 쿠키 속성, 웹 세션으로 조회, `X-Signet-Web` 없는 POST 거부, 다른 `Origin` 거부, 역할별 단추에 해당하는 요청의 허용과 거부, 세션 만료, 계정을 지우면 세션이 바로 끊김, 정적 파일 셋 말고는 404(`/ops/ui/../…` 포함), 응답 헤더.
+- 브라우저에서 직접 열어 본다. 전화기 폭에서도 본다. 쿠키에 `Secure`가 붙어 있어서 `https`나 `localhost`로 열어야 로그인이 유지된다. 커밋 제목에 `<img src=x onerror=…>` 같은 글자를 넣은 기록이 글자 그대로 보이는지 확인한다.
+- 명세 v0.12에 `/web/*`와 웹 세션으로 받는 경로를 적는다.
+
+## 9. 단계 4: 운영 (0.13.0)
+
+### 9.1 일시정지와 재개
+
+- 표시 파일 `state/deploy/<스택>.paused`(`{"by", "at", "reason"}`). `.removed`, `.retry`와 같은 방식이다.
+- `deploy.tick`은 중단된 배포를 정리한 다음(`interrupted`) 이 파일이 있으면 돌아간다. 감시와 검증은 계속 돈다. 서명 판정과 사건은 그대로 나온다.
+- `POST /stacks/pause` `{"name", "reason"}`과 `POST /stacks/resume` `{"name"}`. `deployer` 이상의 세션(앱이나 웹)으로 받는다. `reason`은 200자까지고 제어 문자를 뺀다.
+- 서버 명령 `signet pause-stack <이름> [사유]`, `signet resume-stack <이름>`.
+- 사건 `stack_paused`, `stack_resumed`(warning). `/status`의 `stacks[].paused`(객체나 `null`), `state`에 `paused`.
+- 재개하면 그때의 끝 커밋을 평소 순서대로 판정한다.
+
+### 9.2 원격 되돌리기
+
+`[ops] remote_rollback = true`를 적은 서버만 받는다. 기본은 받지 않는다. 이력 확인("배포본의 후속 커밋인가")을 건너뛰는 유일한 원격 기능이기 때문이다. 그 확인은 옛 버전으로 되돌려 놓는 공격을 막는 것이므로 조건을 좁게 둔다.
+
+- 되돌릴 수 있는 커밋은 그 스택에서 `succeeded`로 끝난 적이 있는 것 가운데 최근 `[ops] rollback_depth`개(기본 5)다. `deploys.jsonl`에서 찾는다.
+- 그 커밋의 서명을 **지금** 다시 확인한다(6.3의 스택별 서명자 포함). 그 뒤에 키를 폐기했으면 되돌리지 못한다.
+- 권한은 승인과 같은 방법으로 받는다(7.3). 서명이면 `action=rollback`과 되돌릴 커밋을 넣은 글에 서명하고, 세션이면 `admin`과 요청에 실은 OTP다. `self_approve`는 보지 않는다.
+- 경로는 `POST /stacks/rollback` `{"name", "commit", …7.3과 같은 필드}`다. 7.3의 네 번째 확인(끝 커밋과 같은가)은 "되돌릴 수 있는 커밋인가"로 바뀐다.
+- `enroll`은 검사한 뒤 `state/deploy/<스택>.rollback`에 커밋을 적어 둘 뿐이다. 실행은 `deploy` 부품이 한다(`enroll` 유닛에는 네트워크도 docker도 없다). 배포 기록에는 `manual: false`, `rollback: true`로 남는다.
+- **되돌린 스택은 같이 일시정지한다.** 그러지 않으면 다음 주기에 끝 커밋이 다시 올라간다. 재개하면 끝 커밋으로 돌아간다.
+- 사건 `deploy_rollback`(critical).
+
+서버 명령으로 하는 되돌리기(`run.py deploy --force --commit`)에도 `--pause`를 더해 같은 일을 하게 한다.
+
+### 9.3 앱 밖 알림
+
+PC가 꺼져 있을 때도 긴급 사건을 받게 한다. 서버에서 **밖으로 나가는** 요청이다. 들어오는 길은 늘지 않는다.
+
+```toml
+[notify]
+format = "discord"            # "discord", "slack", "ntfy", "json"
+min_severity = "critical"     # 기본. "warning", "info"
+```
+
+- 보낼 주소는 `projects.toml`에 적지 않는다(그 파일은 644다). `/etc/signet/notify-url`(root 소유, 알림 부품만 읽게 640)에 한 줄로 둔다. `https://`만 받는다.
+- 새 부품 `signet-notify`를 둔다. 전용 계정으로 돌고 `events.jsonl`을 읽기만 한다. 타이머(1분)나 경로 유닛으로 깨운다. 유닛은 다른 부품처럼 조인다(`ProtectSystem=strict`, `NoNewPrivileges`, 쓸 수 있는 곳은 자기 커서 파일을 두는 폴더 하나).
+- 어디까지 보냈는지를 `/var/lib/signet/notify/cursor`에 적는다. 실패하면 다음 주기에 다시 보내되 한 번에 20건까지만 보내고, 하루가 지난 사건은 버린다. 알림이 막혀도 다른 부품은 영향받지 않는다.
+- 보내는 것은 `severity`, `title`, `detail`, `at`, 서버 이름(`[host] name`)이다. 사건의 내용이 그 서비스로 나간다는 것을 README에 적는다. `ip`와 `fingerprint`는 `json` 형식에만 싣는다.
+- 실패가 이어지면 `notify_failed`(warning)를 상태가 바뀔 때 한 번 낸다. `gh_note`와 같은 방식이다. 이 사건 자체는 밖으로 보내지 않는다.
+- `signet doctor`가 설정과 마지막으로 보낸 시각을 보여 준다. `signet notify-test`가 시험 사건을 하나 보낸다.
+
+명세 8절의 "PC가 꺼져 있을 때의 보조 알림 채널"을 이 내용으로 바꾼다.
+
+### 9.4 끝났다는 기준
+
+- 새 시험: 일시정지한 스택은 판정만 하고 배포하지 않음, 재개 뒤 배포, 되돌리기의 조건(목록 밖 커밋, 폐기한 키, 꺼진 서버), 되돌린 뒤 일시정지, 알림의 형식별 본문과 커서, 실패했을 때 다시 보내기.
+- 알림 시험은 PC 안의 가짜 수신 서버(`127.0.0.1`)로 한다. 시험에서만 `http://127.0.0.1`을 받는 길이 필요하면 환경 변수로 열고 README에 적지 않는다.
+
+## 10. 앱 쪽에서 할 일 (이 PC에서)
+
+서버가 맞춰 줘야 하는 것을 알 수 있게 적는다. 앱은 서버 단계가 끝난 뒤에 따라간다. 옛 앱이 새 서버와 그대로 동작해야 한다.
+
+| 서버 단계 | 앱이 하는 일 | 서버에서 쓰는 것 |
+|---|---|---|
+| 1 | 로그인한 계정의 역할에 따라 단추를 숨긴다. `forbidden`을 사람이 읽을 말로 보여 준다. 스택 상세에 허락된 서명자를 보인다 | `403 forbidden`, `stacks[].signers`, `signature.note` |
+| 2 | 승인을 기다리는 배포를 알림과 스택 상세에 보이고, 승인·거부 단추를 둔다. 지금 서명하는 길(`ssh-keygen`, 암호 창)을 `-n signet-approve`로 한 번 더 쓴다. 승인 서명도 서명 기록에 남긴다 | `stacks[].approval`, `/status`의 `approval`·`server_id`, `POST /deploys/approve`, 사건 넷 |
+| 4 | 일시정지·재개 단추, 되돌리기(지난 성공 배포 목록에서 고른다) | `stacks[].paused`, `/stacks/pause`·`resume`·`rollback` |
+| 따로 | **서버 여러 대와 묶음.** 설정에 서버 목록을 두고(이름, 주소, 묶음), 서버마다 조회 스레드와 커서를 따로 둔다. 조회 토큰은 이미 주소별로 저장한다. 왼쪽 메뉴에서 서버와 묶음을 고르고, 알림은 모아서 서버 이름을 붙여 보인다 | `server_id`, `server_name`, `stacks[].group` |
+
+서버 묶음에서 서버가 할 일은 6.6이 전부다. 앱에 이 기능이 들어가면 최상위 README의 "서버 여러 대를 한곳에서 묶어 관리하는 기능은 없습니다"를 그때 고친다. 서버끼리 서로를 알게 하는 것, 한 서버가 다른 서버에 배포를 시키는 것은 만들지 않는다(2절 5번).
+
+## 11. 하지 않는 것과 나중으로 미룬 것
+
+| 무엇 | 까닭 |
+|---|---|
+| 원격으로 `.env`나 허락 목록 쓰기 | 2절 6번. 의도한 동작이다 |
+| 강제 푸시 뒤 원격으로 다시 잇기 | 2절 7번 |
+| 웹 페이지의 계정 관리 | 2절 3번 |
+| 서버끼리 잇는 단계적 배포(한 서버에서 성공하면 다음 서버) | 서버가 서로를 믿어야 한다. 필요해지면 앱이 순서를 잡는 방식으로 따로 설계한다 |
+| 스택을 동시에 배포하기 | 지금은 `deploy` 잠금 하나로 차례를 지킨다. 스택별 유닛(`signet-deploy@.service`)으로 나누면 되지만 잠금과 기록을 다시 봐야 한다. 이번 범위에 넣지 않는다 |
+| GitHub 말고 다른 저장소 서비스, Windows 말고 다른 OS의 앱 | 범위 밖 |
+| 조회 토큰의 범위 나누기(스택별로 보이는 것 제한) | `viewer` 역할과 웹 페이지로 먼저 풀고, 필요해지면 본다 |
+
+## 12. 받는 쪽이 돌려줄 것
+
+단계 하나를 끝낼 때마다 아래를 사용자에게 알린다. 이 PC의 앱 작업이 그것을 보고 이어진다.
+
+- 돌린 시험과 결과. 돌리지 못한 것이 있으면 그것도.
+- 명세에서 이 문서와 다르게 정한 것과 그 까닭.
+- 새로 넣거나 바꾼 `docs/examples/`의 파일.
+- 3절의 항목 가운데 사용자가 정한 것.
