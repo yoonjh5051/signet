@@ -82,6 +82,61 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(len(self.check({"x": {"volumes": [{"type": "bind", "source": "/srv/media2", "target": "/m"}]}},
                                         allow)), 1)                         # 이름이 비슷한 다른 경로
 
+    def test_other_ways_to_the_host(self):
+        """마운트·특권 말고도 호스트에 닿는 길들. 하나씩만 넣어도 걸려야 한다."""
+        dd = self.dd
+        cases = {
+            "docker 소켓을 내주는 서비스": ({"x": {"use_api_socket": True}}, {}),
+            "호스트에서 프로그램을 실행하는 provider": ({"x": {"provider": {"type": "bash"}}}, {}),
+            "훅의 privileged": ({"x": {"post_start": [{"command": ["sh"], "privileged": True}]}}, {}),
+            "build.secrets 로 읽는 호스트 파일": (
+                {"x": {"build": {"context": dd, "secrets": [{"source": "s"}]}}}, {"secrets": {"s": {"file": "/etc/shadow"}}}),
+            "build.ssh 로 빌리는 호스트 키": ({"x": {"build": {"context": dd, "ssh": ["k=/etc/signet/watch/a__b_ed25519"]}}}, {}),
+            "build.entitlements": ({"x": {"build": {"context": dd, "entitlements": ["security.insecure"]}}}, {}),
+            "이름이 host 인 바깥 네트워크": (
+                {"x": {"networks": {"h": None}}}, {"networks": {"h": {"external": True, "name": "host"}}}),
+            "기본 네트워크를 host 로": ({"x": {}}, {"networks": {"default": {"external": True, "name": "host"}}}),
+            "다른 스택의 .env 를 읽는 env_file": ({"x": {"env_file": [{"path": "/srv/other/.env", "required": True}]}}, {}),
+            "직접 만든 seccomp 프로필": ({"x": {"security_opt": ["seccomp=./allow-all.json"]}}, {}),
+        }
+        for label, (services, top) in cases.items():
+            self.assertEqual(len(self.check(services, **top)), 1, label)
+        ok = {"x": {"build": {"context": dd, "ssh": ["default"], "secrets": [{"source": "s"}]},
+                    "env_file": [{"path": f"{dd}/app.env"}, "local.env"], "networks": {"front": None},
+                    "post_start": [{"command": ["sh"]}], "security_opt": ["no-new-privileges"]}}
+        self.assertEqual(self.check(ok, secrets={"s": {"file": f"{dd}/s.txt"}},
+                                    networks={"front": {"external": True, "name": "proxy"}}), [])
+        allow = {"privileged": ["x"], "host": ["x"], "binds": ["/srv/other"]}
+        for label in ("docker 소켓을 내주는 서비스", "훅의 privileged", "이름이 host 인 바깥 네트워크",
+                      "다른 스택의 .env 를 읽는 env_file", "build.entitlements"):
+            services, top = cases[label]
+            self.assertEqual(self.check(services, allow, **top), [], label)
+        services, top = cases["호스트에서 프로그램을 실행하는 provider"]      # 허락할 방법이 없다
+        self.assertEqual(len(self.check(services, allow, **top)), 1)
+
+    def test_memory_volume_is_fine(self):
+        self.assertEqual(self.check({"x": {}}, volumes={
+            "cache": {"driver_opts": {"type": "tmpfs", "device": "tmpfs", "o": "size=64m"}},
+            "plain": {"driver_opts": {}}}), [])
+        got = self.check({"x": {}}, volumes={"raw": {"driver_opts": {"type": "none", "device": "/etc", "o": "ro"}},
+                                             "disk": {"driver_opts": {"type": "ext4", "device": "/dev/sda1"}}})
+        self.assertEqual(len(got), 2, got)
+
+    def test_template_calls_docker_with_the_checked_environment(self):
+        """정해진 절차는 정책 검사 때와 같은 환경 변수만 들려서 docker 를 부른다(목록이 어긋나면 검사가 뚫린다)."""
+        import re
+        from signet import deploy
+        with open(os.path.join(os.path.dirname(__file__), "..", "templates", "compose.sh"), encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"^docker\(\) \{\n((?:.*\\\n)*.*)\n\}$", text, re.M)
+        self.assertTrue(m, "compose.sh 에 docker 함수가 없다")
+        body = m.group(1).replace("\\\n", " ")
+        self.assertTrue(body.strip().startswith("env -i ") and body.strip().endswith('docker "$@"'))
+        passed = re.findall(r"\b([A-Z_]+)=\"\$\1\"", body)
+        self.assertEqual(sorted(passed), sorted(deploy.compose_env()))
+        self.assertEqual(text.count("env -i"), 1)
+        self.assertNotIn("SIGNET_COMMIT", "".join(deploy.compose_env()))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -171,6 +171,37 @@ class DeployTest(unittest.TestCase):
         self.commit({"a.txt": "4"})
         deploy.compose_config = lambda name, st: (None, "yaml: line 3: did not find expected key")
         self.assertEqual(self.tick()["failed_step"], "정책 검사")
+        # [deploy] 에 적은 서비스가 검사한 설정에 없으면 올리지 않는다(프로필로 숨긴 서비스를 run 으로 올리는 길)
+        deploy.compose_config = lambda name, st: ({"services": {"web": {}}}, None)
+        self.commit({"a.txt": "5", "signet.config.toml": '[deploy]\nbefore = [{ service = "hidden", run = "sh" }]\n'})
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], ran), ("failed", "정책 검사", [1]))
+        self.assertIn("hidden", d["reason"])
+        self.commit({"a.txt": "6", "signet.config.toml": '[deploy]\nbefore = [{ service = "web", run = "sh" }]\n'})
+        self.assertEqual((self.tick()["result"], ran), ("succeeded", [1, 1]))
+
+    def test_compose_sees_the_same_environment(self):
+        """compose 에는 배포마다 달라지는 값을 넘기지 않는다. 검사 때와 올릴 때 파일의 내용이 같아야 한다."""
+        env = deploy.compose_env()
+        self.assertEqual(sorted(env), ["BUILDKIT_PROGRESS", "COMPOSE_ANSI", "DOCKER_CLI_HINTS", "HOME", "LANG", "PATH"])
+        full = deploy.script_env("s", self.st, "a" * 40)
+        self.assertEqual({k: full[k] for k in env}, env)
+        self.assertEqual(sorted(set(full) - set(env)), ["DEPLOY_DIR", "SIGNET_COMMIT", "SIGNET_STACK"])
+        calls = []
+        self.addCleanup(setattr, c, "run", c.run)
+
+        def fake(cmd, **kw):
+            calls.append((cmd, kw.get("env")))
+            raw = {"services": {"web": {"image": "x", "env_file": [{"path": "/srv/other/.env"}]}}}
+            if "--no-env-resolution" in cmd:
+                return 0, json.dumps(raw), ""
+            return 0, json.dumps({"services": {"web": {"image": "x"}}}), ""
+        c.run = fake
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertEqual((err, cfg["services"]["web"]["env_file"]), (None, [{"path": "/srv/other/.env"}]))
+        self.assertTrue(all(cmd[:4] == ["docker", "compose", "--profile", "*"] and e == env for cmd, e in calls))
+        c.run = lambda cmd, **kw: (1, "", "unknown flag") if "--no-env-resolution" in cmd else (0, '{"services": {}}', "")
+        self.assertTrue(deploy.compose_config("s", self.st)[0][deploy.ENV_FILE_UNSEEN])   # 옛 compose: 못 봤다고 남긴다
 
     def test_log_masks_env_values(self):
         open(f"{self.d}/dest/.env", "w").write("# c\nTOKEN='s3cr3t-value-123'\nSHORT=abc\nURL=postgres://u:pw@db/x\n")

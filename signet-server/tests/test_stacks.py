@@ -54,16 +54,13 @@ class StacksTest(unittest.TestCase):
         stacks.remove({"name": "old", "otp": True})
         self.assertEqual(list(c.load_config()["stacks"]), ["app"])
 
-    def test_add_remove_need_otp(self):
-        """추가·제외는 OTP 를 확인한 요청만. 재배포 요청은 OTP 없이도 받는다."""
-        for req in (dict(self.req, otp=False), {k: v for k, v in self.req.items() if k != "otp"}):
-            with self.assertRaises(stacks.Rejected):
-                stacks.add(req)
-        stacks.add(self.req)
-        with self.assertRaises(stacks.Rejected):
-            stacks.remove({"name": "app", "otp": False})
-        stacks.redeploy({"name": "old"})
+    def test_otp_is_optional(self):
+        """OTP 는 선택이다. 켜지 않은 계정의 요청도 추가·제외·재배포가 된다(로그인은 창구가 확인했다)."""
+        stacks.add(dict(self.req, otp=False))
         self.assertEqual(sorted(c.load_config()["stacks"]), ["app", "old"])
+        stacks.redeploy({"name": "old"})
+        stacks.remove({"name": "app", "otp": False})
+        self.assertEqual(sorted(c.load_config()["stacks"]), ["old"])
 
     def test_rejects(self):
         bad = [

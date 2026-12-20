@@ -4,19 +4,30 @@
 호스트 전체를 내줄 수 있다(privileged, 호스트 경로 마운트, docker.sock …). 그러니 서명한
 커밋이라도 아래 항목은 서버가 허락한 것만 통과시킨다.
 
-검사 대상은 `docker compose config --format json` 의 결과다. 저장소의 파일과 서버에만 있는
-override·.env 를 모두 합친, docker 가 실제로 쓰는 값이다.
+검사 대상은 `docker compose --profile "*" config --format json` 의 결과다. 저장소의 파일과
+서버에만 있는 override·.env 를 모두 합친, docker 가 실제로 쓰는 값이다. 프로필로 꺼 둔 서비스도
+전부 본다 — `docker compose run` 은 꺼 둔 서비스도 올리기 때문이다. 검사할 때와 올릴 때 compose 가
+보는 환경 변수는 같아야 한다(deploy.compose_env). 다르면 `${변수:+…}` 로 검사 때만 얌전한 파일을 쓸 수 있다.
 
 기본으로 막는 것                          허락하는 곳 ([stacks.<이름>.allow])
-  배포 폴더 밖의 호스트 경로 마운트         binds = ["/srv/data", …]   (그 경로와 그 아래)
+  배포 폴더 밖의 호스트 경로               binds = ["/srv/data", …]   (그 경로와 그 아래)
+    (마운트, secrets·configs 의 file,
+     env_file, build.ssh 의 키 파일)
   cap_add                                   cap_add = ["NET_ADMIN", …]
   devices                                   devices = ["/dev/dri", …]
-  security_opt 의 unconfined·label:disable  security_opt = ["seccomp:unconfined", …]
-  privileged, 호스트의 network·pid·ipc·     privileged = ["서비스", …]
-    userns·cgroup, 남의 컨테이너에 붙기     host = ["서비스", …]
+  security_opt (no-new-privileges 말고 전부) security_opt = ["seccomp:unconfined", …]
+  privileged, use_api_socket,               privileged = ["서비스", …]
+    훅(post_start·pre_stop)의 privileged,
+    build.privileged·entitlements
+  호스트의 network·pid·ipc·userns·cgroup,   host = ["서비스", …]
+    이름이 host 인 네트워크, 남의 컨테이너에 붙기
   배포 폴더 밖의 빌드 컨텍스트              (허락하지 않는다)
+  provider 서비스(호스트에서 프로그램 실행) (허락하지 않는다)
 
 Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않는다.
+
+막지 않는 것: 다른 스택의 볼륨·네트워크를 external 로 붙이는 것, 다른 스택이 쓰는 이미지 이름으로
+빌드하는 것. 스택끼리 서로 믿지 못하는 서버라면 스택을 다른 서버로 나눈다.
 """
 import os
 
@@ -78,12 +89,28 @@ def violations(cfg, deploy_dir, allow):
             out.append(f"{svc}: 호스트 경로 {src} ({what}) — 허락하려면 allow.binds")
 
     named = cfg.get("volumes") if isinstance(cfg.get("volumes"), dict) else {}
+    nets = cfg.get("networks") if isinstance(cfg.get("networks"), dict) else {}
+    # 이름이 host 인 바깥 네트워크에 붙이면 network_mode: host 와 같다
+    host_nets = {k for k, n in nets.items()
+                 if isinstance(n, dict) and (n.get("name") == "host" or n.get("driver") == "host")}
     for name, svc in cfg["services"].items():
         if not isinstance(svc, dict):
             out.append(f"{name}: 형식 오류")
             continue
+        if svc.get("provider") is not None:          # compose 가 호스트에서 그 이름의 프로그램을 실행한다
+            out.append(f"{name}: provider 서비스는 쓸 수 없음 (호스트에서 프로그램을 실행한다)")
         if svc.get("privileged") and name not in allow["privileged"]:
             out.append(f"{name}: privileged — 허락하려면 allow.privileged")
+        if svc.get("use_api_socket") and name not in allow["privileged"]:
+            out.append(f"{name}: use_api_socket (docker 소켓을 내준다) — 허락하려면 allow.privileged")
+        for hook in ("post_start", "pre_stop"):
+            if any(isinstance(h, dict) and h.get("privileged") for h in svc.get(hook) or []) \
+                    and name not in allow["privileged"]:
+                out.append(f"{name}: {hook} 의 privileged — 허락하려면 allow.privileged")
+        sn = svc.get("networks")
+        for n in sorted((set(sn) if isinstance(sn, (dict, list)) else {"default"}) & host_nets):
+            if name not in allow["host"]:
+                out.append(f"{name}: 네트워크 {n} 은 호스트의 네트워크 — 허락하려면 allow.host")
         for k in HOST_KEYS:
             v = svc.get(k)
             if isinstance(v, str) and (v == "host" or v.startswith("container:")) and name not in allow["host"]:
@@ -99,8 +126,8 @@ def violations(cfg, deploy_dir, allow):
             out.append(f"{name}: device_cgroup_rules — 허락하려면 allow.privileged")
         for opt in _list(svc.get("security_opt")):
             o = opt.replace("=", ":").lower()
-            if ("unconfined" in o or o in ("label:disable", "no-new-privileges:false")) \
-                    and opt not in allow["security_opt"]:
+            # 조이는 쪽(no-new-privileges)만 그냥 통과한다. 직접 만든 seccomp·apparmor 프로필도 푸는 쪽일 수 있다
+            if o not in ("no-new-privileges", "no-new-privileges:true") and opt not in allow["security_opt"]:
                 out.append(f"{name}: security_opt {opt} — 허락하려면 allow.security_opt")
         for vf in _list(svc.get("volumes_from")):
             if vf.startswith("container:") and name not in allow["host"]:
@@ -112,13 +139,9 @@ def violations(cfg, deploy_dir, allow):
                 host_path(name, f"→ {vol.get('target')}", vol.get("source"))
             elif vol.get("type") in ("npipe", "cluster"):
                 out.append(f"{name}: 마운트 종류 {vol.get('type')}")
-        for kind in ("secrets", "configs"):          # file: 로 호스트 파일을 컨테이너에 넣는다
-            top = cfg.get(kind) if isinstance(cfg.get(kind), dict) else {}
-            for ref in svc.get(kind) or []:
-                src = ref.get("source") if isinstance(ref, dict) else ref
-                f = (top.get(src) or {}).get("file") if isinstance(top.get(src), dict) else None
-                if f:
-                    host_path(name, f"{kind}.{src}", f)
+        for ef in svc.get("env_file") or []:         # 다른 스택의 .env 같은 호스트 파일을 환경 변수로 읽어 들인다
+            p = ef.get("path") if isinstance(ef, dict) else ef
+            host_path(name, "env_file", p if not isinstance(p, str) or p.startswith("/") else f"{dd}/{p}")
         b = svc.get("build")
         if isinstance(b, dict):
             ctxs = [("context", b.get("context"))] + [
@@ -128,14 +151,38 @@ def violations(cfg, deploy_dir, allow):
                     out.append(f"{name}: 빌드 {label} 가 배포 폴더 밖 ({ctx})")
             if b.get("privileged") and name not in allow["privileged"]:
                 out.append(f"{name}: build.privileged — 허락하려면 allow.privileged")
+            if b.get("entitlements") and name not in allow["privileged"]:
+                out.append(f"{name}: build.entitlements — 허락하려면 allow.privileged")
+            for key in _ssh_paths(b.get("ssh")):     # 호스트의 키 파일을 빌드에 빌려준다(다른 저장소의 배포 키 등)
+                host_path(name, "build.ssh", key)
             if b.get("network") == "host" and name not in allow["host"]:
                 out.append(f"{name}: build.network = host — 허락하려면 allow.host")
+    # file: 로 호스트 파일을 컨테이너나 빌드에 넣는다. 서비스가 가리키든 build.secrets 가 가리키든 전부 본다
+    for kind in ("secrets", "configs"):
+        top = cfg.get(kind) if isinstance(cfg.get(kind), dict) else {}
+        for key, item in top.items():
+            if isinstance(item, dict) and item.get("file"):
+                host_path(f"{kind}.{key}", "file", item["file"])
     for vname, vol in named.items():                 # 이름 붙은 볼륨인 척하는 호스트 경로(driver_opts)
         opts = vol.get("driver_opts") if isinstance(vol, dict) else None
         if isinstance(opts, dict):
-            dev = opts.get("device")
-            if isinstance(dev, str) and dev.startswith("/") and "bind" in str(opts.get("o", "")):
+            dev, typ = opts.get("device"), opts.get("type")
+            if typ in (None, "", "tmpfs") and dev in (None, "", "tmpfs"):
+                continue                             # 옵션만 준 볼륨, 메모리에 두는 볼륨
+            if isinstance(dev, str) and dev.startswith("/") and typ in (None, "", "none"):
                 host_path(f"volumes.{vname}", "driver_opts.device", dev)
-            elif opts.get("type") not in (None, "", "tmpfs", "none") or (dev and not str(dev).startswith("/")):
-                out.append(f"volumes.{vname}: driver_opts ({opts.get('type')}) — 서버에서 직접 만든 볼륨을 external 로 쓸 것")
+            else:
+                out.append(f"volumes.{vname}: driver_opts ({typ}) — 서버에서 직접 만든 볼륨을 external 로 쓸 것")
     return out
+
+
+def _ssh_paths(v):
+    """build.ssh 에서 키 파일 경로만 뽑는다. 경로 없이 적은 것(ssh-agent)은 내줄 것이 없다."""
+    items = list(v.items()) if isinstance(v, dict) else [(None, x) for x in v] if isinstance(v, list) else []
+    for key, x in items:
+        if isinstance(x, dict):
+            x = x.get("path")
+        elif isinstance(x, str) and key is None:
+            x = x.split("=", 1)[1] if "=" in x else ""
+        if isinstance(x, str) and x:
+            yield x

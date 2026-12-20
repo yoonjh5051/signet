@@ -19,8 +19,9 @@ sudo signet doctor
 | 배포 폴더의 주인 | 주인이 로그인 계정이면 배포가 `설정` 단계에서 실패합니다 | 전용 계정으로 바꿉니다([README](README.md#배포-폴더의-주인)). 믿는 계정이면 스택에 `trust_deploy_owner = true` |
 | compose 정책 | 배포 폴더 밖의 경로 마운트, `cap_add`, `privileged` 등이 있으면 `정책 검사`에서 실패합니다 | `sudo signet check <스택>`이 보여 주는 허락 목록을 설정에 적습니다 |
 | 관리 화면의 계정 요청 | 직접 만든 화면으로 계정을 만드는 서버에서 요청이 거부됩니다 | `[accounts] web_requests = true` |
-| OTP | OTP를 켜지 않은 계정은 앱에서 스택을 추가·제외할 수 없고, 새 서명 키는 승인 대기로 들어갑니다 | `sudo signet set-otp <이름>`. 대기 중인 키는 `sudo signet approve-signer <이름>` |
-| 앱 | 로그인 요청에 조회 토큰을 같이 보내도록 바뀌었습니다. 옛 앱도 동작하지만 계정 잠금 예외는 받지 못합니다 | 앱을 새로 빌드합니다 |
+| 새 서명 키 | OTP를 켜지 않은 계정으로 등록한 새 키는 승인 대기로 들어갑니다(로그인과 스택 관리는 그대로 됩니다) | 대기 중인 키는 `sudo signet approve-signer <이름>`. 승인 없이 바로 등록하려면 `sudo signet set-otp <이름>` |
+| 앱 | 로그인 요청에 조회 토큰을 같이 보내고, 키가 승인을 기다리면 그렇게 알려 줍니다. 옛 앱도 동작하지만 계정 잠금 예외와 승인 대기 안내는 받지 못합니다 | 앱을 새로 빌드합니다 |
+| compose의 변수 | compose 파일에서 `SIGNET_COMMIT`·`SIGNET_STACK`·`DEPLOY_DIR`을 쓰던 프로젝트는 그 값이 비어 나옵니다(정해진 절차를 쓰는 스택) | 필요한 값은 서버의 `.env`에 적습니다 |
 
 새로 생긴 것 (손볼 필요 없음)
 

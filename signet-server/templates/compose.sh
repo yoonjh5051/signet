@@ -12,6 +12,14 @@
 #   SIGNET_PRIVATE_LOG   실패했을 때 컨테이너 로그를 쓸 파일(root 만 읽는다). 없으면 배포 기록에 싣는다.
 set -euo pipefail
 cd "$DEPLOY_DIR"
+# docker 는 정해 둔 환경 변수만 들려서 부른다. compose 파일은 환경 변수에 따라 내용이 달라질 수 있어서
+# (${변수:+…}), 정책 검사 때와 지금이 한 글자도 다르지 않아야 한다. 목록은 배포 부품의 compose_env 와 같다.
+# 이 스크립트가 받은 다른 변수(SIGNET_*, DEPLOY_DIR)와 bash 가 붙이는 것(PWD, SHLVL)은 넘어가지 않는다.
+docker() {
+  env -i PATH="$PATH" HOME="$HOME" LANG="$LANG" \
+    DOCKER_CLI_HINTS="$DOCKER_CLI_HINTS" BUILDKIT_PROGRESS="$BUILDKIT_PROGRESS" COMPOSE_ANSI="$COMPOSE_ANSI" \
+    docker "$@"
+}
 # 끝날 때 이름 없는 이미지를 정리한다. 실패했을 때는 단계로 알리지 않는다(실패한 단계 이름이 가려진다).
 trap 'rc=$?; [ "$rc" -eq 0 ] && echo "::step:: 이미지 정리"; docker image prune -f || true' EXIT
 step() { echo "::step:: $1"; shift; ( set -euo pipefail; "$@" ); }

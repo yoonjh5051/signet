@@ -45,6 +45,7 @@ PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로�
 ROLLBACK_WAIT = 180
 # 서버 설정에서 읽어 두는 값. main()·manual() 이 채운다.
 OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000}
+ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
@@ -283,34 +284,68 @@ def sync_files(repo_dir, st, stage, old, tip, log):
     return True
 
 
-def script_env(name, st, tip=""):
+def compose_env():
+    """docker compose 가 보는 환경 변수. 정책 검사와 실제로 올릴 때가 같아야 한다.
+
+    compose 파일은 `${변수:+…}` 로 환경 변수에 따라 다른 내용이 될 수 있다. 검사할 때 없던 변수가 올릴 때
+    생기면 검사를 통과한 것과 다른 설정이 올라간다. 그래서 compose 에는 이 목록만 넘긴다 — 배포마다 달라지는
+    값(SIGNET_COMMIT 등)은 넣지 않는다. 정해진 절차(templates/compose.sh)도 docker 를 이 목록으로만 부른다.
+    """
     return {"PATH": c.GIT_ENV["PATH"], "HOME": HOME, "LANG": "C.UTF-8",
-            "DEPLOY_DIR": st["deploy_dir"], "SIGNET_STACK": name, "SIGNET_COMMIT": tip,
             "DOCKER_CLI_HINTS": "false", "BUILDKIT_PROGRESS": "plain", "COMPOSE_ANSI": "never"}
+
+
+def script_env(name, st, tip=""):
+    """배포 절차(bash)가 받는 환경. compose 에 넘어가는 것은 compose_env 뿐이다(서버 스크립트는 직접 정한다)."""
+    return {**compose_env(), "DEPLOY_DIR": st["deploy_dir"], "SIGNET_STACK": name, "SIGNET_COMMIT": tip}
 
 
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
-    결과에는 .env 의 값이 풀려 들어 있다. 기록에 남기지 않는다.
+    프로필로 꺼 둔 서비스까지 전부 본다(--profile "*"). 결과에는 .env 의 값이 풀려 들어 있다. 기록에 남기지 않는다.
     """
-    rc, out, err = c.run(["docker", "compose", "config", "--format", "json"], cwd=st["deploy_dir"],
-                         env=script_env(name, st), timeout=120)
+    cmd = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
+    rc, out, err = c.run(cmd, cwd=st["deploy_dir"], env=compose_env(), timeout=120)
     if rc != 0:
         return None, (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
     try:
-        return json.loads(out), None
+        cfg = json.loads(out)
     except ValueError:
         return None, "docker compose config 의 결과를 읽지 못함"
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("services"), dict):
+        return None, "docker compose config 의 결과를 읽지 못함"
+    # env_file 은 위 결과에서 값으로 풀려 사라진다. 어느 파일을 읽는지는 한 번 더 물어야 보인다.
+    rc, out, _ = c.run(cmd + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+    try:
+        raw = json.loads(out)["services"] if rc == 0 else None
+    except (ValueError, KeyError, TypeError):
+        raw = None
+    if isinstance(raw, dict):
+        for n, svc in raw.items():
+            if isinstance(svc, dict) and svc.get("env_file") and isinstance(cfg["services"].get(n), dict):
+                cfg["services"][n]["env_file"] = svc["env_file"]
+    else:                               # 이 옵션을 모르는 옛 compose
+        cfg[ENV_FILE_UNSEEN] = True
+    return cfg, None
 
 
-def policy_check(name, st, log):
-    """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None"""
+def policy_check(name, st, log, dp=None):
+    """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None
+
+    dp: 저장소의 [deploy]. 거기 적은 서비스는 검사한 설정 안에 있는 것이어야 한다.
+    """
     cfg, err = compose_config(name, st)
     if cfg is None:
         log.w(f"compose 설정 오류: {err}")
         return "compose 설정 오류"
+    if cfg.pop(ENV_FILE_UNSEEN, None):
+        log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
     bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st))
+    for when in ("before", "after"):    # 검사하지 않은 서비스를 docker compose run 으로 올리지 못하게
+        for it in (dp or {}).get(when) or []:
+            if it["service"] not in cfg["services"]:
+                bad.append(f"{it['service']}: [deploy] {when} 에 적은 서비스가 compose 설정에 없음")
     for b in bad[:40]:
         log.w("  허락되지 않음: " + b)
     if bad:
@@ -321,7 +356,7 @@ def policy_check(name, st, log):
 
 
 def docker(name, st, *args, timeout=120):
-    return c.run(["docker", *args], cwd=st["deploy_dir"], env=script_env(name, st), timeout=timeout)
+    return c.run(["docker", *args], cwd=st["deploy_dir"], env=compose_env(), timeout=timeout)
 
 
 def snapshot_containers(name, st, log):
@@ -461,7 +496,8 @@ def execute(name, st, d, s, tip, old, *, manual=False):
             if restored and touched["snaps"]:
                 t = time.time()
                 log.w("── 컨테이너 되돌림")
-                ok = restore_containers(name, st, touched["snaps"], log)
+                # 되돌린 파일도 올리기 전에 지금의 허락 목록으로 다시 본다(허락을 거둔 뒤일 수 있다)
+                ok = not policy_check(name, st, log) and restore_containers(name, st, touched["snaps"], log)
                 steps.append({"name": "컨테이너 되돌림", "seconds": round(time.time() - t), "ok": ok})
             why = (why + " · " if why else f"{step} 단계 실패 · ") + \
                 ("이전 배포본으로 되돌림" if restored else "되돌리지 못함")
@@ -497,7 +533,7 @@ def execute(name, st, d, s, tip, old, *, manual=False):
         if st.get("template"):          # 서버 스크립트를 쓰는 스택은 root 가 직접 쓴 절차라 검사하지 않는다
             t = time.time()
             log.w("── 정책 검사")
-            err = policy_check(name, st, log)
+            err = policy_check(name, st, log, dp)
             steps.append({"name": "정책 검사", "seconds": round(time.time() - t), "ok": not err})
             if err:
                 return done("failed", "정책 검사", err)

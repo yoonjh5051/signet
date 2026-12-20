@@ -392,6 +392,8 @@ pub struct EnrollAccepted {
     pub principal: Option<String>,
     pub fingerprint: Option<String>,
     pub token: Option<String>,
+    /// `"pending"` 이면 서버에서 승인해야 키와 토큰이 통한다 (명세 5절).
+    pub approval: Option<String>,
 }
 
 #[derive(Deserialize, Default)]

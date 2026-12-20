@@ -134,3 +134,31 @@ def otp_uri(name, secret, issuer="signet"):
     from urllib.parse import quote
     return (f"otpauth://totp/{quote(issuer)}:{quote(name)}?secret={secret}"
             f"&issuer={quote(issuer)}&algorithm=SHA1&digits={DIGITS}&period={STEP}")
+
+
+def settings(etc="/etc/signet"):
+    """projects.toml 의 [accounts]. 파일이 없거나 읽지 못하면 기본값이다(새 키는 OTP 로, 화면의 계정 요청은 받지 않음)."""
+    try:
+        import tomllib
+        with open(f"{etc}/projects.toml", "rb") as f:
+            acc = tomllib.load(f).get("accounts")
+    except (OSError, ValueError):
+        acc = None
+    acc = acc if isinstance(acc, dict) else {}
+    return {"signer_requires": "approve" if acc.get("signer_requires") == "approve" else "otp",
+            "web_requests": acc.get("web_requests") is True}
+
+
+def signer_wait(otp_ok, rec, requires):
+    """새 서명 키를 바로 허락하지 않고 서버의 승인을 기다리게 하는 이유. 바로 허락하면 None.
+
+    판단은 root 부품(enroll)이 한다. 창구는 같은 규칙으로 앱에 미리 알려 줄 뿐이다.
+    rec: 요청한 계정의 기록(없으면 빈 dict). requires: [accounts] signer_requires.
+    """
+    if requires == "approve":
+        return "이 서버는 키 등록을 서버에서 승인한다"
+    if otp_ok is not True:
+        return "OTP 를 확인하지 않은 요청"
+    if isinstance(rec, dict) and rec.get("unconfirmed"):
+        return "관리 화면에서 만들거나 바꾼 뒤 서버에서 확인하지 않은 계정"
+    return None

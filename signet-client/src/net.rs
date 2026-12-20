@@ -22,13 +22,15 @@ pub struct Shared {
     pub generation: AtomicU64,
     pub cursor: Mutex<Option<String>>,
     pub refresh: AtomicBool,
+    /// 방금 등록한 키가 서버의 승인을 기다리는 중. 그동안은 401 을 받아도 30초마다 다시 묻는다.
+    pub awaiting_approval: AtomicBool,
 }
 
 impl Shared {
     pub fn new(base: String, cursor: Option<String>) -> Arc<Shared> {
         // 서버 주소가 없으면 토큰도 없다.
         let token = if base.is_empty() { None } else { cred::load_token(&base) };
-        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false) })
+        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false) })
     }
     /// 서버 주소를 바꾼다 (첫 실행 안내에서 입력받았을 때). 그 주소의 토큰을 다시 읽는다.
     pub fn set_base(&self, base: &str) {
@@ -84,6 +86,7 @@ fn status_loop(shared: Arc<Shared>) {
         let unauthorized = matches!(status, Err(ApiError::Unauthorized));
         post(Msg::Status(status.map(Box::new)));
         if ok {
+            shared.awaiting_approval.store(false, Ordering::SeqCst);
             if let Ok(s) = http::get_json::<SignerList>(&base, "/signers", &token, 20_000) {
                 post(Msg::Signers(s.signers));
             }
@@ -91,7 +94,10 @@ fn status_loop(shared: Arc<Shared>) {
                 post(Msg::Deploys(d.deploys));
             }
         }
-        if unauthorized {
+        if unauthorized && shared.awaiting_approval.load(Ordering::SeqCst) {
+            // 서버에서 승인하면 같은 토큰이 통하기 시작한다.
+            nap(&shared, generation, Duration::from_secs(30), true);
+        } else if unauthorized {
             // 토큰이 바뀔 때까지 다시 묻지 않는다.
             nap(&shared, generation, Duration::from_secs(86400), false);
         } else {
@@ -134,7 +140,8 @@ fn events_loop(shared: Arc<Shared>) {
             }
             Err(ApiError::Unauthorized) => {
                 post(Msg::EventsFailed(ApiError::Unauthorized));
-                nap(&shared, generation, Duration::from_secs(86400), false);
+                let wait = if shared.awaiting_approval.load(Ordering::SeqCst) { 30 } else { 86400 };
+                nap(&shared, generation, Duration::from_secs(wait), false);
             }
             Err(e) => {
                 post(Msg::EventsFailed(e));
@@ -187,8 +194,15 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
                 if let Err(e) = cred::save_token(&base, &token) {
                     return post(Msg::Enroll(EnrollResult::Failed(e)));
                 }
+                let pending = a.approval.as_deref() == Some("pending");
+                shared.awaiting_approval.store(pending, Ordering::SeqCst);
                 shared.set_token(Some(token.clone()));
                 post(Msg::Enroll(EnrollResult::Accepted { name }));
+                if pending {
+                    // 서버에서 승인하기 전에는 목록에 보이지 않는다. 기다리지 않고 그렇게 알린다.
+                    signet::util::wipe_string(&mut token);
+                    return post(Msg::EnrollPending);
+                }
                 // 등록은 몇 초 안에 반영된다. 목록에 지문이 보일 때까지 2초 간격으로 최대 30초 확인한다.
                 let mut visible = false;
                 if let Some(fp) = a.fingerprint {
@@ -242,13 +256,12 @@ pub enum SessionResult {
 /// 비밀번호와 OTP 는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
 pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: Option<String>) {
     std::thread::spawn(move || {
-        let base = shared.base.lock().unwrap().clone();
+        let (base, device_token, _) = shared.target();
         let req = SessionRequest { username: &username, password: password.expose(), otp: otp.as_deref() };
         let mut body = match serde_json::to_vec(&req) {
             Ok(b) => b,
             Err(e) => return post(Msg::Session(SessionResult::Failed(e.to_string()))),
         };
-        let device_token = shared.token.lock().unwrap().clone();
         let outcome = http::post_session(&base, device_token.as_deref(), &body);
         body.iter_mut().for_each(|b| *b = 0);
         if let Some(o) = &mut otp {
@@ -356,7 +369,6 @@ pub fn stack_error_text(code: &str) -> String {
         "otp_required" => "OTP 코드를 입력하세요.".into(),
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
         "otp_locked" => "OTP 코드를 여러 번 틀려 잠시 잠겼습니다. 잠시 후 다시 시도하세요.".into(),
-        "otp_setup_required" => "스택을 추가하거나 제외하려면 계정에 OTP 를 켜야 합니다. 서버에서: sudo signet set-otp <이름>".into(),
         "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),
         "invalid_name" => "스택 이름은 영문 소문자, 숫자, - 만 쓸 수 있습니다 (32자 이내, 첫 글자는 영문이나 숫자).".into(),
         "invalid_repo" => "등록할 수 없는 저장소입니다. 목록에서 다시 고르세요.".into(),

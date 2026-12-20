@@ -208,7 +208,7 @@ def init(argv):
         have = {}
     if not have:
         out.append("계정이 아직 없습니다. 앱에서 로그인하려면:\n"
-                   "  sudo signet add-account <이름>\n  sudo signet set-otp <이름>      (스택 추가·제외와 서명 키 바로 등록에 필요)")
+                   "  sudo signet add-account <이름>\n  sudo signet set-otp <이름>      (서명 키를 서버의 승인 없이 바로 등록하려면 필요)")
     elif not any(v.get("otp") for v in have.values() if isinstance(v, dict)):
         out.append("OTP 를 켠 계정이 없습니다:  sudo signet set-otp <이름>")
     out.append("이어서:  sudo signet add-stack <이름> <소유자/저장소>   ·   점검은  sudo signet doctor")
@@ -418,6 +418,8 @@ def check(argv):
             if conf is None:
                 line(False, f"compose 설정 ({src})", err)
             else:
+                if conf.pop(deploy.ENV_FILE_UNSEEN, None):
+                    line(None, "env_file", "이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못합니다")
                 allow = policy.read_allow(st)
                 found = policy.violations(conf, look, allow)
                 if tmp:                                    # 임시 폴더의 경로를 배포 폴더의 것으로 바꿔 보여 준다

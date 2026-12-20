@@ -182,6 +182,7 @@ fn card_height(ui: &mut Ui, app: &App, ob: &Onboard, w: f32) -> f32 {
         ObStep::Key => 52.0 + 72.0 + if ob.use_new { 72.0 + 128.0 } else { 72.0 },
         ObStep::Enroll => match ob.phase {
             EnrollPhase::Waiting | EnrollPhase::Done { .. } => 52.0 + 56.0 + 90.0,
+            EnrollPhase::Pending => 52.0 + 56.0 + ui.wrap_height(&pending_text(app), font(13.0), w - 56.0) + 36.0,
             _ => 52.0 + 56.0 + if ob.ask_server { 72.0 } else { 0.0 } + 72.0 + 72.0 + if ob.need_otp { 72.0 } else { 0.0 } + 30.0,
         },
         ObStep::Git => 78.0 + 30.0 + 58.0,
@@ -268,7 +269,7 @@ pub fn onboard(ui: &mut Ui, app: &App) {
             ob.single.then_some(("닫기", Action::ObClose)),
         ),
         ObStep::Enroll => match ob.phase {
-            EnrollPhase::Done { .. } => (if ob.single { "닫기" } else { "다음" }, Action::ObEnroll, None),
+            EnrollPhase::Done { .. } | EnrollPhase::Pending => (if ob.single { "닫기" } else { "다음" }, Action::ObEnroll, None),
             EnrollPhase::Waiting => ("서버 반영 대기 중…", Action::ObEnroll, Some(("건너뛰기", Action::ObSkip))),
             EnrollPhase::Sending => ("보내는 중…", Action::ObEnroll, None),
             EnrollPhase::Idle => ("등록", Action::ObEnroll, Some((if ob.single { "닫기" } else { "나중에" }, Action::ObSkip))),
@@ -306,6 +307,14 @@ fn step_key(ui: &mut Ui, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     y + bh + 10.0
 }
 
+/// 등록은 접수됐지만 서버에서 승인해야 할 때 보이는 안내.
+fn pending_text(app: &App) -> String {
+    format!(
+        "등록 요청을 보냈습니다. 이 키는 서버에서 승인해야 쓸 수 있습니다. 서버에서 sudo signet approve-signer {} 을 실행하면 배포 상태와 알림이 보이기 시작합니다. OTP를 켠 계정으로 등록하면 승인 없이 바로 됩니다.",
+        app.settings.device_name
+    )
+}
+
 fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     let t = ui.t;
     let intro = "signet 계정으로 이 PC의 공개 키를 서버에 등록합니다. 등록하면 배포 상태와 알림을 받을 수 있습니다.";
@@ -325,6 +334,9 @@ fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32)
         }
         EnrollPhase::Done { visible: true } => {
             y += status_box(ui, x, y, w, Tone::Ok, glyph::COMPLETED, "등록됐습니다. 곧 '서명 키 등록' 알림이 오는데, 방금 한 등록이면 정상입니다.");
+        }
+        EnrollPhase::Pending => {
+            y += status_box(ui, x, y, w, Tone::Warn, glyph::INFO, &pending_text(app));
         }
         EnrollPhase::Done { visible: false } => {
             y += status_box(ui, x, y, w, Tone::Warn, glyph::WARNING, "요청은 보냈지만 30초 안에 서버에서 확인되지 않았습니다. 잠시 후 '서명 키' 화면에서 확인하세요.");

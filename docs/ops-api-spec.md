@@ -294,6 +294,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
 | 202 | `{"status": "accepted", "principal": "dev-pc", "fingerprint": "SHA256:…", "token": "sgt_…"}` | 토큰을 자격 증명 관리자에 저장. 등록은 몇 초 안에 반영된다 → `GET /signers` 에 지문이 보일 때까지 2초 간격으로 최대 30초 확인 |
+| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다. 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "서버에서 `sudo signet approve-signer <기기 이름>`" 을 안내하고, 30초마다 조회를 다시 해 본다 |
 | 401 | `{"error": "otp_required"}` | OTP 입력 칸을 띄우고 `otp` 를 넣어 다시 보낸다 (틀린 시도로 세지 않는다) |
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
@@ -344,7 +345,7 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 
 **이미 등록한 기기는 로그인 요청에 자기 조회 토큰을 같이 보낸다**(`Authorization: Bearer sgt_…`). 서버는 유효한 조회 토큰이 붙은 로그인을 계정 단위 시도 제한(10분에 20번)에서 뺀다. 남이 틀린 비밀번호를 계속 보내 계정을 잠가도 등록된 기기에서는 로그인된다. 주소 단위 제한은 그대로다.
 
-`POST /stacks` 와 `POST /stacks/remove` 는 **OTP 를 확인한 세션만** 받는다. OTP 를 켜지 않은 계정의 세션이면 `403 {"error": "otp_setup_required"}`. `POST /stacks/redeploy` 는 어느 세션이나 받는다.
+`POST /stacks`·`/stacks/remove`·`/stacks/redeploy` 는 어느 세션이나 받는다. OTP 는 켠 계정에만 묻는다(v0.7 그대로).
 
 ### 6.2 `GET /repos` — 저장소·브랜치 목록
 
@@ -520,10 +521,11 @@ v0.8: 도메인 연결을 없앴다. signet 은 리버스 프록시를 다루지
 
 v0.9: 보안 보강. 요청·응답 형식은 그대로이고 아래가 더해졌다.
 
-- **서명 키 등록**: `POST /signers` 는 지금처럼 `202` 와 조회 토큰을 돌려주지만, OTP 를 확인하지 않은 요청의 새 키는 대기 목록에 들어간다(`signer_pending`). 서버에서 승인하기 전에는 그 키의 서명도, 함께 받은 조회 토큰도 통하지 않는다(조회는 `401`). 승인되면 `signer_added` 가 난다. `GET /signers` 에 `pending[]`(`principal`, `fingerprint`, `requested_at`)이 더해졌다.
-- **스택**: 추가·제외는 OTP 를 확인한 세션만(`403 otp_setup_required` 가 다시 쓰인다). 제외는 원격으로 추가한 스택만.
+- **서명 키 등록**: `POST /signers` 는 지금처럼 `202` 와 조회 토큰을 돌려주지만, OTP 를 확인하지 않은 요청의 새 키는 대기 목록에 들어간다(`signer_pending`). 서버에서 승인하기 전에는 그 키의 서명도, 함께 받은 조회 토큰도 통하지 않는다(조회는 `401`). 승인되면 `signer_added` 가 난다. 그렇게 될 요청이면 응답에 `"approval": "pending"` 이 붙는다(창구가 같은 규칙으로 미리 알려 주는 것이고, 판단은 root 부품이 한다). `GET /signers` 에 `pending[]`(`principal`, `fingerprint`, `requested_at`)이 더해졌다.
+- **스택**: 제외는 원격으로 추가한 스택만(서버에 `manage_all = true` 를 적으면 전부). OTP 는 v0.7 대로 선택이다 — 켜지 않은 계정도 스택을 관리한다.
 - **로그인**: `429 otp_locked`. 로그인 요청에 조회 토큰을 같이 보내면 계정 단위 제한에서 빠진다.
 - **사건**: `signer_pending`, `signer_removed`, `token_revoked`, `login_failed`, `otp_failed`.
+- **compose 에 넘기는 환경 변수**: 정해진 절차를 쓰는 스택의 compose 는 `SIGNET_COMMIT`·`SIGNET_STACK`·`DEPLOY_DIR` 을 받지 않는다(정책 검사 때와 올릴 때가 같아야 한다). 서버 스크립트는 그대로 받는다.
 - **배포 단계**: `정책 검사`(정해진 절차를 쓰는 스택), 실패했을 때 `파일 되돌림`, `rollback = true` 인 스택은 `컨테이너 되돌림`. 실패한 배포의 `reason` 끝에 `이전 배포본으로 되돌림` 또는 `되돌리지 못함` 이 붙는다. 실패한 단계 이름이 `이미지 정리` 로 가려지던 문제를 고쳤다.
 - **배포 기록**: `.env` 의 값은 `***` 로 가려진다. 실패했을 때의 컨테이너 로그는 기본으로 싣지 않는다(서버의 파일 경로만 나온다).
 - 창구는 `X-Forwarded-For` 를 서버가 적어 둔 프록시 주소에서 온 것만 믿는다.

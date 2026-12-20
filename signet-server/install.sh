@@ -33,10 +33,10 @@ if (( ${#miss[@]} )); then
   echo "  Debian·Ubuntu 예:  sudo apt install python3 git openssh-client rsync util-linux" >&2
   exit 1
 fi
-# 배포(enforce)와 도메인 연결에만 필요한 것. 없어도 관찰 모드는 돈다.
+# 배포(enforce)에만 필요한 것. 없어도 관찰 모드는 돈다.
 PATH="$PATH:/snap/bin"
 if ! command -v docker >/dev/null; then
-  echo "참고: docker 가 없습니다. 관찰 모드는 되지만 배포와 도메인 연결에는 docker 와 compose 플러그인이 필요합니다."
+  echo "참고: docker 가 없습니다. 관찰 모드는 되지만 배포에는 docker 와 compose 플러그인이 필요합니다."
 elif ! docker compose version >/dev/null 2>&1; then
   echo "참고: docker compose 플러그인이 없습니다 (Debian·Ubuntu: sudo apt install docker-compose-plugin)."
 fi

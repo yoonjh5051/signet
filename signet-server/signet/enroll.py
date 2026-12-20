@@ -53,16 +53,7 @@ def rewrite(path, lines, mode, gid=None):
 
 
 def settings():
-    """[accounts] 설정. 읽지 못하면 가장 조이는 쪽으로 본다."""
-    try:
-        import tomllib
-        with open(f"{c.ETC}/projects.toml", "rb") as f:
-            acc = tomllib.load(f).get("accounts")
-    except (OSError, ValueError):
-        acc = None
-    acc = acc if isinstance(acc, dict) else {}
-    return {"signer_requires": "approve" if acc.get("signer_requires") == "approve" else "otp",
-            "web_requests": acc.get("web_requests") is True}
+    return accts.settings(c.ETC)
 
 
 def fingerprint(ktype, key):
@@ -166,13 +157,8 @@ def apply(req):
                f"{fp} · {ip} · {otp}", principal=name, fingerprint=fp, ip=ip)
         return
 
-    why = None
-    if settings()["signer_requires"] == "approve":
-        why = "이 서버는 키 등록을 서버에서 승인한다"
-    elif req.get("otp") is not True:
-        why = "OTP 를 확인하지 않은 요청"
-    elif who and (accts.load().get(who) or {}).get("unconfirmed"):
-        why = "관리 화면에서 만들거나 바꾼 뒤 서버에서 확인하지 않은 계정"
+    why = accts.signer_wait(req.get("otp") is True, (accts.load().get(who) or {}) if who else {},
+                            settings()["signer_requires"])
     if why is None:
         _allow(name, ktype, key)
         _set_token(name, tok)

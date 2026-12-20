@@ -161,6 +161,8 @@ pub enum Msg {
     EventsFailed(ApiError),
     Enroll(EnrollResult),
     EnrollVisible(bool),
+    /// 등록 요청은 접수됐지만 서버에서 승인해야 한다.
+    EnrollPending,
     Session(net::SessionResult),
     Repos(Result<Box<RepoList>, String>),
     StackRequest(net::StackResult),
@@ -249,6 +251,8 @@ pub enum EnrollPhase {
     /// 접수됐고, 서버 목록에 보이기를 기다린다.
     Waiting,
     Done { visible: bool },
+    /// 접수됐고, 서버 관리자가 승인해야 쓸 수 있다.
+    Pending,
 }
 
 /// 첫 실행 안내 (키 고르기 → 서버 등록 → git 연동). 나중에 한 단계만 따로 열 수도 있다.
@@ -1293,6 +1297,9 @@ impl App {
         }
         match &self.conn {
             Conn::NoToken => add(Tone::Warn, "서버에 등록하지 않아 배포 상태와 알림을 받지 못합니다.".into(), Some(View::Keys)),
+            Conn::Unauthorized if self.net.awaiting_approval.load(std::sync::atomic::Ordering::SeqCst) => {
+                add(Tone::Warn, format!("이 PC의 키가 서버의 승인을 기다리고 있습니다. 서버에서: sudo signet approve-signer {}", self.settings.device_name), Some(View::Keys))
+            }
             Conn::Unauthorized => add(Tone::Danger, "토큰 확인 필요. 서버에 다시 등록하세요.".into(), Some(View::Keys)),
             Conn::Offline(m) => add(Tone::Warn, format!("서버에 연결할 수 없습니다. {m}"), None),
             _ => {}
@@ -1538,7 +1545,7 @@ impl App {
         if ob.busy {
             return;
         }
-        if let EnrollPhase::Done { .. } = ob.phase {
+        if matches!(ob.phase, EnrollPhase::Done { .. } | EnrollPhase::Pending) {
             return self.ob_advance();
         }
         let need_otp = ob.need_otp;
@@ -2041,6 +2048,12 @@ impl App {
                     ob.busy = false;
                 }
                 self.net.request_refresh();
+            }
+            Msg::EnrollPending => {
+                if let Some(ob) = &mut self.onboard {
+                    ob.phase = EnrollPhase::Pending;
+                    ob.busy = false;
+                }
             }
             Msg::Session(r) => self.on_session(r),
             Msg::Repos(r) => self.on_repos(r),

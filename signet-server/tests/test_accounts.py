@@ -211,6 +211,10 @@ class AccountsTest(unittest.TestCase):
         self.assertNotIn("action", req)
         self.assertNotIn(res["token"], json.dumps(req))            # 서버에는 해시만 간다
         self.assertEqual(len(req["token_sha256"]), 64)
+        self.assertEqual(res.get("approval"), "pending")           # OTP 없이 보낸 새 키: 승인을 기다린다고 알려 준다
+        with open(f"{self.d}/allowed_signers", "w") as f:
+            f.write(f'pc namespaces="git" {KEY}\n')
+        self.assertNotIn("approval", self.post("/signers", b)[1])  # 이미 허락된 키는 토큰만 다시 받는다
 
     def test_otp_and_session(self):
         admin.add_account("alice", PW)
@@ -218,14 +222,13 @@ class AccountsTest(unittest.TestCase):
         sec = a.new_secret()
         admin.set_otp("alice", code=self.code(sec, -1), secret=sec)
         b = {"username": "alice", "password": PW}
-        code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 없이도 로그인은 된다
+        code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 는 선택이다
         self.assertEqual(code, 200)
-        for path in ("/stacks", "/stacks/remove"):                    # 스택을 더하고 빼는 일은 OTP 를 켠 계정만
-            self.assertEqual(self.post(path, {"name": "app", "repo": "me/app"}, auth=res["session"]),
-                             (403, {"error": "otp_setup_required"}))
-        self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=res["session"])[0], 202)
+        for path in ("/stacks", "/stacks/remove", "/stacks/redeploy"):                   # 켜지 않은 계정도 스택을 관리한다
+            self.assertEqual(self.post(path, {"name": "app", "repo": "me/app"}, auth=res["session"])[0], 202)
         self.assertEqual(sorted((r.get("action"), r.get("otp"), r.get("account")) for r in self.dropped()),
-                         [("repos_refresh", None, "bob"), ("stack_redeploy", False, "bob")])
+                         [("repos_refresh", None, "bob"), ("stack_add", False, "bob"),
+                          ("stack_redeploy", False, "bob"), ("stack_remove", False, "bob")])
         self.assertEqual(self.post("/session", b)[1], {"error": "otp_required"})
         self.assertEqual(self.post("/signers", dict(b, name="pc", public_key=KEY))[1], {"error": "otp_required"})
         wrong = "000000" if self.code(sec) != "000000" else "111111"

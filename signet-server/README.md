@@ -743,7 +743,7 @@ sudo signet list-accounts
 | `signet list-accounts` | 계정과 OTP 상태를 보여 줍니다 |
 
 - 계정이 하나라도 있으면 창구가 앱의 요청(`POST /ops/v1/signers`, `/session`, `/stacks` …)을 직접 받습니다. 하나도 없으면 창구는 조회(GET)만 받고 나머지에는 404로 답합니다. 창구를 다시 시작할 필요는 없습니다.
-- OTP는 선택입니다. 켜지 않은 계정은 비밀번호만으로 키 등록과 스택 추가·제외·재배포를 모두 할 수 있습니다. 켠 계정은 그때마다 6자리 코드도 확인합니다. 비밀번호가 새는 것만으로 서버에 키가 등록되는 일을 막으려면 켜 두는 편이 안전합니다.
+- OTP는 선택입니다. 켜지 않은 계정은 비밀번호만으로 로그인과 스택 추가·제외·재배포를 할 수 있습니다. 새 서명 키만은 서버에서 한 번 승인해야 합니다(`sudo signet approve-signer <이름>`). 켠 계정은 그때마다 6자리 코드도 확인합니다. 비밀번호가 새는 것만으로 서버에 키가 등록되는 일을 막으려면 켜 두는 편이 안전합니다.
 - `set-otp`가 보여 주는 키는 그 화면에서만 볼 수 있습니다. `qrencode`가 설치돼 있으면 QR도 함께 그립니다. 코드가 맞지 않으면 저장하지 않으므로, 잘못 등록해 잠기는 일은 없습니다.
 - 비밀번호를 스크립트로 넣으려면 표준 입력으로 한 줄을 줍니다: `echo '…' | sudo signet add-account alice`
 - 계정을 만들거나 바꾸면 사건(`account_added` 등)으로 남아 앱에 알림이 갑니다.
@@ -906,17 +906,18 @@ sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 
 ### compose 정책 검사
 
-정해진 절차(`template = "compose"`)를 쓰는 스택은 빌드하기 전에 `정책 검사` 단계를 거칩니다. `docker compose config`의 결과, 곧 저장소의 파일과 서버의 override·`.env`를 합친 값을 보고 호스트에 손을 뻗는 설정을 막습니다. 서명한 커밋이라도 마찬가지입니다.
+정해진 절차(`template = "compose"`)를 쓰는 스택은 빌드하기 전에 `정책 검사` 단계를 거칩니다. `docker compose config`의 결과, 곧 저장소의 파일과 서버의 override·`.env`를 합친 값을 보고 호스트에 손을 뻗는 설정을 막습니다. 서명한 커밋이라도 마찬가지입니다. `profiles`로 꺼 둔 서비스도 전부 봅니다.
 
 | 기본으로 막는 것 | 허락하는 곳 |
 |---|---|
-| 배포 폴더 밖의 호스트 경로 마운트 (`docker.sock`, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file` 포함) | `binds` |
+| 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`, `build.ssh`의 키 파일) | `binds` |
 | `cap_add` | `cap_add` |
 | `devices` | `devices` |
-| `security_opt`의 `unconfined`·`label:disable` | `security_opt` |
-| `privileged`, `device_cgroup_rules` | `privileged` (서비스 이름) |
-| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`, 다른 컨테이너에 붙기(`container:`) | `host` (서비스 이름) |
+| `security_opt` (`no-new-privileges` 말고 전부) | `security_opt` |
+| `privileged`, `device_cgroup_rules`, `use_api_socket`, `post_start`·`pre_stop`의 `privileged`, `build.privileged`·`build.entitlements` | `privileged` (서비스 이름) |
+| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`, 이름이 `host`인 네트워크, 다른 컨테이너에 붙기(`container:`) | `host` (서비스 이름) |
 | 배포 폴더 밖의 빌드 컨텍스트 | 허락하지 않습니다 |
+| `provider` 서비스 (호스트에서 프로그램을 실행합니다) | 허락하지 않습니다 |
 
 ```toml
 [stacks.myapp.allow]
@@ -926,6 +927,13 @@ cap_add = ["NET_BIND_SERVICE"]
 
 걸리면 배포 기록에 무엇이 어느 서비스에서 걸렸는지 나옵니다. 앱으로 추가한 스택에는 허락 목록이 없습니다. 필요하면 그 스택을 `projects.toml`로 옮겨 적으세요. Dockerfile의 `RUN`은 빌드 샌드박스 안에서 돌므로 검사하지 않습니다.
 
+알아 둘 것이 몇 가지 있습니다.
+
+- compose 파일에서 쓸 수 있는 변수는 서버의 `.env`에 적은 것뿐입니다. `SIGNET_COMMIT` 같은 배포 변수는 compose에 넘기지 않습니다. 검사할 때와 올릴 때 파일의 내용이 달라지지 않게 하려는 것입니다.
+- `signet.config.toml`의 `[deploy] before`·`after`에 적은 서비스는 compose 파일에 있는 서비스여야 합니다.
+- `env_file`이 읽는 경로는 `docker compose config --no-env-resolution`을 아는 compose에서만 검사합니다. 모르는 옛 버전이면 배포 기록에 검사하지 못했다고 남깁니다.
+- 스택끼리는 가르지 않습니다. 다른 스택의 볼륨이나 네트워크를 `external`로 붙이는 것, 다른 스택이 쓰는 이미지 이름으로 빌드하는 것은 막지 않습니다. 서로 믿지 못하는 프로젝트라면 서버를 나누세요.
+
 ### 실패한 배포는 되돌립니다
 
 배포가 실패하면 반영했던 파일을 이전 배포본으로 되돌립니다(`파일 되돌림` 단계). 새 커밋이 더한 파일도 지워서, 배포 폴더는 늘 마지막으로 성공한 커밋과 같습니다.
@@ -934,9 +942,9 @@ cap_add = ["NET_BIND_SERVICE"]
 
 ### 서명 키와 계정
 
-- **새 서명 키는 OTP를 확인한 요청일 때만 바로 허락됩니다.** OTP를 켜지 않은 계정이 보낸 키는 대기 목록에 들어가고 `signer_pending` 알림이 옵니다. 서버에서 `sudo signet approve-signer <이름>`을 해야 그 키로 서명한 커밋이 배포됩니다. 모든 키를 서버에서 승인하려면 `[accounts] signer_requires = "approve"`를 적습니다.
+- **새 서명 키는 OTP를 확인한 요청일 때만 바로 허락됩니다.** OTP를 켜지 않은 계정이 보낸 키는 대기 목록에 들어가고 `signer_pending` 알림이 옵니다. 앱도 등록 화면에서 승인을 기다린다고 알려 줍니다. 서버에서 `sudo signet approve-signer <이름>`을 해야 그 키로 서명한 커밋이 배포됩니다. 모든 키를 서버에서 승인하려면 `[accounts] signer_requires = "approve"`를 적습니다.
 - **키를 빼려면** `sudo signet remove-signer <이름 또는 지문>`입니다. 뺀 키는 `/etc/signet/revoked_signers`에 올라가고, 허용 목록에 다시 들어가더라도 그 키의 서명은 받지 않습니다. 조회 토큰만 빼려면 `sudo signet revoke-token <기기>`, 지금 상태는 `signet list-signers`로 봅니다.
-- **스택 추가·제외는 OTP를 켠 계정만** 할 수 있습니다. 재배포 요청은 OTP 없이도 됩니다. 앱에서 제외할 수 있는 것은 앱으로 추가한 스택뿐이고, `projects.toml`에 적은 스택까지 앱에서 다루려면 `[remote_stacks] manage_all = true`를 적습니다.
+- **스택 추가·제외·재배포는 로그인한 계정이면 됩니다.** OTP는 켠 계정에만 묻습니다. 앱에서 제외할 수 있는 것은 앱으로 추가한 스택뿐이고, `projects.toml`에 적은 스택까지 앱에서 다루려면 `[remote_stacks] manage_all = true`를 적습니다.
 - **모든 커밋의 서명을 요구하려면** 스택에 `require_signed = "all"`을 적습니다. 기본은 끝 커밋만 봅니다. 끝 커밋에 서명한 사람이 그 안의 변경 전체를 보증한다는 뜻입니다. 남의 서명 없는 커밋을 병합하면 그 내용도 보증한 것이 됩니다.
 
 ### 로그인 시도

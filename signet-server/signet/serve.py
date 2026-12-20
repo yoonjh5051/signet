@@ -113,6 +113,15 @@ def otp_failed(name):
         return True, OTP_TRIES
 
 
+def key_allowed(key):
+    """이미 허용 목록에 있는 키인가(그러면 조회 토큰만 다시 받는 요청이다). 읽지 못하면 아니라고 본다."""
+    try:
+        with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
+            return any(key in ln.split() for ln in f if ln.strip() and not ln.startswith("#"))
+    except OSError:
+        return False
+
+
 def addr(text):
     """주소 문자열을 읽는다. IPv4 를 감싼 IPv6(::ffff:1.2.3.4)는 IPv4 로 본다. 주소가 아니면 None."""
     try:
@@ -361,10 +370,6 @@ class H(BaseHTTPRequestHandler):
             if not who:
                 self.close_connection = True
                 return self.send(401, {"error": "session_required"})
-            if not who[1] and path != "/stacks/redeploy":
-                # 스택을 더하고 빼는 일은 OTP 를 확인한 세션만 한다. 다시 배포해 달라는 요청은 누구나.
-                self.close_connection = True
-                return self.send(403, {"error": "otp_setup_required"})
         b = self.body()
         if b is None:
             self.close_connection = True
@@ -393,8 +398,13 @@ class H(BaseHTTPRequestHandler):
                       "ip": ip, "otp": got[1], "account": got[0], "at": at})
             except OSError:
                 return self.send(500, {"error": "unavailable"})
-            return self.send(202, {"status": "accepted", "principal": text("name"),
-                                   "fingerprint": fp, "token": token})
+            res = {"status": "accepted", "principal": text("name"), "fingerprint": fp, "token": token}
+            # 새 키가 서버의 승인을 기다리게 될 요청이면 앱에 미리 알려 준다(판단은 root 부품이 한다).
+            # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
+            if not key_allowed(m.group(2)) and accounts.signer_wait(
+                    got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"]):
+                res["approval"] = "pending"
+            return self.send(202, res)
 
         if path == "/session":
             got = self.login(acc, b)
