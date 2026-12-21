@@ -27,13 +27,15 @@ pub struct Shared {
     pub refresh: AtomicBool,
     /// 방금 등록한 키가 서버의 승인을 기다리는 중. 그동안은 401 을 받아도 30초마다 다시 묻는다.
     pub awaiting_approval: AtomicBool,
+    /// 주 창이 보이는지. 배포 기록은 화면에만 쓰이므로 창이 숨어 있으면 받지 않는다.
+    pub visible: AtomicBool,
 }
 
 impl Shared {
     pub fn new(base: String, cursor: Option<String>) -> Arc<Shared> {
         // 서버 주소가 없으면 토큰도 없다.
         let token = if base.is_empty() { None } else { cred::load_token(&base) };
-        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false) })
+        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false), visible: AtomicBool::new(false) })
     }
     /// 서버 주소를 바꾼다 (첫 실행 안내에서 입력받았을 때). 그 주소의 토큰을 다시 읽는다.
     pub fn set_base(&self, base: &str) {
@@ -51,6 +53,12 @@ impl Shared {
     }
     pub fn request_refresh(&self) {
         self.refresh.store(true, Ordering::SeqCst);
+    }
+    /// 주 창이 보이게 되면 곧바로 한 번 새로 받는다(숨어 있던 동안 받지 않은 배포 기록).
+    pub fn set_visible(&self, visible: bool) {
+        if !self.visible.swap(visible, Ordering::SeqCst) && visible {
+            self.request_refresh();
+        }
     }
     fn target(&self) -> (String, Option<String>, u64) {
         (self.base.lock().unwrap().clone(), self.token.lock().unwrap().clone(), self.generation.load(Ordering::SeqCst))
@@ -100,8 +108,11 @@ fn status_loop(shared: Arc<Shared>) {
                 post(Msg::Signers(s.signers));
                 post(Msg::PendingSigners(s.pending));
             }
-            if let Ok(d) = http::get_json::<DeployList>(&base, "/deploys?limit=50", &token, 20_000) {
-                post(Msg::Deploys(d.deploys));
+            // 서명 키 목록은 트레이의 경고(다른 기기의 키가 승인을 기다림)에도 쓰여 늘 받는다.
+            if shared.visible.load(Ordering::SeqCst) {
+                if let Ok(d) = http::get_json::<DeployList>(&base, "/deploys?limit=50", &token, 20_000) {
+                    post(Msg::Deploys(d.deploys));
+                }
             }
         }
         if unauthorized && shared.awaiting_approval.load(Ordering::SeqCst) {

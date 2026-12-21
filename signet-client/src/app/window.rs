@@ -95,6 +95,7 @@ impl App {
         if let Some(h) = self.hwnd(WinKind::Main) {
             win::show(h, true);
         }
+        self.net.set_visible(true);
         self.invalidate(WinKind::Main);
     }
 

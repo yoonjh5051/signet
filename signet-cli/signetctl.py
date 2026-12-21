@@ -11,7 +11,7 @@
         git 이 그 키로 커밋에 서명하게 하는 설정 명령을 보여 준다(직접 바꾸지는 않는다).
 
 표준 라이브러리만 쓴다. 비밀번호와 OTP 는 물어서 받고 어디에도 적지 않는다. 명령줄 인자로는 받지 않는다.
-조회 토큰은 읽기만 되는 값이고, 설정 파일(권한 600)에 둔다. 요청 형식은 docs/ops-api-spec.md 를 따른다.
+조회 토큰은 읽기만 되는 값이고, 주인만 읽는 설정 파일에 둔다. 요청 형식은 docs/ops-api-spec.md 를 따른다.
 """
 import argparse
 import calendar
@@ -79,18 +79,31 @@ def config_path():
     if os.environ.get("SIGNETCTL_CONFIG"):
         return os.environ["SIGNETCTL_CONFIG"]
     if os.name == "nt":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        # 토큰이 든 파일이라 다른 PC 로 따라가는 로밍 프로필(%APPDATA%)이 아니라 이 PC 의 폴더에 둔다.
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(base, "signetctl", "config.json")
 
 
+def legacy_config_path():
+    """0.13 전의 Windows 위치(%APPDATA%). 남아 있으면 읽고, 새로 저장할 때 지운다."""
+    if os.name != "nt" or os.environ.get("SIGNETCTL_CONFIG") or not os.environ.get("APPDATA"):
+        return None
+    return os.path.join(os.environ["APPDATA"], "signetctl", "config.json")
+
+
 def load_config():
-    try:
-        with open(config_path(), encoding="utf-8") as f:
-            cfg = json.load(f)
-    except (OSError, ValueError):
-        cfg = {}
+    cfg = {}
+    for path in (config_path(), legacy_config_path()):
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+            break
+        except (OSError, ValueError):
+            cfg = {}
     return cfg if isinstance(cfg, dict) else {}
 
 
@@ -110,6 +123,12 @@ def save_config(cfg):
         except OSError:
             pass
         raise
+    old = legacy_config_path()
+    if old and os.path.abspath(old) != os.path.abspath(path):
+        try:
+            os.unlink(old)          # 로밍 프로필에 남은 토큰
+        except OSError:
+            pass
 
 
 def check_base(url):
@@ -445,7 +464,8 @@ def cmd_enroll(a):
     cfg = {"server": base, "token": token, "name": a.name, "account": user, "key": key_path}
     save_config(cfg)
     print(f"등록 요청을 보냈습니다: {a.name} · {clean(got.get('fingerprint') or '')}")
-    print(f"조회 토큰을 {config_path()} 에 적었습니다(읽기만 되는 값, 권한 600).")
+    where = "이 사용자만 읽는 폴더" if os.name == "nt" else "권한 600"
+    print(f"조회 토큰을 {config_path()} 에 적었습니다(읽기만 되는 값, {where}).")
     if old.get("server") and old.get("server") != base:
         print(f"(전에 등록한 서버 {clean(old['server'])} 의 설정은 덮어썼습니다.)")
     if got.get("approval") == "pending":

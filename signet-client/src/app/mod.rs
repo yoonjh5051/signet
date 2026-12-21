@@ -134,6 +134,7 @@ pub enum Action {
     AutoLock(u32),
     ToggleSessionLock,
     ToggleSleepLock,
+    ToggleSilentSignNotify,
     ToggleNotifyInfo,
     ToggleAutostart,
     ToggleCloseToTray,
@@ -529,7 +530,12 @@ impl App {
         let mut settings = Settings::load();
         let mut state = State::load();
         // 빌드에 넣은 서버 주소로 고정한다. 예전에 다른 주소를 썼으면 그 서버의 사건 위치와 목록은 버린다.
+        // 그 서버의 조회 토큰도 지운다: 이 빌드로는 다시 쓸 수 없는데 자격 증명 관리자에 남는다.
+        let old_server = settings.server_url.clone();
         if settings.apply_server_lock() {
+            if !old_server.is_empty() {
+                signet::cred::delete_token(&old_server);
+            }
             state.cursor = None;
             state.events.clear();
             state.seen_event = None;

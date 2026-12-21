@@ -2,6 +2,22 @@
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(올리지 않는 파일)에 있다. 없으면 `.signet.env.example` 을 복사해 채운다.
 
+## 0-B. 과한 동작 점검에서 고친 것 (2026-12-21 저녁, 사용자 요청)
+
+앱과 명령줄 도구에서 필요보다 많이 하던 것을 고쳤다. 서버에서 나온 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절에 남겼다.
+
+- **창 없이 한 서명 알림.** 키가 풀려 있어 묻지 않고 서명하면 Windows 알림(저장소 폴더 이름 · 커밋 제목)을 띄운다. 같은 사용자의 다른 프로그램이 파이프로 서명을 받아 가도 알아채게 하려는 것이다. 설정의 잠금 묶음에 끄는 단추(`notify_silent_sign`, 기본 켜짐). 창이 떠 있었는지는 `on_sign_done` 에서 `self.prompt` 로 가린다.
+- **커밋·태그가 아닌 내용은 늘 묻는다.** `signlog::describe` 가 `Kind::Other` 로 읽은 내용은 풀려 있어도 서명 창을 띄운다(`pump_jobs`). git 이 평소에 보내는 것이 아니다.
+- **잠금 기본값은 그대로 두었다.** 검토는 자동 잠금 기본 켜기를 권했지만 3절 3번(부팅 뒤 첫 사용 때 한 번)이 사용자가 정한 것이라 바꾸지 않았다. 바꾸려면 사용자에게 먼저 묻는다.
+- **git 서명 설정 되돌리기.** "적용"이 처음 쓸 때 네 값(`gpg.format`, `user.signingkey`, `commit.gpgsign`, `tag.gpgsign`)의 이전 값을 `settings.git.signing_before` 에 적어 두고, "제거"가 그 값으로 되돌린다. 기록이 없으면(0.13 전에 적용) 전처럼 지운다. 다른 서명 방식(OpenPGP 등)을 쓰던 사람이 제거하면 원래 설정이 돌아온다.
+- **파이프 상한.** 한 번에 붙드는 연결은 16개(`ipc::MAX_CONNECTIONS`). 넘으면 바로 오류로 답하고 닫는다. 서명할 내용은 8 MiB 까지만 읽는다(`signing::read_limited`). 승인 서명의 임시 파일도 `create_new` 로 만든다.
+- **배포 기록은 창이 보일 때만.** `/deploys` 는 화면에만 쓰여 창이 숨어 있으면 받지 않는다(`net::Shared::visible`, 창을 열면 바로 새로 받는다). `/status`, `/signers` 는 트레이 경고에 쓰여 그대로 받는다.
+- **서명 기록 상한.** `sign-log.jsonl` 은 읽을 때 5000건이 넘으면 최근 5000건만 남긴다.
+- **남는 토큰.** 빌드에 넣은 서버 주소가 바뀌면 예전 서버의 조회 토큰을 자격 증명 관리자에서 지운다.
+- **명령줄 도구.** Windows 에서 설정(토큰)을 로밍 프로필(`%APPDATA%`)이 아니라 `%LOCALAPPDATA%` 에 둔다. 예전 파일은 읽고, 다시 저장할 때 지운다. Windows 에서 "권한 600" 이라고 찍던 것을 고쳤다.
+- **시험.** `signing::tests::sign_copy_signs_what_was_read`(실제 ssh-keygen, 임시 키), `settings::tests::defaults`(새 항목의 기본값), 명령줄 도구 `test_windows_config_stays_on_this_pc`.
+- **지우는 순서.** 앱을 지울 때 쓸 정리 기능은 만들지 않고 README 보안 메모에 순서를 적었다(git 연동 끄기 → 서명 설정 제거 → 폴더와 자격 증명 지우기). 순서를 어기면 git 이 없는 `signet-sign.exe` 를 불러 서명이 실패한다(안전한 쪽으로 실패한다).
+
 ## 0-A. 앱에서 더한 것 (2026-12-21 오후, 사용자 요청)
 
 0-0 절을 넣은 뒤 사용자가 차례로 요청해 넣은 것이다. 자세한 사용법은 README.

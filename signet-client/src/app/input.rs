@@ -94,6 +94,7 @@ impl App {
 
     /// 주기적으로 불린다: 자동 잠금, 지난 시간 표시 갱신.
     pub fn tick(&mut self) {
+        self.net.set_visible(self.main_visible());
         let m = self.settings.auto_lock_minutes as i64;
         if m > 0 && self.unlocked() && !self.signing && now_unix() - self.last_use >= m * 60 {
             self.lock();

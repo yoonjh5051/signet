@@ -66,7 +66,7 @@ python3 signet-cli/signetctl.py approve shop                # 기다리는 커�
 
 | 것 | 곳 |
 |---|---|
-| 서버 주소, 조회 토큰, 기기 이름, 계정 아이디 | `~/.config/signetctl/config.json` (권한 600. Windows에서는 `%APPDATA%\signetctl`) |
+| 서버 주소, 조회 토큰, 기기 이름, 계정 아이디 | `~/.config/signetctl/config.json` (권한 600. Windows에서는 이 PC에만 있는 `%LOCALAPPDATA%\signetctl`. 예전 위치 `%APPDATA%\signetctl`의 파일은 읽고, 다시 저장할 때 지웁니다) |
 | 비밀번호, OTP 코드 | 두지 않습니다. 물어서 받고, 요청을 보낸 뒤 버립니다. 명령줄 인자로는 받지 않습니다 |
 | 로그인 세션 | 두지 않습니다. 명령 하나가 끝나면 서버에 닫아 달라고 합니다 |
 

@@ -99,7 +99,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
 
     // 보안
     y = section_title(ui, x, y, w, "잠금");
-    set_card(ui, x, y, w, 3);
+    set_card(ui, x, y, w, 4);
     let row = set_row(ui, x, y, w, 292.0, "자동 잠금", "마지막 서명 뒤 이 시간이 지나면 잠급니다");
     let lock = app.settings.auto_lock_minutes;
     let opts = [(0, "안 함"), (5, "5분"), (15, "15분"), (60, "1시간"), (240, "4시간")].map(|(m, label)| (label, lock == m, Action::AutoLock(m)));
@@ -110,6 +110,9 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     y += SET_ROW;
     let row = set_row(ui, x, y, w, 60.0, "절전에 들어가면 잠금", "PC가 절전 모드로 들어갈 때 함께 잠급니다");
     ui.toggle(row.right() - 58.0, y + 20.0, app.settings.lock_on_sleep, Action::ToggleSleepLock);
+    y += SET_ROW;
+    let row = set_row(ui, x, y, w, 60.0, "창 없이 서명하면 알림", "키가 풀려 있어 묻지 않고 서명할 때마다 알립니다");
+    ui.toggle(row.right() - 58.0, y + 20.0, app.settings.notify_silent_sign, Action::ToggleSilentSignNotify);
     y += SET_ROW + 26.0;
 
     y = deps_section(ui, app, x, y, w);

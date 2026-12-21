@@ -117,7 +117,7 @@ pub fn start_pipe(vault: Arc<Vault>, key_path: Arc<Mutex<String>>) -> std::io::R
                 return Response::Denied { message: format!("Signet 키로는 git 서명만 합니다 (요청한 네임스페이스: {})", sa.namespace) };
             }
             let cwd = PathBuf::from(cwd);
-            let buf = match std::fs::read(&sa.file) {
+            let buf = match read_limited(&sa.file) {
                 Ok(b) => b,
                 Err(e) => return Response::Error { message: format!("서명할 내용을 읽지 못했습니다: {e}") },
             };
@@ -171,6 +171,20 @@ pub fn run_sign(job: Box<SignJob>, secret: Secret, vault: Arc<Vault>) {
     });
 }
 
+/// git 이 서명하라고 넘긴 파일을 읽는다. 커밋·태그 개체는 크지 않으므로 큰 파일은 받지 않는다
+/// (다른 프로그램이 아주 큰 파일을 넘겨 메모리를 채우지 못하게).
+fn read_limited(path: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)?.take(MAX_SIGN_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_SIGN_BYTES {
+        return Err(std::io::Error::other(format!("{} MiB 보다 큽니다", MAX_SIGN_BYTES >> 20)));
+    }
+    Ok(buf)
+}
+
+const MAX_SIGN_BYTES: u64 = 8 << 20;
+
 /// 읽어 둔 내용(`job.buf`)을 이 앱이 만든 임시 파일에 적어 서명하고, 서명을 git 이 기다리는 `<파일>.sig` 에 옮겨 적는다.
 ///
 /// git 이 준 파일을 서명할 때 다시 읽지 않는다. 그 사이에 파일이 바뀌어도 서명 창에 보인 내용,
@@ -202,7 +216,13 @@ pub fn run_approve(key: String, payload: String, secret: Secret, vault: Arc<Vaul
         let file = dir.join(format!("signet-approve-{}.txt", random_hex(8)));
         let sig = PathBuf::from(format!("{}.sig", file.display()));
         let result = (|| -> Result<String, (String, bool)> {
-            std::fs::write(&file, payload.as_bytes()).map_err(|e| (format!("임시 파일을 만들지 못했습니다: {e}"), false))?;
+            // 새 파일로만 만든다(같은 이름을 미리 놓아 둔 것을 따라가지 않는다).
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .and_then(|mut f| f.write_all(payload.as_bytes()))
+                .map_err(|e| (format!("임시 파일을 만들지 못했습니다: {e}"), false))?;
             let args = ["-Y", "sign", "-f", &sshkey::priv_path(&key), "-n", signet::api::APPROVE_NAMESPACE, &file.to_string_lossy()].map(str::to_string);
             let nonce = vault.issue(secret.duplicate(), 1);
             let out = sshkey::sign(&args, &dir, &nonce);

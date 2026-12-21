@@ -161,7 +161,7 @@ class CliTest(unittest.TestCase):
         self.addCleanup(self.srv.shutdown)
         self.base = f"http://127.0.0.1:{self.srv.server_port}/ops/v1"
         self.cfg = os.path.join(self.tmp.name, "cfg", "config.json")
-        saved = {k: os.environ.get(k) for k in ("SIGNETCTL_CONFIG", "SIGNET_SERVER", "SIGNET_TOKEN")}
+        saved = {k: os.environ.get(k) for k in ("SIGNETCTL_CONFIG", "SIGNET_SERVER", "SIGNET_TOKEN", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")}
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in saved.items()])
         os.environ["SIGNETCTL_CONFIG"] = self.cfg
         os.environ.pop("SIGNET_SERVER", None)
@@ -384,6 +384,26 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.run_cli("reject", "shop", "-y")[0], 0)
         self.assertEqual(self.posts("/deploys/approve")[1]["body"]["action"], "reject")
         self.assertEqual(self.run_cli("approve", "nope", "-y")[0], 1)
+
+    def test_windows_config_stays_on_this_pc(self):
+        """Windows 에서는 로밍 프로필(%APPDATA%)이 아니라 %LOCALAPPDATA% 에 둔다. 예전 위치의 파일은 읽고, 저장할 때 지운다."""
+        os.environ.pop("SIGNETCTL_CONFIG")
+        os.environ["APPDATA"] = os.path.join(self.tmp.name, "roaming")
+        os.environ["LOCALAPPDATA"] = os.path.join(self.tmp.name, "local")
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp.name, "xdg")
+        orig = cli.os.name
+        cli.os.name = "nt"
+        try:
+            self.assertEqual(cli.config_path(), os.path.join(self.tmp.name, "local", "signetctl", "config.json"))
+            old = cli.legacy_config_path()
+            os.makedirs(os.path.dirname(old))
+            write(old, json.dumps({"server": self.base, "token": TOKEN}))
+            self.assertEqual(cli.load_config()["token"], TOKEN)          # 예전 위치를 읽는다
+            cli.save_config(cli.load_config())
+            self.assertFalse(os.path.exists(old))                       # 로밍 프로필에 남기지 않는다
+            self.assertEqual(cli.load_config()["token"], TOKEN)
+        finally:
+            cli.os.name = orig
 
     def test_git_config_only_prints(self):
         self.enrolled()
