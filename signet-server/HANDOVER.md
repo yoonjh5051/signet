@@ -4,7 +4,7 @@
 
 ## 0. 이 문서
 
-서버 쪽에서 정해 두고 지키는 것, 그 까닭, 남은 위험과 남은 일, 하지 않기로 한 것을 적는다. 지금 코드(`VERSION` 0.14.0) 기준이다.
+서버 쪽에서 정해 두고 지키는 것, 그 까닭, 남은 위험과 남은 일, 하지 않기로 한 것을 적는다. 지금 코드(`VERSION` 0.14.1) 기준이다.
 
 - 무엇이 언제 왜 바뀌었는지는 [../CHANGELOG.md](../CHANGELOG.md), 기존 서버에서 손볼 것은 [UPGRADING.md](UPGRADING.md), 창구의 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)에 있다. 여기에 옮겨 적지 않는다.
 - 먼저 읽을 것: [README.md](README.md)의 "보안 설정"과 "보안 설계", 명세, [../signet-client/HANDOVER.md](../signet-client/HANDOVER.md).
@@ -72,11 +72,6 @@
 - GitHub 토큰 권한 점검(`common.gh_audit`)은 알리기만 하고 과한 토큰도 계속 쓴다. 판별은 빈 쓰기 요청의 응답 코드(403이면 권한 없음)에 기대므로, GitHub가 검사 순서를 바꾸면 `GH_WRITE_PROBES`를 다시 맞춘다.
 
 ## 4. 남은 일
-
-**고칠 것 (Linux에서 구현하고 시험한다)**
-
-- 키 등록 응답의 첫 키 예측이 대기 중인 키를 보지 않는다. 창구의 `serve.any_signer()`는 `allowed_signers`와 `revoked_signers`만 읽고, `POST /signers` 응답은 이 값으로 `approval: "pending"`을 붙일지 정한다. root 부품의 첫 키 판단(`enroll.apply`의 `first`)은 허용된 키, 대기 중인 키(`pending()`), 폐기한 키가 모두 없어야 한다. 그래서 대기 중인 키만 있는 서버에서 `admin`이 키를 보내면 응답에는 `pending`이 없는데 실제로는 대기 목록에 들어가고, 앱은 승인을 기다린다는 것을 알리지 못한다. 고칠 것: `any_signer()`가 `state/signers.json`의 `pending`도 본다. `pending_signers.json`은 root 600이라 창구가 읽지 못하지만, `enroll.publish`가 같은 목록을 `state/signers.json`(root:`signet-ops` 640)에 쓰고 `collect`도 그 값을 남긴다. 그 파일을 읽지 못하거나 깨졌으면 첫 키라고 보지 말고 `pending`을 붙인다(첫 키가 아니라고 말하는 쪽이 안전하다). 시험: `test_accounts.py`에 허용·폐기 키 없이 `signers.json`의 `pending`에만 한 줄이 있는 서버를 만들고, OTP를 확인한 `admin` 세션의 `POST /signers` 응답에 `approval: "pending"`이 붙는지, `signers.json`이 없을 때도 붙는지 본다.
-- `[ops] web_require_otp`를 root 부품이 다시 보지 않는다. 창구의 `serve.require_otp()`는 `settings.json`에 `require_otp`가 없으면 `[ops] web_require_otp`를 쓰고, 이 값은 웹뿐 아니라 앱의 세션과 키 등록에도 걸린다. `enroll.authorize`는 `accts.site_settings(c.ETC)`만 읽으므로, `web_require_otp`로만 켠 서버에서는 `admin`이 아닌 계정의 OTP 확인을 창구만 한다. 명세의 "OTP 필수"(root 부품도 다시 본다)와 어긋난다. 고칠 것: `accounts`에 `settings.json` 값이 있으면 그것, 없으면 `projects.toml`의 `[ops] web_require_otp is True`를 돌려주는 함수를 하나 두고(지금의 `accounts.settings`를 넓혀도 된다), `serve.require_otp()`와 `enroll.authorize`가 둘 다 그것을 쓴다. 창구는 지금처럼 시작할 때 읽은 `[ops]` 값을 넘기고, root 부품은 `c.load_config()`에서 읽는다. 시험: `test_enroll.py`에 `settings.json` 없이 `[ops] web_require_otp = true`인 설정에서 `otp`가 `true`가 아닌 `deployer` 요청을 `authorize`가 거절하는지, `settings.json`의 `require_otp = false`가 있으면 받는지 본다. 고친 뒤 README "signet에 계정 만들기"의 root 부품 관련 단서를 지운다.
 
 **확인할 것**
 

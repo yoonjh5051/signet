@@ -53,9 +53,9 @@ DEV_DAYS = 30
 #    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
 GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
 def require_otp():
-    """서버 전체가 OTP 필수인가. 웹 설정에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp."""
-    v = accounts.site_settings(c.ETC).get("require_otp")
-    return WEB["require_otp"] if v is None else v
+    """서버 전체가 OTP 필수인가. 앱에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp(시작할 때 읽은 값).
+    root 부품(enroll.authorize)도 같은 함수(accounts.require_otp)로 본다."""
+    return accounts.require_otp(c.ETC, WEB["require_otp"])
 
 
 def otp_due(role):
@@ -183,8 +183,15 @@ def reset_needs_signature(name, acc):
 
 
 def any_signer():
-    """허용했거나 폐기한 서명 키가 하나라도 있는가(그러면 첫 키가 아니다). 판단은 root 부품이 한다.
-    여기서는 앱에 미리 알려 주려고 본다."""
+    """허용했거나 폐기했거나 승인을 기다리는 서명 키가 하나라도 있는가(그러면 첫 키가 아니다).
+    판단은 root 부품(enroll.apply 의 first)이 한다. 여기서는 앱에 미리 알려 주려고 본다.
+
+    대기 중인 키는 root 만 읽는 pending_signers.json 대신 root 부품이 내보낸 state/signers.json 의
+    pending 으로 본다. 그 파일을 읽지 못하거나 깨졌으면 첫 키가 아니라고 본다(승인 대기를 알리는 쪽이 안전하다).
+    """
+    sg = read_json("signers.json")
+    if not (isinstance(sg, dict) and isinstance(sg.get("pending", []), list)) or sg.get("pending"):
+        return True
     for fn in ("allowed_signers", "revoked_signers"):
         try:
             with open(f"{c.ETC}/{fn}", encoding="utf-8") as f:

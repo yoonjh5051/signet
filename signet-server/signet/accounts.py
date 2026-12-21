@@ -235,6 +235,28 @@ def settings(etc="/etc/signet"):
     return {"require_otp": site_settings(etc).get("require_otp")}
 
 
+def require_otp(etc="/etc/signet", ops_value=None):
+    """서버 전체가 OTP 필수인가. settings.json 에 고른 값이 있으면 그것, 없으면 [ops] web_require_otp.
+
+    창구와 root 부품이 둘 다 이것으로 본다. ops_value: 이미 읽어 둔 [ops] web_require_otp 값(창구는 시작할 때
+    읽은 값을 넘긴다). None 이면 etc/projects.toml 에서 읽는다. 그 파일이 없으면 꺼짐, 있는데 읽지 못하면 켜짐으로 본다.
+    """
+    v = site_settings(etc).get("require_otp")
+    if v is not None:
+        return v
+    if ops_value is None:
+        import tomllib
+        try:
+            with open(f"{etc}/projects.toml", "rb") as f:
+                ops = tomllib.load(f).get("ops")
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            return True
+        ops_value = isinstance(ops, dict) and ops.get("web_require_otp") is True
+    return ops_value is True
+
+
 def site_settings(etc="/etc/signet"):
     """웹 설정 탭에서 고른 값(root 부품이 settings.json 에 쓴다). 아는 키와 값만 읽는다."""
     try:
