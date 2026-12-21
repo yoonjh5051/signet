@@ -213,6 +213,7 @@ impl App {
             Msg::ManageSession(r) => self.on_manage_session(r),
             Msg::ManageData { what, result } => self.on_manage_data(what, result),
             Msg::ManagePosted { op, result } => self.on_manage_posted(op, result),
+            Msg::ManageHashed { op, body, result } => self.on_manage_hashed(op, body, result),
             Msg::ManageRepos(r) => self.on_manage_repos(r),
             Msg::ApproveSigned { result, wrong_pass, secret } => self.on_approve_signed(result, wrong_pass, secret),
             Msg::Deploys(d) => self.deploys = d,

@@ -77,7 +77,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
     // 스택에 보내는 요청. 실패했거나 건너뛴 마지막 커밋은 한 번 더 시도하게 할 수 있다(서명 때문에 거부된 것은 아니다).
     // 일시정지·재개·되돌리기는 0.10 서버부터 받는다. 배포하는 스택(enforce)에만 뜻이 있다.
     let mut bx = x;
-    if app.remote_stacks().is_some() && !s.deploying && s.last_deploy.as_ref().is_some_and(|d| matches!(d.result, DeployResult::Failed | DeployResult::Skipped)) {
+    if app.can_redeploy() && !s.deploying && s.last_deploy.as_ref().is_some_and(|d| matches!(d.result, DeployResult::Failed | DeployResult::Skipped)) {
         bx += ui.button_auto(bx, y - 6.0, "재배포…", Btn::Secondary, Action::StackRedeployOpen(s.name.clone()), true) + 8.0;
     }
     if controls && s.mode == Mode::Enforce {

@@ -590,8 +590,13 @@ fn accounts_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     let h = 80.0 + fields_h + 4.0 + 32.0 + 24.0;
     let card = Rect::new(x, y, w, h);
     card_bg(ui, card, t.border);
-    let sub = if full { "계정 수가 최대입니다. 쓰지 않는 계정을 지운 뒤 추가하세요" } else { "만든 뒤 아이디와 비밀번호를 따로 알려 줍니다" };
-    let mut fy = card_head(ui, card, glyph::ADD, Tone::Neutral, "계정 추가", sub, None);
+    let blocker = app.approve_blocker().err();
+    let sub = match (&blocker, full) {
+        (_, true) => "계정 수가 최대입니다. 쓰지 않는 계정을 지운 뒤 추가하세요".to_string(),
+        (Some(why), _) => format!("이 PC의 키로 승인해야 만들 수 있습니다. {why}"),
+        (None, _) => "이 PC의 키로 승인합니다. 만든 뒤 아이디와 비밀번호를 따로 알려 줍니다".to_string(),
+    };
+    let mut fy = card_head(ui, card, glyph::ADD, Tone::Neutral, "계정 추가", &sub, None);
     let (ix, iw) = (x + 22.0, w - 44.0);
     if two {
         let half = (iw - 16.0) / 2.0;
@@ -605,8 +610,10 @@ fn accounts_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     ui.text(Rect::new(ix + 2.0, fy, 60.0, 32.0), "역할", font(12.0).semibold(), t.text2);
     let opts = ROLES.map(|r| (role_label(r), mg.add_role == Some(r), ma(MAct::AddRole(r))));
     segmented(ui, ix + 48.0 + 3.0 * 96.0 + 6.0, fy, 96.0, &opts);
-    let bw = ui.measure("계정 추가", font(13.0).semibold()) + 40.0;
-    ui.button(Rect::new(x + w - 22.0 - bw, fy, bw, 32.0), "계정 추가", Btn::Primary, go(Op::Account { op: "add", name: String::new(), role: None }), !busy && !full);
+    let adding = matches!(mg.sending, Some(Op::Account { op: "add", .. }));
+    let label = if adding { "준비하는 중…" } else { "계정 추가 (승인)" };
+    let bw = ui.measure(label, font(13.0).semibold()) + 40.0;
+    ui.button(Rect::new(x + w - 22.0 - bw, fy, bw, 32.0), label, Btn::Primary, go(Op::Account { op: "add", name: String::new(), role: None }), !busy && !full && blocker.is_none());
     card.bottom() + 26.0
 }
 
@@ -635,7 +642,7 @@ fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, px: f32, y: f32, pw: f
     } else {
         let opts = ROLES.map(|r| (role_label(r), role == r, go(Op::Account { op: "role", name: a.name.clone(), role: Some(r.to_string()) })));
         segmented(ui, cx + 3.0 * 96.0 + 6.0, ry + 12.0, 96.0, &opts);
-        note(ui, cx + 3.0 * 96.0 + 20.0, ry, cw - 3.0 * 96.0 - 20.0, "관리자는 계정·키·GitHub·설정을 관리합니다");
+        note(ui, cx + 3.0 * 96.0 + 20.0, ry, cw - 3.0 * 96.0 - 20.0, "관리자로 올릴 때는 키로 승인");
     }
     ry += PANEL_ROW;
     ui.hline(lx, ry, pw - 36.0, t.border);
@@ -685,21 +692,31 @@ fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, px: f32, y: f32, pw: f
     }
     ui.hline(lx, ry, pw - 36.0, t.border);
 
-    // 비밀번호 재설정
+    // 비밀번호 재설정. 자기 계정은 서버가 받지 않는다(400 self): 내 계정 탭에서 바꾼다.
     label(ui, ry, "비밀번호 재설정");
-    let fw = (cw - 110.0).min(260.0);
-    ui.field(Rect::new(cx, ry + 9.0, fw, 38.0), EditId::MAcctPass, false);
-    let bw = ui.button_auto(cx + fw + 8.0, ry + 12.0, "바꾸기", Btn::Secondary, go(Op::Account { op: "passwd", name: a.name.clone(), role: None }), !busy);
-    note(ui, cx + fw + 8.0 + bw + 14.0, ry, (cw - fw - bw - 30.0).max(0.0), "10자 이상");
+    let protected = app.account_protected(&a.name);
+    if a.me {
+        note(ui, cx, ry, cw, "자기 비밀번호는 내 계정 탭에서 바꿉니다");
+    } else {
+        let fw = (cw - 110.0).min(260.0);
+        ui.field(Rect::new(cx, ry + 9.0, fw, 38.0), EditId::MAcctPass, false);
+        let hashing = matches!(&mg.sending, Some(Op::Account { op: "passwd", .. }));
+        let bw = ui.button_auto(cx + fw + 8.0, ry + 12.0, if hashing { "준비하는 중…" } else { "바꾸기" }, Btn::Secondary, go(Op::Account { op: "passwd", name: a.name.clone(), role: None }), !busy);
+        note(ui, cx + fw + 8.0 + bw + 14.0, ry, (cw - fw - bw - 30.0).max(0.0), if protected { "10자 이상 · 이 PC의 키로 승인" } else { "10자 이상" });
+    }
     ry += PANEL_ROW;
     ui.hline(lx, ry, pw - 36.0, t.border);
 
-    // OTP 해제 · 삭제
+    // OTP 해제 · 삭제. 자기 계정에는 내놓지 않는다.
     label(ui, ry, "그 밖");
-    let w1 = ui.button_auto(cx, ry + 12.0, "OTP 해제", Btn::Secondary, go(Op::Account { op: "clear_otp", name: a.name.clone(), role: None }), !busy && a.otp);
-    let w2 = ui.button_auto(cx + w1 + 8.0, ry + 12.0, "계정 삭제", Btn::Secondary, go(Op::Account { op: "remove", name: a.name.clone(), role: None }), !busy && !a.me);
-    let hint = if a.me { "자기 계정은 지울 수 없습니다" } else { "지워도 그 계정으로 등록한 서명 키는 남습니다" };
-    note(ui, cx + w1 + w2 + 30.0, ry, (cw - w1 - w2 - 30.0).max(0.0), hint);
+    if a.me {
+        note(ui, cx, ry, cw, "자기 계정은 OTP를 해제하거나 지울 수 없습니다");
+    } else {
+        let w1 = ui.button_auto(cx, ry + 12.0, "OTP 해제", Btn::Secondary, go(Op::Account { op: "clear_otp", name: a.name.clone(), role: None }), !busy && a.otp);
+        let w2 = ui.button_auto(cx + w1 + 8.0, ry + 12.0, "계정 삭제", Btn::Secondary, go(Op::Account { op: "remove", name: a.name.clone(), role: None }), !busy);
+        let hint = if protected { "OTP 해제는 이 PC의 키로 승인합니다. 지워도 서명 키는 남습니다" } else { "지워도 그 계정으로 등록한 서명 키는 남습니다" };
+        note(ui, cx + w1 + w2 + 30.0, ry, (cw - w1 - w2 - 30.0).max(0.0), hint);
+    }
     panel.bottom()
 }
 
@@ -821,20 +838,19 @@ fn server_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     };
     let blocker = app.approve_blocker().err();
     y = section_title(ui, x, y, w, "보안");
-    set_card(ui, x, y, w, 2);
-    for (key, on, desc_on, desc_off) in [
-        ("signer_approval", s.signer_approval, "켜짐. 새 서명 키는 관리자가 승인해야 등록됩니다", "꺼짐. OTP를 확인한 서명 키는 승인 없이 등록됩니다"),
-        ("require_otp", s.require_otp, "켜짐. OTP 없는 계정은 로그인할 수 없습니다", "꺼짐. 비밀번호만으로도 로그인됩니다"),
-    ] {
-        let row = set_row(ui, x, y, w, 60.0, setting_label(key), if on { desc_on } else { desc_off });
-        ui.toggle(row.right() - 58.0, y + 20.0, on, go(Op::Setting { key, value: !on }));
-        y += SET_ROW;
-    }
+    // "서명 키 등록 시 관리자 승인"은 서버 0.13 부터 늘 켜져 있고 끌 수 없어 보이지 않는다.
+    set_card(ui, x, y, w, 1);
+    let (key, on) = ("require_otp", s.require_otp);
+    let desc = if on { "켜짐. OTP 없는 계정은 로그인할 수 없습니다" } else { "꺼짐. 비밀번호만으로도 로그인됩니다" };
+    let row = set_row(ui, x, y, w, 60.0, setting_label(key), desc);
+    ui.toggle(row.right() - 58.0, y + 20.0, on, go(Op::Setting { key, value: !on }));
+    y += SET_ROW;
     y += 14.0;
     let note = match blocker {
         Some(why) => format!("끄는 것(느슨하게 바꾸는 것)은 이 PC의 키로 승인해야 합니다. {why}"),
         None => "끄는 것(느슨하게 바꾸는 것)은 이 PC의 키로 승인합니다. 켜는 것은 승인 없이 됩니다.".to_string(),
     };
+    let note = format!("{note} 새 서명 키는 늘 이미 허용된 키의 승인으로 들어갑니다.");
     y += ui.text_wrap(x + 2.0, y, w - 4.0, &note, font(12.0), ui.t.text3);
     let _ = mg.busy();
     y + 26.0

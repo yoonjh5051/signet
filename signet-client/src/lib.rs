@@ -7,6 +7,7 @@ pub mod git;
 pub mod http;
 pub mod ipc;
 pub mod paths;
+pub mod pwhash;
 pub mod settings;
 pub mod signlog;
 pub mod sshkey;

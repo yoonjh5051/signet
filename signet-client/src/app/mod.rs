@@ -212,6 +212,8 @@ pub enum Msg {
     ManageSession(net::SessionResult),
     ManageData { what: net::ManageGet, result: Result<net::ManageData, String> },
     ManagePosted { op: crate::manage::Op, result: net::ManagePost },
+    /// 계정 만들기·비밀번호 재설정에 넣을 scrypt 기록을 다 계산했다.
+    ManageHashed { op: crate::manage::Op, body: serde_json::Value, result: Result<signet::pwhash::PwRecord, String> },
     ManageRepos(Result<Vec<String>, String>),
     /// 승인을 기다리는 다른 PC 의 키 (`GET /signers` 의 `pending[]`).
     PendingSigners(Vec<PendingSigner>),
@@ -319,6 +321,8 @@ pub enum EnrollPhase {
     /// 같은 이름의 기기가 있다. 덮어쓸지 이름을 바꿀지 고른다.
     ConfirmReplace,
     Sending,
+    /// 이미 허용된 키라서 토큰을 다시 받는 승인에 이 키로 서명하는 중 (v0.13).
+    Signing,
     /// 접수됐고, 서버 목록에 보이기를 기다린다.
     Waiting,
     Done { visible: bool },
@@ -347,6 +351,10 @@ pub struct Onboard {
     pub git_signing: bool,
     /// 서버 주소가 정해져 있지 않아 등록 단계에서 먼저 묻는다.
     pub ask_server: bool,
+    /// 이 키가 서버에 이미 허용돼 있어 토큰만 다시 받는다 (v0.13). 승인에 적을 서버 식별자.
+    pub renew_server: Option<String>,
+    /// 그 등록에 붙일 `token_renew` 승인과 서명한 때. 기한(5분)이 지나기 전에만 쓴다.
+    pub renew_approval: Option<(serde_json::Value, i64)>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -473,6 +481,8 @@ pub struct Alert {
     pub detail: String,
     /// "알림 보기"를 누르면 갈 화면. 없으면 알림 화면.
     pub nav: Option<View>,
+    /// `nav` 가 관리 화면일 때 열 탭.
+    pub tab: Option<crate::manage::Tab>,
 }
 
 pub struct App {

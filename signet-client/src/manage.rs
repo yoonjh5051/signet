@@ -4,11 +4,15 @@
 //! - 관리 세션(`POST /session`)은 이 화면에 있는 동안 메모리에만 둔다. 다른 화면으로 옮기면 끝낸다.
 //! - 쓰기는 전부 `202` 로 접수되고 결과는 사건으로 온다. 관리 사건은 admin 에게만 보이므로,
 //!   누구나 하는 일(내 비밀번호, 내 OTP)은 접수로 끝내고, admin 의 일은 사건을 기다린다.
-//! - 믿는 범위를 넓히는 일(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기)은 이 PC 의 서명 키로
-//!   서명한 승인을 붙인다. 서명 창에 무엇을 승인하는지 보이고, 매번 키 암호를 묻는다.
+//! - 믿는 범위를 넓히거나 무언가를 내주는 일(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기, 계정 만들기,
+//!   admin 으로 올리기, 다른 admin·승인자의 재설정)은 이 PC 의 서명 키로 서명한 승인을 붙인다 (서버 0.13).
+//!   서명 창에 무엇을 승인하는지 보이고, 매번 키 암호를 묻는다.
+//! - 계정 만들기와 비밀번호 재설정은 비밀번호를 보내지 않고 앱이 계산한 scrypt 기록(`pw`)을 보낸다.
+//!   승인이 그 해시에 묶이기 때문이다 (`signet::pwhash`).
 
 use serde_json::{json, Value};
 use signet::api::{self, AccountList, Event, ManageMe, ManageSettings, OtpBegin};
+use signet::pwhash::{self, PwRecord};
 use signet::util::{iso_utc, now_unix, random_hex, Secret};
 
 use crate::app::{Alert, App, EditId, View, WinKind};
@@ -117,12 +121,24 @@ impl Op {
         })
     }
 
+    /// 비밀번호를 앱에서 scrypt 로 계산해 `pw` 로 보내는 일 (계정 만들기, 비밀번호 재설정).
+    pub fn hashes_password(&self) -> bool {
+        matches!(self, Op::Account { op: "add" | "passwd", .. })
+    }
+
     /// 서명한 승인이 필요한 일이면 `(action, target)` (명세 6.14 의 표).
-    pub fn approval(&self) -> Option<(&'static str, String)> {
+    /// `protected` 는 대상 계정이 admin 이거나 어느 스택의 승인자인지(재설정에만 쓴다).
+    /// `pw` 는 계정 만들기·재설정에서 보낼 scrypt 기록이다. 승인이 그 해시 앞 16자에 묶인다.
+    pub fn approval(&self, protected: bool, pw: Option<&str>) -> Option<(&'static str, String)> {
+        let pw = pw.unwrap_or("");
         match self {
             Op::SignerApprove { fp, .. } => Some(("signer_approve", fp.clone())),
             Op::OwnerAdd(o) => Some(("owner_add", o.clone())),
             Op::Setting { key, value: false } => Some(("setting_off", key.to_string())),
+            Op::Account { op: "add", name, role } => Some(("account_add", format!("{name}:{}:{pw}", role.as_deref().unwrap_or("")))),
+            Op::Account { op: "role", name, role } if role.as_deref() == Some("admin") => Some(("account_admin", name.clone())),
+            Op::Account { op: "passwd", name, .. } if protected => Some(("account_reset", format!("passwd:{name}:{pw}"))),
+            Op::Account { op: "clear_otp", name, .. } if protected => Some(("account_reset", format!("clear_otp:{name}"))),
             _ => None,
         }
     }
@@ -188,15 +204,40 @@ pub enum NoticeKind {
     Error,
 }
 
+/// 승인에 서명한 뒤 할 일.
+pub enum ApproveFor {
+    /// 관리 요청에 붙여 보낸다.
+    Manage { op: Op, body: Value },
+    /// 이미 허용된 이 키로 조회 토큰을 다시 받는다 (등록 화면, `token_renew`).
+    Renew,
+}
+
 /// 서명한 승인을 기다리는 요청. 서명 창이 이것을 들고 있다.
 pub struct ApproveJob {
-    pub op: Op,
-    body: Value,
+    pub purpose: ApproveFor,
     pub payload: String,
     /// 서명 창에 적는 말: 무엇을, 무엇에, 어느 서버에.
     pub what: String,
     pub target: String,
     pub server: String,
+}
+
+impl ApproveJob {
+    /// 오류 알림 앞에 붙이는 이름.
+    pub fn label(&self) -> String {
+        match &self.purpose {
+            ApproveFor::Manage { op, .. } => op.label(),
+            ApproveFor::Renew => "토큰 다시 받기".into(),
+        }
+    }
+
+    /// 서명 창의 제목.
+    pub fn title(&self) -> &'static str {
+        match self.purpose {
+            ApproveFor::Manage { .. } => "관리 요청을 승인합니다",
+            ApproveFor::Renew => "이 키로 토큰을 다시 받습니다",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -510,17 +551,18 @@ impl App {
                 if name.is_empty() {
                     return Err("계정 이름을 입력하세요.".into());
                 }
-                if pw.chars().count() < 10 {
+                if pw.chars().count() < pwhash::MIN_CHARS {
                     return Err("비밀번호는 10자 이상이어야 합니다.".into());
                 }
-                json!({ "op": "add", "name": name, "password": pw, "role": role })
+                // 비밀번호는 보내지 않는다. `pw`(scrypt 기록)는 manage_start 가 계산해 넣는다.
+                json!({ "op": "add", "name": name, "role": role })
             }
             Op::Account { op: "passwd", name, .. } => {
                 let pw = text(EditId::MAcctPass);
-                if pw.chars().count() < 10 {
+                if pw.chars().count() < pwhash::MIN_CHARS {
                     return Err("새 비밀번호는 10자 이상이어야 합니다.".into());
                 }
-                json!({ "op": "passwd", "name": name, "password": pw })
+                json!({ "op": "passwd", "name": name })
             }
             Op::Account { op: "role", name, role } => json!({ "op": "role", "name": name, "role": role }),
             Op::Account { op: "repos", name, .. } => {
@@ -565,28 +607,92 @@ impl App {
             Err(e) => return self.mg_notice(NoticeKind::Error, e),
         };
         self.manage.notice = None;
-        match op.approval() {
-            None => self.manage_send(op, body),
-            Some((action, target)) => {
-                if let Err(why) = self.approve_blocker() {
-                    return self.mg_notice(NoticeKind::Error, why);
-                }
-                let server_id = self.manage.me.as_ref().and_then(|m| m.server_id.clone()).unwrap_or_default();
-                let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(now_unix() + APPROVE_TTL_SECS));
-                let server = self
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.server_name.clone())
-                    .unwrap_or_else(|| self.settings.server_url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string());
-                let (what, shown) = match &op {
-                    Op::SignerApprove { name, .. } => ("서명 키 승인", format!("{name} · {}", crate::dialogs::short_fp(&target))),
-                    Op::OwnerAdd(o) => ("저장소 소유자 추가", o.clone()),
-                    Op::Setting { key, .. } => ("보안 설정 끄기", setting_label(key).to_string()),
-                    _ => ("승인", target.clone()),
-                };
-                self.open_approve(ApproveJob { op, body, payload, what: what.into(), target: shown, server });
+        let protected = self.reset_protected(&op);
+        // 승인이 필요한 일인데 낼 수 없으면 비밀번호를 계산하기 전에 알린다.
+        if op.approval(protected, None).is_some() {
+            if let Err(why) = self.approve_blocker() {
+                return self.mg_notice(NoticeKind::Error, why);
             }
         }
+        if op.hashes_password() {
+            // scrypt 는 32MB 를 쓰고 잠시 걸린다. 다른 스레드에서 계산하고 ManageHashed 로 이어 간다.
+            let id = if matches!(op, Op::Account { op: "add", .. }) { EditId::MAddPass } else { EditId::MAcctPass };
+            let password = Secret::new(self.edit_text(WinKind::Main, id));
+            self.manage.sending = Some(op.clone());
+            self.invalidate(WinKind::Main);
+            std::thread::spawn(move || {
+                let result = pwhash::hash_password(password.expose());
+                drop(password);
+                crate::app::post(crate::app::Msg::ManageHashed { op, body, result });
+            });
+            return;
+        }
+        self.manage_continue(op, body, protected, None);
+    }
+
+    /// 비밀번호의 scrypt 기록을 다 계산했다. 본문에 넣고 승인으로 이어 간다.
+    pub fn on_manage_hashed(&mut self, op: Op, mut body: Value, result: Result<PwRecord, String>) {
+        if self.manage.sending.as_ref() != Some(&op) {
+            return;
+        }
+        self.manage.sending = None;
+        let rec = match result {
+            Ok(r) => r,
+            Err(e) => return self.mg_notice(NoticeKind::Error, format!("{}: {e}", op.label())),
+        };
+        let prefix = rec.hash_prefix().to_string();
+        body["pw"] = json!(rec);
+        let protected = self.reset_protected(&op);
+        self.manage_continue(op, body, protected, Some(prefix));
+    }
+
+    /// 승인이 필요하면 서명 창을 띄우고, 아니면 바로 보낸다.
+    fn manage_continue(&mut self, op: Op, body: Value, protected: bool, pw: Option<String>) {
+        let Some((action, target)) = op.approval(protected, pw.as_deref()) else {
+            return self.manage_send(op, body);
+        };
+        if let Err(why) = self.approve_blocker() {
+            return self.mg_notice(NoticeKind::Error, why);
+        }
+        let server_id = self.manage.me.as_ref().and_then(|m| m.server_id.clone()).unwrap_or_default();
+        let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(now_unix() + APPROVE_TTL_SECS));
+        let (what, shown) = match &op {
+            Op::SignerApprove { name, .. } => ("서명 키 승인".to_string(), format!("{name} · {}", crate::dialogs::short_fp(&target))),
+            Op::OwnerAdd(o) => ("저장소 소유자 추가".into(), o.clone()),
+            Op::Setting { key, .. } => ("보안 설정 끄기".into(), setting_label(key).to_string()),
+            Op::Account { op: "add", name, role } => (format!("계정 만들기 ({})", role_label(role.as_deref().unwrap_or(""))), name.clone()),
+            Op::Account { op: "role", name, .. } => ("관리자로 올리기".into(), name.clone()),
+            Op::Account { op: "passwd", name, .. } => ("비밀번호 재설정".into(), name.clone()),
+            Op::Account { op: "clear_otp", name, .. } => ("OTP 해제".into(), name.clone()),
+            _ => ("승인".into(), target.clone()),
+        };
+        let server = self.server_label();
+        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { op, body }, payload, what, target: shown, server });
+    }
+
+    /// 서명 창에 적는 서버 이름.
+    pub fn server_label(&self) -> String {
+        self.status
+            .as_ref()
+            .and_then(|s| s.server_name.clone())
+            .unwrap_or_else(|| self.settings.server_url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string())
+    }
+
+    /// 그 계정의 비밀번호·OTP 를 바꾸려면 승인이 필요한가: admin 이거나 어느 스택의 승인자 (인수인계 0-C).
+    /// 모르면 필요하다고 본다(서버는 필요 없는 승인을 보지 않는다).
+    fn reset_protected(&self, op: &Op) -> bool {
+        match op {
+            Op::Account { op: "passwd" | "clear_otp", name, .. } => self.account_protected(name),
+            _ => false,
+        }
+    }
+
+    /// 그 계정이 admin 이거나 어느 스택의 배포 승인자인가. 계정 목록이나 상태를 아직 모르면 그렇다고 본다.
+    pub fn account_protected(&self, name: &str) -> bool {
+        let role = self.manage.accounts.as_ref().and_then(|l| l.accounts.iter().find(|a| a.name == name)).and_then(|a| a.role.as_deref());
+        let Some(status) = &self.status else { return true };
+        role.is_none_or(|r| r == "admin")
+            || status.stacks.iter().any(|st| st.approval.as_ref().and_then(|a| a.approvers.as_ref()).is_some_and(|v| v.iter().any(|x| x == name)))
     }
 
     /// 서명한 승인을 낼 수 없는 까닭. 이 PC 의 키가 서버에서 허용돼 있어야 한다.
@@ -605,13 +711,22 @@ impl App {
 
     /// 승인 서명이 끝났다. 서명을 붙여 보낸다.
     pub fn approve_signed(&mut self, job: ApproveJob, signature: String) {
-        let ApproveJob { op, mut body, payload, .. } = job;
-        body["approval"] = json!({ "payload": payload, "signature": signature });
-        self.manage_send(op, body);
+        let ApproveJob { purpose, payload, .. } = job;
+        let approval = json!({ "payload": payload, "signature": signature });
+        match purpose {
+            ApproveFor::Manage { op, mut body } => {
+                body["approval"] = approval;
+                self.manage_send(op, body);
+            }
+            ApproveFor::Renew => self.ob_renew_signed(approval),
+        }
     }
 
-    pub fn approve_failed(&mut self, why: String) {
-        self.mg_notice(NoticeKind::Error, why);
+    pub fn approve_failed(&mut self, job: ApproveJob, why: String) {
+        match job.purpose {
+            ApproveFor::Manage { .. } => self.mg_notice(NoticeKind::Error, why),
+            ApproveFor::Renew => self.ob_renew_failed(why),
+        }
     }
 
     fn manage_send(&mut self, op: Op, body: Value) {
@@ -748,7 +863,15 @@ impl App {
 
     /// 다른 PC 의 키가 승인을 기다린다는 알림. 누르면 관리 화면의 서명 키로 간다.
     pub fn pending_alert(e: &Event) -> Alert {
-        Alert { title: e.title.clone(), detail: e.detail.clone(), nav: Some(View::Manage) }
+        Alert { title: e.title.clone(), detail: e.detail.clone(), nav: Some(View::Manage), tab: Some(Tab::Signers) }
+    }
+
+    /// GitHub 토큰의 주인이 바뀌었다는 알림 (`gh_token_owner_changed`). 새 주인은 서명해 소유자로 더해야 믿는다.
+    /// 누르면 관리 화면의 GitHub(저장소 소유자)로 간다.
+    pub fn owner_changed_alert(e: &Event) -> Alert {
+        let owner = e.extra_str("owner").unwrap_or("새 주인");
+        let detail = format!("{} {owner}의 저장소를 쓰려면 관리 화면의 GitHub에서 서명해 소유자로 더하세요.", e.detail);
+        Alert { title: e.title.clone(), detail: detail.trim().to_string(), nav: Some(View::Manage), tab: Some(Tab::Github) }
     }
 
 }
@@ -784,3 +907,30 @@ const MANAGE_SECRETS: &[EditId] = &[
     EditId::MAddPass,
     EditId::MGhToken,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn acct(op: &'static str, name: &str, role: Option<&str>) -> Op {
+        Op::Account { op, name: name.into(), role: role.map(String::from) }
+    }
+
+    /// 서버 0.13 의 승인 표 (명세 6.14).
+    #[test]
+    fn approval_targets() {
+        let pw = Some("0123456789abcdef");
+        assert_eq!(acct("add", "bob", Some("deployer")).approval(false, pw), Some(("account_add", "bob:deployer:0123456789abcdef".into())));
+        assert_eq!(acct("role", "bob", Some("admin")).approval(false, None), Some(("account_admin", "bob".into())));
+        assert_eq!(acct("role", "bob", Some("deployer")).approval(false, None), None, "admin 이 아닌 역할로 바꾸는 것은 서명 없이");
+        assert_eq!(acct("passwd", "bob", None).approval(true, pw), Some(("account_reset", "passwd:bob:0123456789abcdef".into())));
+        assert_eq!(acct("passwd", "bob", None).approval(false, pw), None);
+        assert_eq!(acct("clear_otp", "bob", None).approval(true, None), Some(("account_reset", "clear_otp:bob".into())));
+        assert_eq!(acct("clear_otp", "bob", None).approval(false, None), None);
+        assert_eq!(acct("remove", "bob", None).approval(true, None), None);
+        assert_eq!(Op::Setting { key: "require_otp", value: false }.approval(false, None), Some(("setting_off", "require_otp".into())));
+        assert_eq!(Op::Setting { key: "require_otp", value: true }.approval(false, None), None);
+        assert!(acct("add", "bob", None).hashes_password() && acct("passwd", "bob", None).hashes_password());
+        assert!(!acct("clear_otp", "bob", None).hashes_password());
+    }
+}

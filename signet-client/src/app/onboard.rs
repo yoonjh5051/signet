@@ -1,12 +1,19 @@
 //! 첫 실행 안내의 흐름: 키 고르기, 서버 등록, git 연동.
 
+use signet::api;
 use signet::paths;
 use signet::settings;
 use signet::sshkey;
-use signet::util::Secret;
+use signet::util::{iso_utc, now_unix, random_hex, Secret};
 
+use crate::manage::{ApproveFor, ApproveJob};
 use crate::net::{self, EnrollResult};
 use crate::signing;
+
+/// `token_renew` 승인의 기한. 서버는 10분 안을 받는다.
+const RENEW_TTL_SECS: i64 = 300;
+/// 서명해 둔 승인을 다시 쓰는 시간. OTP 코드를 묻느라 늦어져도 기한 안에 보내도록 조금 짧게 둔다.
+const RENEW_REUSE_SECS: i64 = 240;
 
 use super::{App, Conn, EditId, EnrollPhase, ObStep, Onboard, WinKind};
 
@@ -37,6 +44,8 @@ impl App {
             replaces: false,
             git_signing: true,
             ask_server: self.settings.server_url.is_empty(),
+            renew_server: None,
+            renew_approval: None,
         }
     }
 
@@ -223,11 +232,50 @@ impl App {
             ob.phase = EnrollPhase::Checking;
             ob.conflict_name = None;
             net::check_name(self.net.clone(), user, password, key.public_line, name);
+        } else if let Some(server_id) = ob.renew_server.clone() {
+            // 이미 허용된 키: 이 키로 서명한 token_renew 승인을 붙인다 (명세 5절, v0.13).
+            let fresh = ob.renew_approval.as_ref().filter(|(_, at)| now_unix() - at < RENEW_REUSE_SECS).map(|(v, _)| v.clone());
+            match fresh {
+                Some(approval) => {
+                    ob.phase = EnrollPhase::Sending;
+                    net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name, Some(approval));
+                }
+                None => {
+                    ob.renew_approval = None;
+                    drop(password);
+                    if self.prompt.is_some() {
+                        return self.ob_set_error("서명 창이 이미 떠 있습니다. 그 창을 닫고 다시 '등록'을 누르세요.");
+                    }
+                    if let Some(ob) = &mut self.onboard {
+                        ob.phase = EnrollPhase::Signing;
+                    }
+                    let payload = api::approval_payload(&server_id, "token_renew", &key.fingerprint, &random_hex(16), &iso_utc(now_unix() + RENEW_TTL_SECS));
+                    let target = format!("{name} · {}", crate::dialogs::short_fp(&key.fingerprint));
+                    let server = self.server_label();
+                    self.open_approve(ApproveJob { purpose: ApproveFor::Renew, payload, what: "조회 토큰 다시 받기".into(), target, server });
+                }
+            }
         } else {
             ob.phase = EnrollPhase::Sending;
-            net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name);
+            net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name, None);
         }
         self.invalidate(m);
+    }
+
+    /// 토큰을 다시 받는 승인에 서명했다. 입력 칸을 다시 읽어 그대로 등록한다.
+    pub(crate) fn ob_renew_signed(&mut self, approval: serde_json::Value) {
+        let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Signing) else { return };
+        ob.renew_approval = Some((approval, now_unix()));
+        ob.phase = EnrollPhase::Idle;
+        ob.busy = false;
+        self.ob_enroll();
+    }
+
+    pub(crate) fn ob_renew_failed(&mut self, why: String) {
+        if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Signing) {
+            ob.phase = EnrollPhase::Idle;
+        }
+        self.ob_set_error(why);
     }
 
     pub(super) fn on_name_check(&mut self, name: String, result: net::NameCheckResult) {
@@ -235,7 +283,21 @@ impl App {
         let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Checking) else { return };
         ob.busy = false;
         ob.phase = EnrollPhase::Idle;
+        ob.renew_server = None;
+        ob.renew_approval = None;
         match result {
+            net::NameCheckResult::Renew { server_id } => {
+                // 이 키는 이미 허용돼 있다. 서버는 그 키가 허용된 이름으로만 토큰을 다시 준다.
+                let fp = self.key.as_ref().map(|k| k.fingerprint.clone());
+                let owner = self.signers.as_ref().and_then(|l| l.iter().find(|s| Some(&s.fingerprint) == fp.as_ref())).map(|s| s.principal.clone());
+                if let Some(owner) = owner.filter(|o| *o != name) {
+                    self.ob_set_error(format!("이 키는 '{owner}' 이름으로 등록돼 있습니다. 기기 이름을 '{owner}'(으)로 바꿔 등록하세요."));
+                } else if let Some(ob) = self.onboard.as_mut() {
+                    ob.checked_name = Some(name);
+                    ob.renew_server = Some(server_id);
+                    self.ob_enroll();
+                }
+            }
             net::NameCheckResult::Free | net::NameCheckResult::OldServer => {
                 ob.checked_name = Some(name);
                 // 입력 칸을 다시 읽어 그대로 등록한다. 그사이 이름을 바꿨으면 다시 묻는다.
@@ -261,6 +323,8 @@ impl App {
         ob.checked_name = None;
         ob.conflict_name = None;
         ob.replaces = false;
+        ob.renew_server = None;
+        ob.renew_approval = None;
         if again {
             // 등록할 때 쓴 OTP 코드는 다시 쓸 수 없고, 비밀번호는 이미 지웠다.
             self.set_edit(m, EditId::Password, "");
@@ -283,6 +347,8 @@ impl App {
                 if let Some(ob) = &mut self.onboard {
                     ob.phase = EnrollPhase::Waiting;
                     ob.replaces = replaces;
+                    // 승인의 nonce 는 한 번만 쓴다.
+                    ob.renew_approval = None;
                 }
             }
             EnrollResult::OtpRequired => {
@@ -301,8 +367,11 @@ impl App {
                 if let Some(ob) = &mut self.onboard {
                     ob.phase = EnrollPhase::Idle;
                     // OTP 만 틀렸으면 이름은 다시 묻지 않는다. 그 밖의 거절은 처음부터 다시.
+                    // (signature_required: 이름 확인이 키가 허용된 것을 모르고 지나갔다. 다시 물으면 승인을 붙인다.)
                     if code != "otp_invalid" && code != "otp_locked" {
                         ob.checked_name = None;
+                        ob.renew_server = None;
+                        ob.renew_approval = None;
                     }
                 }
                 self.ob_set_error(net::enroll_error_text(&code));

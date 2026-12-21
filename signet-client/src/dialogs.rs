@@ -35,8 +35,8 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     ui.circle(bx, 70.0, 10.0, t.text2);
     ui.icon(Rect::new(bx - 10.0, 60.0, 20.0, 20.0), glyph::LOCK, 10.5, rgb(0xFFFFFF));
 
-    let title = if p.approve.is_some() {
-        "관리 요청을 승인합니다"
+    let title = if let Some(a) = &p.approve {
+        a.title()
     } else if p.job.is_some() {
         "서명하려면 잠금을 해제하세요"
     } else {
@@ -351,6 +351,7 @@ pub fn onboard(ui: &mut Ui, app: &App) {
             EnrollPhase::Checking => ("이름 확인 중…", Action::ObEnroll, None),
             EnrollPhase::ConfirmReplace => ("덮어쓰고 등록", Action::ObEnroll, Some(("이름 바꾸기", Action::ObRename))),
             EnrollPhase::Sending => ("보내는 중…", Action::ObEnroll, None),
+            EnrollPhase::Signing => ("키로 서명하는 중…", Action::ObEnroll, None),
             EnrollPhase::Idle => ("등록", Action::ObEnroll, Some((if ob.single { "닫기" } else { "나중에" }, Action::ObSkip))),
         },
         ObStep::Git => ("등록", Action::ObGitRegister, Some(("나중에", Action::ObSkip))),
@@ -386,8 +387,9 @@ fn step_key(ui: &mut Ui, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     y + bh + 10.0
 }
 
-/// 등록은 접수됐지만 관리자가 승인해야 할 때 보이는 안내. 승인은 서버 명령으로도 웹 화면으로도 하므로 방법은 적지 않는다.
-const PENDING_TEXT: &str = "등록 요청을 보냈습니다. 관리자 승인 대기 중입니다. 승인되면 배포 상태와 알림이 보이기 시작합니다.";
+/// 등록은 접수됐지만 관리자가 승인해야 할 때 보이는 안내 (0.13 부터 첫 키가 아니면 늘 그렇다).
+/// 같은 이름의 기기가 있어서 기다리는 경우도 이 안내 하나로 알린다 (`replaces_text` 가 덧붙는다).
+const PENDING_TEXT: &str = "등록 요청을 보냈습니다. 관리자의 승인을 기다립니다. 이미 허용된 키가 있는 PC의 관리 화면에서 승인하면 배포 상태와 알림이 보이기 시작합니다. 승인할 PC가 없으면 서버에서 signet add-signer로 넣습니다.";
 
 /// 등록 전 확인에서 같은 이름의 기기가 있을 때 (명세 5.1).
 const REPLACE_ASK: &str = "같은 이름의 기기가 있습니다. 등록하면 그 기기는 다시 등록해야 합니다. 덮어쓰거나 기기 이름을 바꾸세요.";

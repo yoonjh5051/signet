@@ -476,6 +476,9 @@ pub struct EnrollRequest<'a> {
     pub otp: Option<&'a str>,
     pub public_key: &'a str,
     pub name: &'a str,
+    /// 이미 허용된 키로 토큰을 다시 받을 때만: 그 키로 서명한 `token_renew` 승인 (v0.13).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<&'a Value>,
 }
 
 /// `POST /session` 요청 (로그인). 비밀번호가 들어 있으므로 보낸 뒤 바로 지운다.
@@ -620,6 +623,8 @@ pub struct NameCheck {
     pub pending: Option<bool>,
     /// 보낸 공개 키가 이미 허용된 키다 (토큰만 다시 받는 등록).
     pub same_key: Option<bool>,
+    /// 토큰을 다시 받을 때 승인에 적을 서버 식별자 (v0.13).
+    pub server_id: Option<String>,
 }
 
 impl NameCheck {
@@ -711,7 +716,7 @@ pub struct AccountInfo {
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ManageSettings {
-    /// 서명 키 등록 시 관리자 승인.
+    /// 서명 키 등록 시 관리자 승인. 서버 0.13 부터 늘 켜져 있고 끌 수 없다(화면에 보이지 않는다).
     #[serde(deserialize_with = "nd")]
     pub signer_approval: bool,
     /// OTP 필수.
@@ -993,16 +998,23 @@ mod tests {
 
     #[test]
     fn enroll_request_omits_otp() {
-        let r = EnrollRequest { username: "u", password: "p", otp: None, public_key: "ssh-ed25519 AAAA", name: "dev-pc" };
-        assert!(!serde_json::to_string(&r).unwrap().contains("otp"));
+        let r = EnrollRequest { username: "u", password: "p", otp: None, public_key: "ssh-ed25519 AAAA", name: "dev-pc", approval: None };
+        let text = serde_json::to_string(&r).unwrap();
+        assert!(!text.contains("otp"));
+        assert!(!text.contains("approval"), "새 키 등록에는 승인을 붙이지 않는다");
+        let ap = serde_json::json!({"payload": "signet-approve v1\n", "signature": "sig"});
+        let renew = EnrollRequest { approval: Some(&ap), ..r };
+        let v: Value = serde_json::to_value(&renew).unwrap();
+        assert_eq!(v["approval"]["signature"], "sig");
     }
 
     #[test]
     fn name_check_and_replaces() {
         let c: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":true,"pending":false,"same_key":false}"#).unwrap();
         assert!(c.would_replace());
-        let same: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":true,"pending":false,"same_key":true}"#).unwrap();
+        let same: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":true,"pending":false,"same_key":true,"server_id":"ab12"}"#).unwrap();
         assert!(!same.would_replace());
+        assert_eq!(same.server_id.as_deref(), Some("ab12"));
         let free: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":false,"pending":null}"#).unwrap();
         assert!(!free.would_replace());
 

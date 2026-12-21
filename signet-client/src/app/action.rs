@@ -226,10 +226,11 @@ impl App {
             Action::PromptCancel => self.prompt_cancel(),
             Action::AlertOpen => {
                 let nav = self.alerts.last().and_then(|a| a.nav).unwrap_or(View::Events);
+                let tab = self.alerts.last().and_then(|a| a.tab);
                 self.dismiss_alerts();
                 if self.onboard.is_none() {
                     if nav == View::Manage {
-                        self.manage.tab = crate::manage::Tab::Signers;
+                        self.manage.tab = tab.unwrap_or(crate::manage::Tab::Signers);
                     }
                     self.navigate(nav);
                 }

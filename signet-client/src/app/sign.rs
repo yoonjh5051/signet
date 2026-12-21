@@ -162,9 +162,12 @@ impl App {
                 self.invalidate(WinKind::Prompt);
             }
             Err(e) => {
-                let label = p.approve.take().map(|a| a.op.label()).unwrap_or_default();
+                let job = p.approve.take();
                 self.close_prompt();
-                self.approve_failed(format!("{label}: 승인에 서명하지 못했습니다. {e}"));
+                if let Some(job) = job {
+                    let why = format!("{}: 승인에 서명하지 못했습니다. {e}", job.label());
+                    self.approve_failed(*job, why);
+                }
                 self.pump_jobs();
             }
         }
@@ -239,14 +242,15 @@ impl App {
         if p.busy {
             return;
         }
-        let approving = p.approve.take().map(|a| a.op.label());
+        let approving = p.approve.take();
         if let Some(job) = p.job.take() {
             self.record(&job, Outcome::Denied, None);
             let _ = job.reply.send(Response::Denied { message: "서명 요청을 거부했습니다.".into() });
         }
         self.close_prompt();
-        if let Some(label) = approving {
-            self.approve_failed(format!("{label}: 승인을 취소했습니다."));
+        if let Some(job) = approving {
+            let why = format!("{}: 승인을 취소했습니다.", job.label());
+            self.approve_failed(*job, why);
         }
         self.invalidate(WinKind::Main);
         self.pump_jobs();

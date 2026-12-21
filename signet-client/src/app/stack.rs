@@ -16,6 +16,12 @@ impl App {
         self.status.as_ref().map(|s| &s.remote_stacks).filter(|r| r.enabled)
     }
 
+    /// 재배포 요청을 내놓는가. 0.10 부터는 원격 스택 설정과 관계없이 받는다.
+    /// (0.13 서버는 admin 이 아닌 계정에 `remote_stacks` 를 주지 않는다. 배포 담당도 재배포는 한다.)
+    pub fn can_redeploy(&self) -> bool {
+        self.remote_stacks().is_some() || self.has_controls()
+    }
+
     /// 일시정지·승인·되돌리기 요청을 받는 서버인가 (0.10 부터).
     pub fn has_controls(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.has_controls())
@@ -25,7 +31,8 @@ impl App {
     pub(super) fn stack_open(&mut self, op: net::StackOp, name: Option<String>) {
         use net::StackOp::*;
         let supported = match op {
-            Add | Remove | Redeploy => self.remote_stacks().is_some(),
+            Add | Remove => self.remote_stacks().is_some(),
+            Redeploy => self.can_redeploy(),
             Pause | Resume | Approve | Reject | Rollback => self.has_controls(),
         };
         if !supported || self.onboard.is_some() || self.stack_dlg.is_some() {

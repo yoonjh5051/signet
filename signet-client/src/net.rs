@@ -187,8 +187,11 @@ pub fn fetch_deploy(shared: Arc<Shared>, id: String) {
 }
 
 pub enum NameCheckResult {
-    /// 쓰이지 않는 이름이거나, 이 키로 토큰만 다시 받는 등록이다. 그대로 등록한다.
+    /// 쓰이지 않는 이름이다 (또는 승인 없이 토큰을 다시 받던 옛 서버). 그대로 등록한다.
     Free,
+    /// 이 키가 이미 허용돼 있다. 토큰만 다시 받는 등록이고, 이 키로 서명한 `token_renew` 승인을 붙인다 (v0.13).
+    /// `server_id` 는 그 승인의 `server:` 줄.
+    Renew { server_id: String },
     /// 같은 이름의 다른 기기가 있다. 등록하면 그 기기는 다시 등록해야 한다.
     InUse,
     /// 이 창구가 없는 옛 서버(404). 묻지 않고 등록하고 응답의 `replaces` 를 본다.
@@ -212,6 +215,9 @@ pub fn check_name(shared: Arc<Shared>, username: String, password: Secret, publi
         body.iter_mut().for_each(|b| *b = 0);
         drop(password);
         let result = match outcome {
+            Ok(NameCheckOutcome::Checked(c)) if c.same_key == Some(true) && c.server_id.is_some() => {
+                NameCheckResult::Renew { server_id: c.server_id.unwrap_or_default() }
+            }
             Ok(NameCheckOutcome::Checked(c)) if c.would_replace() => NameCheckResult::InUse,
             Ok(NameCheckOutcome::Checked(_)) => NameCheckResult::Free,
             Ok(NameCheckOutcome::Rejected(404, _)) => NameCheckResult::OldServer,
@@ -233,10 +239,18 @@ pub enum EnrollResult {
 
 /// 이 PC 의 공개 키를 등록하고 조회 토큰을 받는다 (별도 스레드).
 /// 비밀번호와 OTP 는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
-pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Option<String>, public_key: String, name: String) {
+/// `approval` 은 이미 허용된 키로 토큰을 다시 받을 때의 `token_renew` 승인이다 (v0.13).
+pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Option<String>, public_key: String, name: String, approval: Option<serde_json::Value>) {
     std::thread::spawn(move || {
         let base = shared.base.lock().unwrap().clone();
-        let req = EnrollRequest { username: &username, password: password.expose(), otp: otp.as_deref(), public_key: &public_key, name: &name };
+        let req = EnrollRequest {
+            username: &username,
+            password: password.expose(),
+            otp: otp.as_deref(),
+            public_key: &public_key,
+            name: &name,
+            approval: approval.as_ref(),
+        };
         let mut body = match serde_json::to_vec(&req) {
             Ok(b) => b,
             Err(e) => return post(Msg::Enroll(EnrollResult::Failed(e.to_string()))),
@@ -301,6 +315,7 @@ pub fn enroll_error_text(code: &str) -> String {
         "invalid_name" => "기기 이름은 영문, 숫자, . _ - 만 쓸 수 있습니다 (32자 이내).".into(),
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
         "rate_limited" => "시도 횟수를 넘었습니다. 10분 후 다시 시도하세요.".into(),
+        "signature_required" => "이미 등록된 키입니다. 이 키로 서명해야 토큰을 다시 받습니다. 다시 '등록'을 누르세요.".into(),
         "not_found" => "서버에서 키 등록이 꺼져 있습니다.".into(),
         "unavailable" => "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.".into(),
         other => format!("등록하지 못했습니다 ({other})."),
@@ -392,6 +407,11 @@ pub fn fetch_repos(shared: Arc<Shared>, since: i64) {
                 }
                 Err(e @ (ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined)) => {
                     last = Err(e.message());
+                    break;
+                }
+                // 0.13: admin 이 아닌 계정의 토큰에는 목록을 주지 않는다. 기다리지 않고 빈 목록으로 둔다.
+                Err(ApiError::Http(403, _)) => {
+                    last = Ok(Box::default());
                     break;
                 }
                 Err(e) => last = last.or(Err(e.message())),
@@ -576,7 +596,13 @@ pub fn fetch_repo_names(shared: Arc<Shared>) {
         let (base, token, _) = shared.target();
         let result = match token {
             None => Err("서버에 등록돼 있지 않습니다".to_string()),
-            Some(token) => http::get_json::<RepoList>(&base, "/repos", &token, 15_000).map_err(|e| e.message()).map(|l| {
+            // 0.13: admin 이 아닌 계정의 토큰이면 403 이다. 오류로 보지 않고 목록을 비운다.
+            Some(token) => match http::get_json::<RepoList>(&base, "/repos", &token, 15_000) {
+                Err(ApiError::Http(403, _)) => Ok(RepoList::default()),
+                other => other,
+            }
+            .map_err(|e| e.message())
+            .map(|l| {
                 let mut names: Vec<String> = l.repos.into_iter().map(|r| r.full_name).filter(|n| !n.is_empty()).collect();
                 names.sort_by_key(|n| n.to_lowercase());
                 names
@@ -594,7 +620,8 @@ pub fn manage_error_text(code: &str) -> String {
         "otp_invalid" => "코드가 맞지 않습니다. 인증 앱에 나온 지금 코드를 넣으세요.".into(),
         "otp_setup_required" => "OTP로 로그인한 세션에서만 할 수 있습니다. OTP 코드로 다시 로그인하세요.".into(),
         "signature_required" => "이 요청에는 서명한 승인이 필요합니다.".into(),
-        "self" => "자기 계정의 역할을 바꾸거나 지울 수 없습니다.".into(),
+        "self" => "자기 계정은 여기서 바꿀 수 없습니다. 자기 비밀번호는 내 계정 탭에서 바꿉니다.".into(),
+        "fixed" => "서버 0.13부터 바꿀 수 없는 설정입니다.".into(),
         "invalid_role" => "역할을 고르세요.".into(),
         "invalid_name" => "이름은 영문, 숫자, . _ - 만 쓸 수 있습니다.".into(),
         "invalid_token" => "GitHub 토큰 형식이 아닙니다 (github_pat_… 또는 ghp_…).".into(),

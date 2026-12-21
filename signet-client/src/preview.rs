@@ -151,7 +151,15 @@ pub fn run(dir: &str) {
         app.manage.acct_repos = Some(vec!["acme/shop".into(), "acme/api".into()]);
         app.manage.add_role = Some("deployer");
         shot(&mut gfx, &app, theme, dir, &format!("7-accounts-open-{sfx}"));
+        // 자기 계정: 비밀번호 재설정·OTP 해제·삭제를 내놓지 않는다 (서버 0.13, `400 self`).
+        app.manage.acct = Some("admin".into());
+        app.manage.acct_repos = None;
+        shot(&mut gfx, &app, theme, dir, &format!("7b-accounts-self-{sfx}"));
         app.manage.acct = None;
+        // 서버 설정: OTP 필수 하나만 (서명 키 승인은 끌 수 없어 감춘다).
+        app.manage.tab = crate::manage::Tab::Server;
+        app.manage.settings = Some(signet::api::ManageSettings { signer_approval: true, require_otp: true });
+        shot(&mut gfx, &app, theme, dir, &format!("7c-server-{sfx}"));
         app.manage.tab = crate::manage::Tab::Me;
 
         // 필요한 프로그램: OpenSSH 없음 + git 옛 판, 그리고 다 있음.
@@ -398,6 +406,7 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
         title: "blog 배포 거부".into(),
         detail: "서명 없음 · c0740cf 글 목록에 태그 필터 추가".into(),
         nav: Some(View::Events),
+        tab: None,
     });
     shot_with(gfx, 392, 176, theme, dir, "app-alert-window", |ui| crate::dialogs::alert(ui, &app));
 }

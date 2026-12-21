@@ -15,6 +15,15 @@
 - **새 사건 `requests_flood`**(critical, admin 만): "요청 거부가 쏟아짐". 누가 창구로 요청을 쏟고 있다는 뜻이라 사건 목록을 열어 보게 한다.
 - 서명 승인을 만드는 코드는 `owner_add` 와 같은 길(`src/app/manage.rs`)을 쓴다. 이 PC 의 키가 아직 허용되지 않았으면 위 일들은 할 수 없다고 미리 알린다.
 
+**앱 반영 (2026-12-21 밤)**: 0-C·0-D 를 앱에 넣었다.
+- scrypt 는 `src/pwhash.rs`. PBKDF2 는 Windows CNG(`BCryptDeriveKeyPBKDF2`), NFC 는 `NormalizeString` 에 맡기고 Salsa20/8·BlockMix·ROMix 만 직접 했다(의존성을 늘리지 않으려고). 시험은 RFC 7914 값과, 서버의 `hashlib.scrypt` 로 만든 값(풀어 쓴 한글 자모 + `n=32768`)이다. 계산은 32MB 를 써서 다른 스레드에서 하고 `Msg::ManageHashed` 로 이어 간다. 계정 만들기·재설정은 `password` 를 보내지 않고 늘 `pw` 를 보낸다.
+- 승인 표는 `manage::Op::approval(protected, pw)`. 재설정의 `protected`(admin 이거나 승인자)는 `App::account_protected` 가 계정 목록의 역할과 `/status` 의 `approvers` 로 정하고, 모르면 승인을 붙인다.
+- 서명 창은 `ApproveJob.purpose`(`Manage` / `Renew`)로 관리 요청과 토큰 다시 받기를 함께 쓴다. 등록 화면은 `/signers/check` 의 `same_key` 와 `server_id` 를 보면 `NameCheckResult::Renew` 로 가서 이 키로 `token_renew` 에 서명하고(`EnrollPhase::Signing`), 그 승인을 4분까지 다시 쓴다(OTP 를 묻느라 늦어져도). 이 PC 가 아는 `/signers` 에 그 키가 다른 이름으로 있으면 먼저 알린다. `signature_required` 가 오면 이름 확인부터 다시 한다.
+- 서버 설정 탭은 OTP 필수만 둔다. 자기 계정은 펼쳐도 비밀번호·OTP 해제·삭제를 내놓지 않는다.
+- `gh_token_owner_changed` 알림은 관리 화면의 GitHub 탭으로 간다(`Alert.tab`). `requests_flood` 는 다른 긴급 사건처럼 알림 목록을 연다.
+- 0.13 서버가 admin 이 아닌 계정에 `remote_stacks` 를 주지 않아 배포 담당에게 재배포 단추가 사라지던 것을 고쳤다(`App::can_redeploy`: 0.10 이상이면 낸다). `/repos` 의 `403` 은 빈 목록으로 본다.
+- 확인하지 못한 것: 실제 0.13 서버에 붙여 보지 않았다. 승인 서명이 root 부품의 `check_approval` 을 통과하는지는 서버에서 본다.
+
 ## 0-C. 서버 0.13 점검 수정에 맞출 것 (2026-12-21 밤) — 앱 할 일
 
 서버가 과한 동작 점검(A1~C13)을 고치면서 앱이 받는 것이 조금 바뀌었다. 자세한 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절과 명세(`docs/ops-api-spec.md` 3.1, 3.4, 6.2, 6.14).
