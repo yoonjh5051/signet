@@ -243,6 +243,7 @@ pub mod glyph {
     pub const TAG: char = '\u{E8EC}';
     pub const COMPLETED: char = '\u{E930}';
     pub const SIGN: char = '\u{E70F}';
+    pub const ADMIN: char = '\u{E7EF}';
 }
 
 // ───────────────────────── 공용 자원 ─────────────────────────
@@ -522,7 +523,12 @@ impl<'a> Ui<'a> {
     }
 
     /// 입력 칸을 이 자리에 둔다 (실제 컨트롤은 프레임이 끝난 뒤 옮긴다).
+    /// 실제 컨트롤은 그리기 영역에 잘리지 않으므로, 굴리다가 다 보이지 않게 된 칸은 숨긴다.
     pub fn edit(&mut self, id: EditId, r: Rect) {
+        let v = self.visible(r);
+        if v.w + 0.5 < r.w || v.h + 0.5 < r.h {
+            return;
+        }
         self.edits.push((id, r));
     }
 

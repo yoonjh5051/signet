@@ -1,0 +1,665 @@
+//! 관리 화면 (서버 0.12): 내 계정 · 서명 키 · 계정 · GitHub · 서버 설정.
+//! 상태와 흐름은 `manage.rs` 에 있다.
+
+use signet::api::AccountInfo;
+
+use crate::app::{Action, App, EditId, ScrollId};
+use crate::dialogs::short_fp;
+use crate::gfx::{font, glyph, rgb, Align, Btn, Color, Rect, Tone, Ui};
+use crate::manage::{role_label, setting_label, MAct, NoticeKind, Op, Phase, Tab, ROLES};
+use crate::views::{banner, column, section_title, segmented, set_card, set_row, when, SET_ROW};
+
+fn go(op: Op) -> Action {
+    Action::Manage(MAct::Go(op))
+}
+
+fn ma(a: MAct) -> Action {
+    Action::Manage(a)
+}
+
+fn labeled_field(ui: &mut Ui, x: f32, y: f32, w: f32, label: &str, id: EditId) -> f32 {
+    ui.text(Rect::new(x + 2.0, y, w, 18.0), label, font(12.0).semibold(), ui.t.text2);
+    ui.field(Rect::new(x, y + 22.0, w, 38.0), id, false);
+    y + 22.0 + 38.0 + 14.0
+}
+
+fn checkbox(ui: &mut Ui, x: f32, y: f32, on: bool) {
+    let t = ui.t;
+    let r = Rect::new(x, y, 18.0, 18.0);
+    if on {
+        ui.fill_round(r, 4.5, t.accent);
+        ui.icon(r, glyph::CHECK, 11.0, rgb(0xFFFFFF));
+    } else {
+        ui.fill_round(r, 4.5, t.field);
+        ui.stroke_round(r, 4.5, t.field_border, 1.5);
+    }
+}
+
+/// 오른쪽 끝에 맞춰 단추들을 놓는다. `(이름, 종류, 동작, 켜짐)`.
+fn buttons_right(ui: &mut Ui, right: f32, y: f32, items: &[(&str, Btn, Action, bool)]) {
+    let mut x = right;
+    for (label, kind, action, enabled) in items.iter().rev() {
+        let w = ui.measure(label, font(13.0).semibold()) + 28.0;
+        x -= w;
+        ui.button(Rect::new(x, y, w, 32.0), label, *kind, action.clone(), *enabled);
+        x -= 8.0;
+    }
+}
+
+pub fn page(ui: &mut Ui, app: &App, r: Rect) {
+    let t = ui.t;
+    let mg = &app.manage;
+    let off = ui.scroll_begin(ScrollId::Page, r);
+    let (x, w) = column(r, 36.0, 760.0);
+    let mut y = r.y + 10.0 - off;
+    ui.text(Rect::new(x, y, 300.0, 30.0), "관리", font(22.0).bold(), t.text);
+    if mg.logged_in() {
+        let who = mg.me.as_ref().map(|m| format!("{} · {}", m.account.as_deref().unwrap_or("?"), role_label(m.role.as_deref().unwrap_or("")))).unwrap_or_default();
+        buttons_right(ui, x + w, y, &[("새로 고침", Btn::Secondary, ma(MAct::Reload), true), ("로그아웃", Btn::Secondary, ma(MAct::Logout), true)]);
+        let bw = ui.measure("새로 고침", font(13.0).semibold()) + ui.measure("로그아웃", font(13.0).semibold()) + 56.0 + 8.0;
+        ui.text_aligned(Rect::new(x + 200.0, y, w - 200.0 - bw - 14.0, 32.0), &who, font(12.5), t.text2, Align::Right);
+    }
+    y += 48.0;
+
+    if let Some((kind, text)) = &mg.notice {
+        let (tone, g) = match kind {
+            NoticeKind::Ok => (Tone::Ok, glyph::COMPLETED),
+            NoticeKind::Info => (Tone::Accent, glyph::INFO),
+            NoticeKind::Error => (Tone::Danger, glyph::ERROR),
+        };
+        let top = y;
+        y = banner(ui, x, y, w - 40.0, tone, g, text);
+        ui.icon_button(Rect::new(x + w - 34.0, top + 4.0, 32.0, 32.0), glyph::WIN_CLOSE, ma(MAct::CloseNotice));
+    }
+
+    if !mg.logged_in() {
+        y = login(ui, app, x, y, w);
+        ui.scroll_end(ScrollId::Page, r, y + off - r.y + 28.0);
+        return;
+    }
+
+    // 탭: admin 이 아니면 내 계정만.
+    if mg.is_admin() {
+        let tabs = [("내 계정", Tab::Me), ("서명 키", Tab::Signers), ("계정", Tab::Accounts), ("GitHub", Tab::Github), ("서버 설정", Tab::Server)]
+            .map(|(label, tab)| (label, mg.tab == tab, ma(MAct::Tab(tab))));
+        segmented(ui, x + 5.0 * 96.0 + 6.0, y, 96.0, &tabs);
+        y += 50.0;
+    }
+    if let Some(op) = &mg.confirm {
+        let text = op.confirm_text();
+        let top = y;
+        y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &text);
+        let _ = top;
+        buttons_right(ui, x + w, y - 6.0, &[("취소", Btn::Secondary, ma(MAct::CancelConfirm), true), ("진행", Btn::Primary, ma(MAct::Confirm), !mg.busy())]);
+        y += 46.0;
+    }
+    if let Some(e) = &mg.load_error {
+        y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, e);
+    }
+    if mg.me.is_none() {
+        y = banner(ui, x, y, w, Tone::Neutral, glyph::INFO, "계정 정보를 불러오는 중입니다…");
+        ui.scroll_end(ScrollId::Page, r, y + off - r.y + 28.0);
+        return;
+    }
+    y = match if mg.is_admin() { mg.tab } else { Tab::Me } {
+        Tab::Me => me_tab(ui, app, x, y, w),
+        Tab::Signers => signers_tab(ui, app, x, y, w),
+        Tab::Accounts => accounts_tab(ui, app, x, y, w),
+        Tab::Github => github_tab(ui, app, x, y, w),
+        Tab::Server => server_tab(ui, app, x, y, w),
+    };
+    ui.scroll_end(ScrollId::Page, r, y + off - r.y + 28.0);
+}
+
+// ───────────────────────── 로그인 ─────────────────────────
+
+fn login(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    y += ui.text_wrap(
+        x + 2.0,
+        y,
+        w - 4.0,
+        "서버 계정으로 로그인하면 내 비밀번호와 OTP를 바꾸고, 관리자 계정이면 서명 키 승인, 계정, GitHub, 서버 설정을 관리합니다. 로그인은 이 화면에 있는 동안만 유지됩니다.",
+        font(13.0),
+        t.text2,
+    ) + 18.0;
+    if app.settings.server_url.is_empty() {
+        return banner(ui, x, y, w, Tone::Warn, glyph::WARNING, "서버 주소가 없습니다. 먼저 서명 키 화면에서 서버에 등록하세요.");
+    }
+    let fw = w.min(420.0);
+    let need_otp = mg.need_otp;
+    let h = 24.0 + 74.0 * 2.0 + if need_otp { 74.0 } else { 0.0 } + if mg.error.is_some() { 30.0 } else { 0.0 } + 52.0;
+    let card = Rect::new(x, y, fw, h);
+    ui.fill_round(card, 10.0, t.card);
+    ui.stroke_round(card, 10.0, t.border, 1.0);
+    let (ix, iw) = (x + 20.0, fw - 40.0);
+    let mut fy = y + 18.0;
+    fy = labeled_field(ui, ix, fy, iw, "아이디", EditId::User);
+    fy = labeled_field(ui, ix, fy, iw, "비밀번호", EditId::Password);
+    if need_otp {
+        fy = labeled_field(ui, ix, fy, iw, "OTP 코드 (인증 앱의 6자리)", EditId::Otp);
+    }
+    if let Some(e) = &mg.error {
+        ui.text(Rect::new(ix + 2.0, fy - 6.0, iw, 20.0), e, font(12.5), t.danger);
+        fy += 30.0;
+    }
+    let busy = mg.phase == Phase::LoggingIn;
+    ui.button(Rect::new(ix, fy - 4.0, iw, 38.0), if busy { "로그인 중…" } else { "로그인" }, Btn::Primary, ma(MAct::Login), !busy);
+    y + h + 20.0
+}
+
+// ───────────────────────── 내 계정 ─────────────────────────
+
+fn me_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    let Some(me) = &mg.me else { return y };
+    let busy = mg.busy();
+
+    if !me.otp_set {
+        let text = if me.is_admin() {
+            "관리자 계정에 OTP가 꺼져 있습니다. 비밀번호만 새면 서버 전체를 바꿀 수 있습니다. 아래에서 OTP를 켜세요."
+        } else {
+            "이 계정에 OTP가 꺼져 있습니다. 아래에서 OTP를 켜면 비밀번호가 새도 로그인할 수 없습니다."
+        };
+        y = banner(ui, x, y, w, if me.is_admin() { Tone::Danger } else { Tone::Warn }, glyph::WARNING, text);
+    }
+
+    y = section_title(ui, x, y, w, "계정");
+    set_card(ui, x, y, w, 2);
+    let repos = match &me.repos {
+        None => "모든 저장소".to_string(),
+        Some(r) if r.is_empty() => "보이는 저장소 없음".to_string(),
+        Some(r) => format!("저장소 {}개: {}", r.len(), r.join(", ")),
+    };
+    let row = set_row(ui, x, y, w, 120.0, me.account.as_deref().unwrap_or("?"), &repos);
+    let role = role_label(me.role.as_deref().unwrap_or(""));
+    let pw = ui.measure(role, font(11.5).semibold()) + 16.0;
+    ui.pill(row.right() - 18.0 - pw, y + 21.0, role, if me.is_admin() { Tone::Accent } else { Tone::Neutral });
+    y += SET_ROW;
+    let otp_desc = match (me.otp_set, me.otp) {
+        (true, true) => "켜짐. 이번 로그인도 OTP로 했습니다",
+        (true, false) => "켜짐. 이번 로그인은 OTP 없이 했습니다 (OTP 필수가 아닌 서버)",
+        (false, _) if me.otp_required => "꺼짐. 이 서버는 OTP 필수입니다. 켜기 전에는 내 계정만 바꿀 수 있습니다",
+        (false, _) => "꺼짐",
+    };
+    let row = set_row(ui, x, y, w, 90.0, "OTP", otp_desc);
+    let (label, tone) = if me.otp_set { ("켜짐", Tone::Ok) } else { ("꺼짐", Tone::Danger) };
+    let pw = ui.measure(label, font(11.5).semibold()) + 16.0;
+    ui.pill(row.right() - 18.0 - pw, y + 21.0, label, tone);
+    y += SET_ROW + 26.0;
+
+    // OTP 켜기
+    if !me.otp_set || mg.otp_setup.is_some() {
+        y = section_title(ui, x, y, w, "OTP 켜기");
+        y = otp_setup(ui, app, x, y, w);
+    }
+
+    // 비밀번호 바꾸기
+    y = section_title(ui, x, y, w, "비밀번호 바꾸기");
+    let fw = w.min(420.0);
+    let h = 18.0 + 74.0 * 3.0 + 44.0;
+    let card = Rect::new(x, y, fw, h);
+    ui.fill_round(card, 10.0, t.card);
+    ui.stroke_round(card, 10.0, t.border, 1.0);
+    let (ix, iw) = (x + 20.0, fw - 40.0);
+    let mut fy = y + 18.0;
+    fy = labeled_field(ui, ix, fy, iw, "현재 비밀번호", EditId::MCurPass);
+    fy = labeled_field(ui, ix, fy, iw, "새 비밀번호 (10자 이상)", EditId::MNewPass);
+    fy = labeled_field(ui, ix, fy, iw, "새 비밀번호 확인", EditId::MNewPass2);
+    let sending = mg.sending == Some(Op::Password);
+    ui.button(Rect::new(ix, fy - 6.0, iw, 36.0), if sending { "바꾸는 중…" } else { "비밀번호 바꾸기" }, Btn::Primary, go(Op::Password), !busy);
+    y + h + 26.0
+}
+
+fn otp_setup(ui: &mut Ui, app: &App, x: f32, y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    let busy = mg.busy();
+    match &mg.otp_setup {
+        None => {
+            let fw = w.min(420.0);
+            let note = "Google Authenticator 같은 인증 앱이 필요합니다. 비밀번호를 넣으면 등록할 QR 코드가 나옵니다.";
+            let nh = ui.wrap_height(note, font(12.5), fw - 40.0);
+            let h = 18.0 + nh + 14.0 + 74.0 + 44.0;
+            let card = Rect::new(x, y, fw, h);
+            ui.fill_round(card, 10.0, t.card);
+            ui.stroke_round(card, 10.0, t.border, 1.0);
+            let (ix, iw) = (x + 20.0, fw - 40.0);
+            let mut fy = y + 18.0;
+            fy += ui.text_wrap(ix, fy, iw, note, font(12.5), t.text2) + 14.0;
+            fy = labeled_field(ui, ix, fy, iw, "비밀번호", EditId::MOtpPass);
+            let sending = mg.sending == Some(Op::OtpBegin);
+            ui.button(Rect::new(ix, fy - 6.0, iw, 36.0), if sending { "준비하는 중…" } else { "QR 코드 받기" }, Btn::Primary, go(Op::OtpBegin), !busy);
+            y + h + 26.0
+        }
+        Some(s) => {
+            // 왼쪽에 QR, 오른쪽에 비밀값과 코드 입력.
+            let rows = s.qr.len();
+            let cols = s.qr.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            let n = rows.max(cols) as f32 + 8.0; // 둘레 4칸 여백
+            let module = (220.0 / n).floor().max(2.0);
+            let side = module * n;
+            let h = (side + 40.0).max(300.0);
+            let card = Rect::new(x, y, w, h);
+            ui.fill_round(card, 10.0, t.card);
+            ui.stroke_round(card, 10.0, t.border, 1.0);
+            let qx = x + 20.0;
+            let qy = y + 20.0;
+            if rows > 0 {
+                ui.fill(Rect::new(qx, qy, side, side), Color::WHITE);
+                let dark = Color(0.0, 0.0, 0.0, 1.0);
+                for (ry, line) in s.qr.iter().enumerate() {
+                    for (cx, ch) in line.chars().enumerate() {
+                        if ch == '1' {
+                            ui.fill(Rect::new(qx + (cx as f32 + 4.0) * module, qy + (ry as f32 + 4.0) * module, module, module), dark);
+                        }
+                    }
+                }
+            } else {
+                ui.fill_round(Rect::new(qx, qy, side, side), 8.0, t.neutral_soft);
+                ui.text_aligned(Rect::new(qx, qy, side, side), "QR 없음", font(12.5), t.text3, Align::Center);
+            }
+            let rx = qx + side + 24.0;
+            let rw = x + w - 20.0 - rx;
+            let mut fy = y + 20.0;
+            fy += ui.text_wrap(rx, fy, rw, "1. 인증 앱으로 QR 코드를 찍습니다. 찍을 수 없으면 아래 비밀값을 직접 넣습니다.", font(12.5), t.text2) + 10.0;
+            if let Some(secret) = &s.secret {
+                let grouped: String = secret.chars().collect::<Vec<_>>().chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ");
+                let sr = Rect::new(rx, fy, rw, 34.0);
+                ui.fill_round(sr, 7.0, t.neutral_soft);
+                ui.text(Rect::new(rx + 10.0, fy, rw - 80.0, 34.0), &grouped, font(13.0).semibold(), t.text);
+                ui.button(Rect::new(sr.right() - 62.0, fy + 4.0, 56.0, 26.0), "복사", Btn::Secondary, Action::Copy(secret.clone()), true);
+                fy += 46.0;
+            }
+            fy += ui.text_wrap(rx, fy, rw, "2. 앱에 나온 6자리 코드를 넣고 확인합니다. 켜면 다시 로그인합니다.", font(12.5), t.text2) + 8.0;
+            ui.field(Rect::new(rx, fy, rw.min(200.0), 38.0), EditId::MOtpCode, false);
+            fy += 50.0;
+            let sending = mg.sending == Some(Op::OtpConfirm);
+            let bw = ui.button_auto(rx, fy, if sending { "확인하는 중…" } else { "확인하고 켜기" }, Btn::Primary, go(Op::OtpConfirm), !busy);
+            ui.button_auto(rx + bw + 8.0, fy, "취소", Btn::Secondary, ma(MAct::OtpCancel), !busy);
+            y + h + 26.0
+        }
+    }
+}
+
+// ───────────────────────── 서명 키 ─────────────────────────
+
+fn signers_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    let busy = mg.busy();
+    let blocker = app.approve_blocker().err();
+    if let Some(why) = &blocker {
+        y = banner(ui, x, y, w, Tone::Neutral, glyph::INFO, &format!("{why} 승인에는 이 PC의 서명 키로 한 서명이 필요합니다. 거부와 제거는 지금도 할 수 있습니다."));
+    }
+    let mine = app.key.as_ref().map(|k| k.fingerprint.as_str());
+
+    y = section_title(ui, x, y, w, &format!("승인 대기 ({})", app.pending_signers.len()));
+    if app.pending_signers.is_empty() {
+        set_card(ui, x, y, w, 1);
+        set_row(ui, x, y, w, 0.0, "기다리는 키가 없습니다", "새 PC가 키를 등록하면 여기에 나오고 알림이 옵니다");
+        y += SET_ROW + 26.0;
+    } else {
+        for p in &app.pending_signers {
+            let replaces = p.replaces == Some(true);
+            let h = if replaces { 112.0 } else { 86.0 };
+            let card = Rect::new(x, y, w, h);
+            ui.fill_round(card, 10.0, t.card);
+            ui.stroke_round(card, 10.0, if replaces { t.warn } else { t.border }, 1.0);
+            let own = Some(p.fingerprint.as_str()) == mine;
+            ui.text(Rect::new(x + 18.0, y + 12.0, w - 250.0, 20.0), &p.principal, font(13.5).semibold(), t.text);
+            let who = [
+                p.account.as_ref().map(|a| format!("계정 {a}")),
+                p.ip.as_ref().map(|i| format!("주소 {i}")),
+                p.requested_at.as_ref().map(|_| format!("요청 {}", when(&p.requested_at))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            ui.text(Rect::new(x + 18.0, y + 34.0, w - 250.0, 17.0), &who, font(12.0), t.text2);
+            ui.text(Rect::new(x + 18.0, y + 54.0, w - 250.0, 17.0), &short_fp(&p.fingerprint), font(11.5), t.text3);
+            if replaces {
+                ui.text(Rect::new(x + 18.0, y + 80.0, w - 36.0, 18.0), "같은 이름의 기존 기기가 있습니다. 승인하면 그 기기는 조회가 끊깁니다.", font(12.0).semibold(), t.warn);
+            }
+            if own {
+                ui.pill(x + w - 18.0 - 70.0, y + 14.0, "이 PC", Tone::Accent);
+            } else {
+                buttons_right(
+                    ui,
+                    x + w - 18.0,
+                    y + 12.0,
+                    &[
+                        ("거부", Btn::Secondary, go(Op::SignerReject { fp: p.fingerprint.clone(), name: p.principal.clone() }), !busy),
+                        ("승인", Btn::Primary, go(Op::SignerApprove { fp: p.fingerprint.clone(), name: p.principal.clone(), replaces }), !busy && blocker.is_none()),
+                    ],
+                );
+            }
+            y += h + 10.0;
+        }
+        y += 16.0;
+    }
+
+    let signers = app.signers.as_deref().unwrap_or(&[]);
+    y = section_title(ui, x, y, w, &format!("허용된 키 ({})", signers.len()));
+    if signers.is_empty() {
+        set_card(ui, x, y, w, 1);
+        set_row(ui, x, y, w, 0.0, "허용된 키가 없습니다", "허용된 키가 없는 서버에서는 admin 계정의 첫 키가 승인 없이 들어갑니다");
+        return y + SET_ROW + 26.0;
+    }
+    set_card(ui, x, y, w, signers.len());
+    for s in signers {
+        let own = Some(s.fingerprint.as_str()) == mine;
+        let desc = match &s.comment {
+            Some(c) if !c.is_empty() => format!("{} · {c}", short_fp(&s.fingerprint)),
+            _ => short_fp(&s.fingerprint),
+        };
+        let row = set_row(ui, x, y, w, 150.0, &s.principal, &desc);
+        let bw = ui.measure("제거", font(13.0).semibold()) + 28.0;
+        ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "제거", Btn::Secondary, go(Op::SignerRemove(s.principal.clone())), !busy);
+        if own {
+            ui.pill(row.right() - 18.0 - bw - 10.0 - 50.0, y + 21.0, "이 PC", Tone::Accent);
+        }
+        y += SET_ROW;
+    }
+    y + 26.0
+}
+
+// ───────────────────────── 계정 ─────────────────────────
+
+fn repos_summary(a: &AccountInfo) -> String {
+    match &a.repos {
+        None => "모든 저장소".into(),
+        Some(r) if r.is_empty() => "보이는 저장소 없음".into(),
+        Some(r) if r.len() <= 2 => r.join(", "),
+        Some(r) => format!("저장소 {}개", r.len()),
+    }
+}
+
+fn accounts_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    let busy = mg.busy();
+    let Some(list) = &mg.accounts else {
+        return banner(ui, x, y, w, Tone::Neutral, glyph::INFO, "계정 목록을 불러오는 중입니다…");
+    };
+    let title = match list.max {
+        Some(max) => format!("계정 ({} / 최대 {max})", list.accounts.len()),
+        None => format!("계정 ({})", list.accounts.len()),
+    };
+    y = section_title(ui, x, y, w, &title);
+    for a in &list.accounts {
+        let open = mg.acct.as_deref() == Some(a.name.as_str());
+        let card = Rect::new(x, y, w, SET_ROW);
+        ui.fill_round(card, 10.0, if open { t.accent_soft } else { t.card });
+        ui.stroke_round(card, 10.0, if open { t.accent } else { t.border }, 1.0);
+        if !open && ui.hover(card) {
+            ui.fill_round(card, 10.0, t.text.alpha(0.03));
+        }
+        let role = a.role.as_deref().unwrap_or("");
+        let desc = format!("{} · {}{}", role_label(role), repos_summary(a), a.created_at.as_ref().map(|_| format!(" · 만든 날 {}", when(&a.created_at))).unwrap_or_default());
+        set_row(ui, x, y, w, 150.0, &a.name, &desc);
+        let mut px = x + w - 18.0;
+        let (label, tone) = if a.otp { ("OTP", Tone::Ok) } else { ("OTP 없음", Tone::Warn) };
+        px -= ui.measure(label, font(11.5).semibold()) + 16.0;
+        ui.pill(px, y + 21.0, label, tone);
+        if a.me {
+            px -= ui.measure("나", font(11.5).semibold()) + 16.0 + 6.0;
+            ui.pill(px, y + 21.0, "나", Tone::Accent);
+        }
+        ui.hit(card, ma(MAct::AcctSelect(a.name.clone())));
+        y += SET_ROW + 8.0;
+        if open {
+            y = account_panel(ui, app, a, x, y, w) + 8.0;
+        }
+    }
+    y += 18.0;
+
+    // 계정 추가
+    y = section_title(ui, x, y, w, "계정 추가");
+    let full = list.max.is_some_and(|m| list.accounts.len() as u32 >= m);
+    let fw = w.min(460.0);
+    let h = 18.0 + 74.0 * 2.0 + 30.0 + 40.0 + 50.0;
+    let card = Rect::new(x, y, fw, h);
+    ui.fill_round(card, 10.0, t.card);
+    ui.stroke_round(card, 10.0, t.border, 1.0);
+    let (ix, iw) = (x + 20.0, fw - 40.0);
+    let mut fy = y + 18.0;
+    fy = labeled_field(ui, ix, fy, iw, "이름 (영문, 숫자, . _ -)", EditId::MAddName);
+    fy = labeled_field(ui, ix, fy, iw, "비밀번호 (10자 이상)", EditId::MAddPass);
+    ui.text(Rect::new(ix + 2.0, fy, iw, 18.0), "역할", font(12.0).semibold(), t.text2);
+    fy += 24.0;
+    let opts = ROLES.map(|r| (role_label(r), mg.add_role == Some(r), ma(MAct::AddRole(r))));
+    segmented(ui, ix + 3.0 * 100.0 + 6.0, fy, 100.0, &opts);
+    fy += 48.0;
+    let label = if full { "계정 수가 최대입니다" } else { "계정 추가" };
+    ui.button(Rect::new(ix, fy, iw, 36.0), label, Btn::Primary, go(Op::Account { op: "add", name: String::new(), role: None }), !busy && !full);
+    y + h + 26.0
+}
+
+/// 펼친 계정에서 고칠 수 있는 것: 역할, 보이는 저장소, 비밀번호, OTP 해제, 삭제.
+fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, x: f32, mut y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    let busy = mg.busy();
+    let role = a.role.as_deref().unwrap_or("");
+    let admin = role == "admin";
+    let repo_names: &[String] = match &mg.repo_names {
+        Some(Ok(v)) => v,
+        _ => &[],
+    };
+    let picking = !admin && mg.acct_repos.is_some();
+    let list_h = if picking { (repo_names.len().max(1) as f32) * 30.0 + 12.0 } else { 0.0 };
+    let rows = 3.0 + if admin { 0.0 } else { 1.0 };
+    let h = rows * SET_ROW + list_h;
+    let card = Rect::new(x + 16.0, y, w - 16.0, h);
+    ui.fill_round(card, 10.0, t.card);
+    ui.stroke_round(card, 10.0, t.border, 1.0);
+    let (px, pw) = (card.x, card.w);
+
+    // 역할
+    let row = set_row(ui, px, y, pw, 330.0, "역할", if a.me { "자기 역할은 바꿀 수 없습니다" } else { "admin 은 계정·키·GitHub·설정을 관리합니다" });
+    if !a.me {
+        let opts = ROLES.map(|r| (role_label(r), role == r, go(Op::Account { op: "role", name: a.name.clone(), role: Some(r.to_string()) })));
+        segmented(ui, row.right() - 18.0, y + 15.0, 100.0, &opts);
+    }
+    y += SET_ROW;
+    ui.hline(px + 18.0, y, pw - 36.0, t.border);
+
+    // 보이는 저장소
+    if !admin {
+        let desc = match &mg.repo_names {
+            Some(Err(e)) => format!("저장소 목록을 받지 못했습니다. {e}"),
+            None => "저장소 목록을 받는 중…".into(),
+            _ if mg.acct_repos.is_none() => "모든 저장소의 스택과 알림이 보입니다".into(),
+            _ => "고른 저장소의 스택과 알림만 보입니다".into(),
+        };
+        let row = set_row(ui, px, y, pw, 300.0, "보이는 저장소", &desc);
+        let all = mg.acct_repos.is_none();
+        let save_w = ui.measure("저장", font(13.0).semibold()) + 28.0;
+        ui.button(Rect::new(row.right() - 18.0 - save_w, y + 15.0, save_w, 32.0), "저장", Btn::Primary, go(Op::Account { op: "repos", name: a.name.clone(), role: None }), !busy);
+        let opts = [("전부", all, ma(MAct::AcctReposAll(true))), ("고른 것만", !all, ma(MAct::AcctReposAll(false)))];
+        segmented(ui, row.right() - 18.0 - save_w - 10.0, y + 15.0, 80.0, &opts);
+        y += SET_ROW;
+        if picking {
+            let chosen = mg.acct_repos.as_deref().unwrap_or(&[]);
+            if repo_names.is_empty() {
+                ui.text(Rect::new(px + 18.0, y, pw - 36.0, 30.0), "고를 저장소가 없습니다", font(12.5), t.text3);
+                y += 30.0;
+            }
+            for name in repo_names {
+                let rr = Rect::new(px + 18.0, y, pw - 36.0, 28.0);
+                if ui.hover(rr) {
+                    ui.fill_round(rr, 6.0, t.text.alpha(0.04));
+                }
+                checkbox(ui, rr.x + 6.0, y + 5.0, chosen.contains(name));
+                ui.text(Rect::new(rr.x + 34.0, y, rr.w - 40.0, 28.0), name, font(12.5), t.text);
+                ui.hit(rr, ma(MAct::AcctRepoToggle(name.clone())));
+                y += 30.0;
+            }
+            y += 12.0;
+        }
+        ui.hline(px + 18.0, y, pw - 36.0, t.border);
+    }
+
+    // 비밀번호 재설정
+    let row = set_row(ui, px, y, pw, 330.0, "비밀번호 재설정", "새 비밀번호를 정해 주고 따로 알려 줍니다 (10자 이상)");
+    let bw = ui.measure("바꾸기", font(13.0).semibold()) + 28.0;
+    ui.field(Rect::new(row.right() - 18.0 - bw - 8.0 - 200.0, y + 12.0, 200.0, 38.0), EditId::MAcctPass, false);
+    ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "바꾸기", Btn::Secondary, go(Op::Account { op: "passwd", name: a.name.clone(), role: None }), !busy);
+    y += SET_ROW;
+    ui.hline(px + 18.0, y, pw - 36.0, t.border);
+
+    // OTP 해제 · 삭제
+    let desc = if a.me { "자기 계정은 지울 수 없습니다" } else { "지워도 그 계정으로 등록한 서명 키는 남습니다" };
+    let row = set_row(ui, px, y, pw, 230.0, "OTP 해제 · 계정 삭제", desc);
+    buttons_right(
+        ui,
+        row.right() - 18.0,
+        y + 15.0,
+        &[
+            ("OTP 해제", Btn::Secondary, go(Op::Account { op: "clear_otp", name: a.name.clone(), role: None }), !busy && a.otp),
+            ("계정 삭제", Btn::Secondary, go(Op::Account { op: "remove", name: a.name.clone(), role: None }), !busy && !a.me),
+        ],
+    );
+    y + SET_ROW
+}
+
+// ───────────────────────── GitHub ─────────────────────────
+
+fn github_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    let t = ui.t;
+    let mg = &app.manage;
+    let busy = mg.busy();
+    let gh = app.status.as_ref().and_then(|s| s.github.as_ref());
+
+    y = section_title(ui, x, y, w, "토큰 상태");
+    match gh {
+        None => {
+            set_card(ui, x, y, w, 1);
+            set_row(ui, x, y, w, 0.0, "토큰 없음", "서버에 GitHub 토큰이 없습니다. 아래에서 넣으세요");
+            y += SET_ROW + 16.0;
+        }
+        Some(g) => {
+            let excess = g.excess.as_ref().filter(|e| !e.is_empty());
+            set_card(ui, x, y, w, 2);
+            let (label, tone, desc) = match g.token.as_deref() {
+                Some("ok") => ("정상", Tone::Ok, format!("{} 토큰", g.kind.as_deref().unwrap_or("종류 모름"))),
+                Some("rejected") => ("거부됨", Tone::Danger, "GitHub가 토큰을 받지 않습니다 (만료·폐기). 새 토큰으로 바꾸세요".to_string()),
+                Some("invalid") => ("형식 오류", Tone::Danger, "서버의 토큰 파일 형식이 올바르지 않습니다. 새 토큰으로 바꾸세요".to_string()),
+                _ => ("알 수 없음", Tone::Neutral, "아직 확인하지 않았습니다".to_string()),
+            };
+            let row = set_row(ui, x, y, w, 120.0, "토큰", &desc);
+            let pw = ui.measure(label, font(11.5).semibold()) + 16.0;
+            ui.pill(row.right() - 18.0 - pw, y + 21.0, label, tone);
+            y += SET_ROW;
+            let expires = match &g.expires {
+                Some(_) => format!("만료 {}", when(&g.expires)),
+                None => "만료일 없음".into(),
+            };
+            let perm = match (&g.excess, excess) {
+                (None, _) => "권한은 아직 확인하지 않았습니다".to_string(),
+                (_, Some(x)) => format!("필요 없는 권한: {}", x.join(", ")),
+                _ => "읽기 권한만 있습니다".to_string(),
+            };
+            let row = set_row(ui, x, y, w, 120.0, &expires, &perm);
+            let (label, tone) = match (&g.excess, excess) {
+                (None, _) => ("확인 전", Tone::Neutral),
+                (_, Some(_)) => ("권한 과다", Tone::Warn),
+                _ => ("읽기 전용", Tone::Ok),
+            };
+            let pw = ui.measure(label, font(11.5).semibold()) + 16.0;
+            ui.pill(row.right() - 18.0 - pw, y + 21.0, label, tone);
+            y += SET_ROW + 16.0;
+            if excess.is_some() {
+                let text = if g.kind.as_deref() == Some("classic") {
+                    "classic 토큰은 읽기 전용으로 만들 수 없습니다. fine-grained 토큰으로 바꾸세요."
+                } else {
+                    "토큰에 쓰기 권한이 있습니다. 토큰이 새면 저장소를 바꿀 수 있습니다. 읽기 전용 토큰으로 바꾸세요."
+                };
+                y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, text);
+            }
+        }
+    }
+    y += 10.0;
+
+    // 토큰 교체
+    y = section_title(ui, x, y, w, "토큰 교체");
+    let help = "fine-grained 토큰을 만들고 저장소 권한에서 Metadata, Contents, Actions 를 Read-only 로만 주세요. 쓰기 권한은 주지 않습니다.";
+    let hh = ui.wrap_height(help, font(12.5), w - 40.0);
+    let h = 18.0 + hh + 14.0 + 38.0 + 20.0;
+    let card = Rect::new(x, y, w, h);
+    ui.fill_round(card, 10.0, t.card);
+    ui.stroke_round(card, 10.0, t.border, 1.0);
+    let mut fy = y + 18.0;
+    fy += ui.text_wrap(x + 20.0, fy, w - 40.0, help, font(12.5), t.text2) + 14.0;
+    let bw = ui.measure("교체", font(13.0).semibold()) + 28.0;
+    ui.field(Rect::new(x + 20.0, fy, w - 40.0 - bw - 8.0, 38.0), EditId::MGhToken, false);
+    ui.button(Rect::new(x + w - 20.0 - bw, fy + 3.0, bw, 32.0), "교체", Btn::Primary, go(Op::GhToken), !busy);
+    y += h + 26.0;
+
+    // 저장소 소유자
+    y = section_title(ui, x, y, w, "저장소 소유자");
+    let rs = app.status.as_ref().map(|s| &s.remote_stacks);
+    let owners = rs.map(|r| r.owners.as_slice()).unwrap_or(&[]);
+    let added = rs.map(|r| r.owners_added.as_slice()).unwrap_or(&[]);
+    if !owners.is_empty() {
+        set_card(ui, x, y, w, owners.len());
+        for o in owners {
+            let mine = added.iter().any(|a| a.eq_ignore_ascii_case(o));
+            let row = set_row(ui, x, y, w, 110.0, o, if mine { "관리 화면에서 추가함" } else { "토큰 주인 또는 서버 설정에 적힌 소유자 (여기서 지울 수 없음)" });
+            if mine {
+                let bw = ui.measure("삭제", font(13.0).semibold()) + 28.0;
+                ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "삭제", Btn::Secondary, go(Op::OwnerRemove(o.clone())), !busy);
+            }
+            y += SET_ROW;
+        }
+        y += 14.0;
+    }
+    let blocker = app.approve_blocker().err();
+    let note = match &blocker {
+        Some(why) => format!("소유자를 더하면 그 소유자의 저장소를 스택으로 추가할 수 있게 됩니다. 이 PC의 키로 승인해야 합니다. {why}"),
+        None => "소유자를 더하면 그 소유자의 저장소를 스택으로 추가할 수 있게 됩니다. 이 PC의 키로 승인합니다.".to_string(),
+    };
+    let nh = ui.wrap_height(&note, font(12.5), w - 40.0);
+    let h = 18.0 + nh + 14.0 + 38.0 + 20.0;
+    let card = Rect::new(x, y, w, h);
+    ui.fill_round(card, 10.0, t.card);
+    ui.stroke_round(card, 10.0, t.border, 1.0);
+    let mut fy = y + 18.0;
+    fy += ui.text_wrap(x + 20.0, fy, w - 40.0, &note, font(12.5), if blocker.is_some() { t.warn } else { t.text2 }) + 14.0;
+    let bw = ui.measure("추가 (승인)", font(13.0).semibold()) + 28.0;
+    ui.field(Rect::new(x + 20.0, fy, w - 40.0 - bw - 8.0, 38.0), EditId::MOwner, false);
+    ui.button(Rect::new(x + w - 20.0 - bw, fy + 3.0, bw, 32.0), "추가 (승인)", Btn::Primary, go(Op::OwnerAdd(String::new())), !busy && blocker.is_none());
+    y + h + 26.0
+}
+
+// ───────────────────────── 서버 설정 ─────────────────────────
+
+fn server_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    let mg = &app.manage;
+    let Some(s) = mg.settings else {
+        return banner(ui, x, y, w, Tone::Neutral, glyph::INFO, "서버 설정을 불러오는 중입니다…");
+    };
+    let blocker = app.approve_blocker().err();
+    y = section_title(ui, x, y, w, "보안");
+    set_card(ui, x, y, w, 2);
+    for (key, on, desc_on, desc_off) in [
+        ("signer_approval", s.signer_approval, "켜짐. 새 서명 키는 관리자가 승인해야 등록됩니다", "꺼짐. OTP를 확인한 서명 키는 승인 없이 등록됩니다"),
+        ("require_otp", s.require_otp, "켜짐. OTP 없는 계정은 로그인할 수 없습니다", "꺼짐. 비밀번호만으로도 로그인됩니다"),
+    ] {
+        let row = set_row(ui, x, y, w, 60.0, setting_label(key), if on { desc_on } else { desc_off });
+        ui.toggle(row.right() - 58.0, y + 20.0, on, go(Op::Setting { key, value: !on }));
+        y += SET_ROW;
+    }
+    y += 14.0;
+    let note = match blocker {
+        Some(why) => format!("끄는 것(느슨하게 바꾸는 것)은 이 PC의 키로 승인해야 합니다. {why}"),
+        None => "끄는 것(느슨하게 바꾸는 것)은 이 PC의 키로 승인합니다. 켜는 것은 승인 없이 됩니다.".to_string(),
+    };
+    y += ui.text_wrap(x + 2.0, y, w - 4.0, &note, font(12.0), ui.t.text3);
+    let _ = mg.busy();
+    y + 26.0
+}

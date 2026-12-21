@@ -7,6 +7,8 @@
 mod app;
 mod dialogs;
 mod gfx;
+mod manage;
+mod manage_view;
 mod net;
 mod signing;
 mod tray;

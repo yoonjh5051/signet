@@ -60,6 +60,8 @@ pub struct Status {
     pub remote_stacks: RemoteStacks,
     #[serde(deserialize_with = "nd")]
     pub stacks: Vec<Stack>,
+    /// 서버의 GitHub 토큰 상태. 토큰을 두지 않은 서버는 없다 (v0.11).
+    pub github: Option<GithubStatus>,
     pub containers: Option<Containers>,
     pub host: Option<Host>,
     #[serde(deserialize_with = "nd")]
@@ -93,8 +95,26 @@ pub struct RemoteStacks {
     /// 토큰 주인과 서버 설정에 적은 조직 전체 (v0.10).
     #[serde(deserialize_with = "nd")]
     pub owners: Vec<String>,
+    /// 그 가운데 관리 화면에서 더한 것. 이것만 지울 수 있다 (나머지는 토큰 주인과 서버 설정에 적힌 것).
+    #[serde(deserialize_with = "nd")]
+    pub owners_added: Vec<String>,
     #[serde(deserialize_with = "nd")]
     pub templates: Vec<String>,
+}
+
+/// `/status` 의 `github` (v0.11).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct GithubStatus {
+    /// `ok` / `rejected`(만료·폐기) / `invalid`(토큰 파일 형식 오류).
+    pub token: Option<String>,
+    pub since: Option<String>,
+    /// 토큰에 있는 필요 없는 권한의 이름들. 없으면 빈 목록, 아직 보지 않았으면 `None`.
+    pub excess: Option<Vec<String>>,
+    /// `fine-grained` / `classic`.
+    pub kind: Option<String>,
+    pub expires: Option<String>,
+    pub checked_at: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -356,6 +376,24 @@ pub struct DeployStep {
 pub struct SignerList {
     #[serde(deserialize_with = "nd")]
     pub signers: Vec<Signer>,
+    /// 승인을 기다리는 키 (v0.9, `account`·`ip`·`replaces` 는 v0.11).
+    #[serde(deserialize_with = "nd")]
+    pub pending: Vec<PendingSigner>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PendingSigner {
+    #[serde(deserialize_with = "nd")]
+    pub principal: String,
+    #[serde(deserialize_with = "nd")]
+    pub fingerprint: String,
+    pub requested_at: Option<String>,
+    /// 요청한 계정.
+    pub account: Option<String>,
+    pub ip: Option<String>,
+    /// 같은 이름의 기기가 이미 있다. 승인하면 그 기기는 조회가 끊긴다.
+    pub replaces: Option<bool>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -570,6 +608,107 @@ impl NameCheck {
         self.in_use == Some(true) && self.same_key != Some(true)
     }
 }
+
+// ───────────────────────── 관리 (명세 6.14, v0.12) ─────────────────────────
+
+/// `GET /manage/me`.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ManageMe {
+    pub account: Option<String>,
+    pub role: Option<String>,
+    /// 이 세션이 OTP 로 로그인한 것인가.
+    #[serde(deserialize_with = "nd")]
+    pub otp: bool,
+    /// 서버가 OTP 를 필수로 두었는가.
+    #[serde(deserialize_with = "nd")]
+    pub otp_required: bool,
+    /// 계정에 OTP 가 켜져 있는가.
+    #[serde(deserialize_with = "nd")]
+    pub otp_set: bool,
+    /// 이 계정에 보이는 저장소. `None` 이면 전부.
+    pub repos: Option<Vec<String>>,
+    #[serde(deserialize_with = "nd")]
+    pub can: ManageCan,
+    /// 서버가 앱의 관리 요청을 받는가 (`[ops] remote_admin`).
+    pub remote_admin: Option<bool>,
+    pub rollback: Option<bool>,
+    /// 승인에 서명할 때 `server:` 줄에 넣는다.
+    pub server_id: Option<String>,
+}
+
+impl ManageMe {
+    /// 계정·GitHub·키·설정을 관리할 수 있는가.
+    pub fn is_admin(&self) -> bool {
+        self.can.accounts && self.remote_admin != Some(false)
+    }
+}
+
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ManageCan {
+    #[serde(deserialize_with = "nd")]
+    pub redeploy: bool,
+    #[serde(deserialize_with = "nd")]
+    pub stacks: bool,
+    #[serde(deserialize_with = "nd")]
+    pub accounts: bool,
+}
+
+/// `GET /manage/accounts` (admin).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct AccountList {
+    #[serde(deserialize_with = "nd")]
+    pub accounts: Vec<AccountInfo>,
+    pub max: Option<u32>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct AccountInfo {
+    #[serde(deserialize_with = "nd")]
+    pub name: String,
+    pub role: Option<String>,
+    #[serde(deserialize_with = "nd")]
+    pub otp: bool,
+    /// 보이는 저장소. `None` 이면 전부.
+    pub repos: Option<Vec<String>>,
+    pub created_at: Option<String>,
+    /// 로그인한 그 계정이다.
+    #[serde(deserialize_with = "nd")]
+    pub me: bool,
+}
+
+/// `GET /manage/settings` (admin).
+#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ManageSettings {
+    /// 서명 키 등록 시 관리자 승인.
+    #[serde(deserialize_with = "nd")]
+    pub signer_approval: bool,
+    /// OTP 필수.
+    #[serde(deserialize_with = "nd")]
+    pub require_otp: bool,
+}
+
+/// `POST /manage/otp` `{"op": "begin"}` 의 응답. `qr` 은 0/1 문자열의 줄들이다.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct OtpBegin {
+    pub secret: Option<String>,
+    pub uri: Option<String>,
+    #[serde(deserialize_with = "nd")]
+    pub qr: Vec<String>,
+}
+
+/// 서명한 승인에서 서명하는 내용 (명세 6.14). 여섯 줄이고 마지막 줄 뒤에도 줄바꿈이 있다.
+pub fn approval_payload(server: &str, action: &str, target: &str, nonce: &str, expires: &str) -> String {
+    format!("signet-approve v1\nserver: {server}\naction: {action}\ntarget: {target}\nnonce: {nonce}\nexpires: {expires}\n")
+}
+
+/// 승인 서명에 쓰는 네임스페이스. 커밋 서명(`git`)과 섞이지 않게 따로 둔다.
+pub const APPROVE_NAMESPACE: &str = "signet-approve";
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -828,5 +967,40 @@ mod tests {
 
         let r = NameCheckRequest { username: "u", password: "p", name: "dev-pc", public_key: "ssh-ed25519 AAAA" };
         assert!(!serde_json::to_string(&r).unwrap().contains("otp"));
+    }
+
+    #[test]
+    fn manage_shapes() {
+        let me: ManageMe = serde_json::from_str(
+            r#"{"account":"alice","role":"admin","otp":false,"otp_required":false,"otp_set":false,"repos":null,
+                "can":{"redeploy":true,"stacks":true,"accounts":true},"remote_admin":true,"rollback":true,"server_id":"ab12"}"#,
+        )
+        .unwrap();
+        assert!(me.is_admin() && !me.otp_set && me.repos.is_none());
+        assert_eq!(me.server_id.as_deref(), Some("ab12"));
+        let off: ManageMe = serde_json::from_str(r#"{"can":{"accounts":true},"remote_admin":false}"#).unwrap();
+        assert!(!off.is_admin());
+
+        let list: AccountList = serde_json::from_str(r#"{"accounts":[{"name":"bob","role":"viewer","otp":true,"repos":["o/r"],"me":false}],"max":20}"#).unwrap();
+        assert_eq!(list.accounts[0].repos.as_deref(), Some(&["o/r".to_string()][..]));
+
+        let sg: SignerList = serde_json::from_str(
+            r#"{"signers":[],"pending":[{"principal":"pc2","fingerprint":"SHA256:x","requested_at":"2026-12-21T01:00:00Z","account":"bob","ip":"1.2.3.4","replaces":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(sg.pending[0].replaces, Some(true));
+        let old: SignerList = serde_json::from_str(r#"{"signers":[]}"#).unwrap();
+        assert!(old.pending.is_empty());
+
+        let st: Status = serde_json::from_str(r#"{"github":{"token":"ok","excess":["Issues"],"kind":"fine-grained","expires":null},"remote_stacks":{"enabled":true,"owners":["a","b"],"owners_added":["b"]}}"#).unwrap();
+        assert_eq!(st.github.as_ref().unwrap().excess.as_deref(), Some(&["Issues".to_string()][..]));
+        assert_eq!(st.remote_stacks.owners_added, vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn approval_payload_is_six_lines() {
+        let p = approval_payload("ab12", "signer_approve", "SHA256:x", "00ff", "2026-12-21T02:10:00Z");
+        assert_eq!(p, "signet-approve v1\nserver: ab12\naction: signer_approve\ntarget: SHA256:x\nnonce: 00ff\nexpires: 2026-12-21T02:10:00Z\n");
+        assert_eq!(p.lines().count(), 6);
     }
 }

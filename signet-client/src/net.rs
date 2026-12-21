@@ -8,9 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use signet::api::{Can, Deploy, DeployList, EnrollRequest, EventBatch, NameCheckRequest, RepoList, SessionRequest, SignerList, StackRequest, Status};
+use signet::api::{
+    AccountList, Can, Deploy, DeployList, EnrollRequest, EventBatch, ManageMe, ManageSettings, NameCheckRequest, RepoList, SessionRequest, SignerList, StackRequest, Status,
+};
 use signet::cred;
-use signet::http::{self, ApiError, EnrollOutcome, NameCheckOutcome, SessionOutcome, StackOutcome};
+use signet::http::{self, ApiError, EnrollOutcome, ManageOutcome, NameCheckOutcome, SessionOutcome, StackOutcome};
 use signet::util::{now_unix, parse_utc, Secret};
 
 use crate::app::{post, Msg};
@@ -84,12 +86,19 @@ fn status_loop(shared: Arc<Shared>) {
         };
         let status = http::get_json::<Status>(&base, "/status", &token, 20_000);
         let ok = status.is_ok();
-        let unauthorized = matches!(status, Err(ApiError::Unauthorized));
+        let unauthorized = matches!(status, Err(ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined));
+        match status {
+            // 서버가 401 의 까닭을 알려 준다 (명세 v0.11 끝 항목). 앱을 다시 켜도 대기를 이어 가고, 거부되면 멈춘다.
+            Err(ApiError::SignerPending) => shared.awaiting_approval.store(true, Ordering::SeqCst),
+            Err(ApiError::SignerDeclined) => shared.awaiting_approval.store(false, Ordering::SeqCst),
+            _ => {}
+        }
         post(Msg::Status(status.map(Box::new)));
         if ok {
             shared.awaiting_approval.store(false, Ordering::SeqCst);
             if let Ok(s) = http::get_json::<SignerList>(&base, "/signers", &token, 20_000) {
                 post(Msg::Signers(s.signers));
+                post(Msg::PendingSigners(s.pending));
             }
             if let Ok(d) = http::get_json::<DeployList>(&base, "/deploys?limit=50", &token, 20_000) {
                 post(Msg::Deploys(d.deploys));
@@ -139,8 +148,8 @@ fn events_loop(shared: Arc<Shared>) {
                     nap(&shared, generation, Duration::from_secs(1), false);
                 }
             }
-            Err(ApiError::Unauthorized) => {
-                post(Msg::EventsFailed(ApiError::Unauthorized));
+            Err(e @ (ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined)) => {
+                post(Msg::EventsFailed(e));
                 let wait = if shared.awaiting_approval.load(Ordering::SeqCst) { 30 } else { 86400 };
                 nap(&shared, generation, Duration::from_secs(wait), false);
             }
@@ -266,7 +275,8 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
 }
 
 /// OTP 필수인 서버가 OTP 를 켜지 않은 계정을 거절했을 때 (`403 otp_setup_required`, 서버 0.11).
-const OTP_SETUP_TEXT: &str = "OTP를 켜야 쓸 수 있는 서버입니다. 웹 화면에서 OTP를 설정하세요.";
+/// 이 계정은 로그인할 수 없어 앱에서 OTP 를 켤 수 없다(세션이 없다). 서버에서 `signet set-otp` 로 켠다 (인수인계 0-0).
+const OTP_SETUP_TEXT: &str = "OTP를 켜야 쓸 수 있는 서버입니다. 관리자에게 OTP 설정을 요청하세요.";
 
 /// 등록 오류 코드를 사람이 읽을 말로.
 pub fn enroll_error_text(code: &str) -> String {
@@ -298,13 +308,15 @@ pub enum SessionResult {
 
 /// 로그인해서 관리 세션을 받는다 (`POST /session`, 별도 스레드).
 /// 비밀번호와 OTP 는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
-pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: Option<String>) {
+/// `manage` 면 관리 화면이 받는다 (`Msg::ManageSession`), 아니면 스택 요청 창이 받는다.
+pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: Option<String>, manage: bool) {
     std::thread::spawn(move || {
         let (base, device_token, _) = shared.target();
+        let reply = if manage { Msg::ManageSession } else { Msg::Session };
         let req = SessionRequest { username: &username, password: password.expose(), otp: otp.as_deref() };
         let mut body = match serde_json::to_vec(&req) {
             Ok(b) => b,
-            Err(e) => return post(Msg::Session(SessionResult::Failed(e.to_string()))),
+            Err(e) => return post(reply(SessionResult::Failed(e.to_string()))),
         };
         let outcome = http::post_session(&base, device_token.as_deref(), &body);
         body.iter_mut().for_each(|b| *b = 0);
@@ -312,7 +324,7 @@ pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: O
             signet::util::wipe_string(o);
         }
         drop(password);
-        post(Msg::Session(match outcome {
+        post(reply(match outcome {
             Ok(SessionOutcome::Accepted(a)) => match a.session {
                 Some(s) if !s.is_empty() => SessionResult::Ok {
                     session: Secret::new(s),
@@ -358,8 +370,8 @@ pub fn fetch_repos(shared: Arc<Shared>, since: i64) {
                         break;
                     }
                 }
-                Err(ApiError::Unauthorized) => {
-                    last = Err(ApiError::Unauthorized.message());
+                Err(e @ (ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined)) => {
+                    last = Err(e.message());
                     break;
                 }
                 Err(e) => last = last.or(Err(e.message())),
@@ -475,5 +487,100 @@ pub fn stack_error_text(code: &str) -> String {
         "not_found" => "서버에서 이 기능이 꺼져 있습니다.".into(),
         "unavailable" | "not_ready" => "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.".into(),
         other => format!("요청하지 못했습니다 ({other})."),
+    }
+}
+
+// ───────────────────────── 관리 (명세 6.14) ─────────────────────────
+
+/// 관리 세션으로 읽는 것.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ManageGet {
+    Me,
+    Accounts,
+    Settings,
+}
+
+pub enum ManageData {
+    Me(Box<ManageMe>),
+    Accounts(AccountList),
+    Settings(ManageSettings),
+}
+
+/// `GET /manage/*` (별도 스레드). 오류는 서버의 오류 코드(`session_required`, `forbidden` …)나 문장이다.
+pub fn manage_get(shared: Arc<Shared>, session: Secret, what: ManageGet) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let s = session.expose();
+        let code = |e: ApiError| match e {
+            ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined => "session_required".to_string(),
+            ApiError::Http(_, Some(c)) => c,
+            other => other.message(),
+        };
+        let result = match what {
+            ManageGet::Me => http::get_json::<ManageMe>(&base, "/manage/me", s, 20_000).map(|m| ManageData::Me(Box::new(m))),
+            ManageGet::Accounts => http::get_json::<AccountList>(&base, "/manage/accounts", s, 20_000).map(ManageData::Accounts),
+            ManageGet::Settings => http::get_json::<ManageSettings>(&base, "/manage/settings", s, 20_000).map(ManageData::Settings),
+        };
+        drop(session);
+        post(Msg::ManageData { what, result: result.map_err(code) });
+    });
+}
+
+pub enum ManagePost {
+    /// 202 면 `None` (결과는 사건으로 온다), 200 이면 본문.
+    Accepted(Option<serde_json::Value>),
+    /// 서버가 준 오류 코드.
+    Rejected(String),
+    Failed(String),
+}
+
+/// `POST /manage/*` (별도 스레드). `body` 에 비밀번호가 들어 있을 수 있어 보낸 뒤 지운다.
+pub fn manage_post(shared: Arc<Shared>, session: Secret, path: &'static str, mut body: Vec<u8>, op: crate::manage::Op) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let outcome = http::post_manage(&base, path, session.expose(), &body);
+        body.iter_mut().for_each(|b| *b = 0);
+        drop(session);
+        let result = match outcome {
+            Ok(ManageOutcome::Accepted(v)) => ManagePost::Accepted(v),
+            Ok(ManageOutcome::Rejected(_, code)) => ManagePost::Rejected(code),
+            Err(e) => ManagePost::Failed(e.message()),
+        };
+        post(Msg::ManagePosted { op, result });
+    });
+}
+
+/// 계정마다 보일 저장소를 고를 목록 (`GET /repos`, 조회 토큰). 서버가 이미 받아 둔 목록을 그대로 쓴다.
+pub fn fetch_repo_names(shared: Arc<Shared>) {
+    std::thread::spawn(move || {
+        let (base, token, _) = shared.target();
+        let result = match token {
+            None => Err("서버에 등록돼 있지 않습니다".to_string()),
+            Some(token) => http::get_json::<RepoList>(&base, "/repos", &token, 15_000).map_err(|e| e.message()).map(|l| {
+                let mut names: Vec<String> = l.repos.into_iter().map(|r| r.full_name).filter(|n| !n.is_empty()).collect();
+                names.sort_by_key(|n| n.to_lowercase());
+                names
+            }),
+        };
+        post(Msg::ManageRepos(result));
+    });
+}
+
+/// 관리 요청의 오류 코드를 사람이 읽을 말로.
+pub fn manage_error_text(code: &str) -> String {
+    match code {
+        "invalid_credentials" => "현재 비밀번호가 맞지 않습니다.".into(),
+        "weak_password" => "비밀번호는 10자 이상이어야 합니다.".into(),
+        "otp_invalid" => "코드가 맞지 않습니다. 인증 앱에 나온 지금 코드를 넣으세요.".into(),
+        "otp_setup_required" => "OTP로 로그인한 세션에서만 할 수 있습니다. OTP 코드로 다시 로그인하세요.".into(),
+        "signature_required" => "이 요청에는 서명한 승인이 필요합니다.".into(),
+        "self" => "자기 계정의 역할을 바꾸거나 지울 수 없습니다.".into(),
+        "invalid_role" => "역할을 고르세요.".into(),
+        "invalid_name" => "이름은 영문, 숫자, . _ - 만 쓸 수 있습니다.".into(),
+        "invalid_token" => "GitHub 토큰 형식이 아닙니다 (github_pat_… 또는 ghp_…).".into(),
+        "invalid_repo" => "저장소 목록이 올바르지 않습니다.".into(),
+        "forbidden" => "이 계정으로는 할 수 없습니다 (admin 전용).".into(),
+        "not_found" => "서버가 앱의 관리 요청을 받지 않게 설정돼 있습니다 (remote_admin = false).".into(),
+        other => stack_error_text(other),
     }
 }

@@ -19,6 +19,10 @@ pub struct Response {
 pub enum ApiError {
     /// 401 — 토큰이 없거나 틀렸거나 폐기됨. 재시도하지 않는다.
     Unauthorized,
+    /// 401 `signer_pending` — 이 토큰과 함께 보낸 키가 승인을 기다린다 (명세 v0.11 끝 항목).
+    SignerPending,
+    /// 401 `signer_declined` — 이 토큰과 함께 보낸 키의 요청이 거부됐다.
+    SignerDeclined,
     /// 그 밖의 상태 코드와 본문의 `error` 값.
     Http(u32, Option<String>),
     /// 연결 실패·시간 초과 등.
@@ -31,6 +35,8 @@ impl ApiError {
     pub fn message(&self) -> String {
         match self {
             ApiError::Unauthorized => "토큰 확인 필요".into(),
+            ApiError::SignerPending => "관리자 승인 대기".into(),
+            ApiError::SignerDeclined => "등록 요청이 거부됨".into(),
             ApiError::Http(503, _) => "서버가 아직 준비 중".into(),
             ApiError::Http(502, _) => "서버가 꺼져 있음".into(),
             ApiError::Http(code, Some(e)) => format!("서버 응답 {code} ({e})"),
@@ -211,8 +217,40 @@ pub fn get_json<T: DeserializeOwned>(base: &str, path: &str, token: &str, receiv
     let r = request("GET", &url, Some(token), None, receive_timeout_ms).map_err(ApiError::Network)?;
     match r.status {
         200 => serde_json::from_slice(&r.body).map_err(|e| ApiError::Parse(e.to_string())),
-        401 => Err(ApiError::Unauthorized),
+        401 => Err(unauthorized(&r.body)),
         code => Err(ApiError::Http(code, error_code(&r.body))),
+    }
+}
+
+/// `401` 의 본문으로 까닭을 가른다. 상태 코드는 늘 `401` 이라 옛 서버와 섞여도 된다.
+fn unauthorized(body: &[u8]) -> ApiError {
+    match error_code(body).as_deref() {
+        Some("signer_pending") => ApiError::SignerPending,
+        Some("signer_declined") => ApiError::SignerDeclined,
+        _ => ApiError::Unauthorized,
+    }
+}
+
+/// 관리 요청의 결과 (명세 6.14).
+pub enum ManageOutcome {
+    /// 200 이면 본문(OTP 켜기의 `begin`), 202 면 `None` (결과는 사건으로 온다).
+    Accepted(Option<serde_json::Value>),
+    /// 서버가 준 오류 코드 (`session_required`, `signature_required`, `weak_password` …).
+    Rejected(u32, String),
+}
+
+/// `POST /manage/*`. 관리 세션으로 부른다. 본문에 비밀번호가 들어 있을 수 있으므로 호출한 쪽에서 보낸 뒤 지운다.
+pub fn post_manage(base: &str, path: &str, session: &str, body: &[u8]) -> Result<ManageOutcome, ApiError> {
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let r = request("POST", &url, Some(session), Some(body), 30_000).map_err(ApiError::Network)?;
+    match r.status {
+        200 => serde_json::from_slice(&r.body).map(|v| ManageOutcome::Accepted(Some(v))).map_err(|e| ApiError::Parse(e.to_string())),
+        202 => Ok(ManageOutcome::Accepted(None)),
+        status => match error_code(&r.body) {
+            Some(code) => Ok(ManageOutcome::Rejected(status, code)),
+            None if status == 401 => Ok(ManageOutcome::Rejected(401, "session_required".into())),
+            None => Err(ApiError::Http(status, None)),
+        },
     }
 }
 

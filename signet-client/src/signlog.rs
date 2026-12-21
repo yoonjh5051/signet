@@ -13,6 +13,8 @@ use crate::paths;
 pub struct SignArgs {
     pub key: String,
     pub file: String,
+    /// `-n` 의 값. git 은 늘 `git` 이다.
+    pub namespace: Option<String>,
 }
 
 pub fn is_sign(args: &[String]) -> bool {
@@ -28,7 +30,8 @@ pub fn parse_sign_args(args: &[String]) -> Option<SignArgs> {
     if file.starts_with('-') || file == key {
         return None;
     }
-    Some(SignArgs { key, file })
+    let namespace = args.iter().position(|a| a == "-n").and_then(|i| args.get(i + 1)).cloned();
+    Some(SignArgs { key, file, namespace })
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -174,9 +177,14 @@ mod tests {
     #[test]
     fn sign_args() {
         let a = v(&["-Y", "sign", "-n", "git", "-f", "C:/k/git_signing.pub", r"C:\Temp/.git_signing_buffer_tmpX"]);
-        assert_eq!(parse_sign_args(&a), Some(SignArgs { key: "C:/k/git_signing.pub".into(), file: r"C:\Temp/.git_signing_buffer_tmpX".into() }));
+        assert_eq!(
+            parse_sign_args(&a),
+            Some(SignArgs { key: "C:/k/git_signing.pub".into(), file: r"C:\Temp/.git_signing_buffer_tmpX".into(), namespace: Some("git".into()) })
+        );
         let u = v(&["-Y", "sign", "-n", "git", "-f", "k.pub", "-U", "buf"]);
         assert_eq!(parse_sign_args(&u).unwrap().file, "buf");
+        let approve = v(&["-Y", "sign", "-n", "signet-approve", "-f", "k.pub", "buf"]);
+        assert_eq!(parse_sign_args(&approve).unwrap().namespace.as_deref(), Some("signet-approve"));
         assert!(parse_sign_args(&v(&["-Y", "verify", "-n", "git", "-f", "allowed", "-s", "sig"])).is_none());
         assert!(parse_sign_args(&v(&["-Y", "sign", "-n", "git", "-f", "k.pub"])).is_none());
     }

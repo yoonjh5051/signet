@@ -1,0 +1,775 @@
+//! 관리 화면의 상태와 흐름 (서버 0.12, 명세 6.14).
+//!
+//! 웹 화면은 보기만 하고, 계정·서명 키·GitHub·서버 설정의 관리는 앱이 한다.
+//! - 관리 세션(`POST /session`)은 이 화면에 있는 동안 메모리에만 둔다. 다른 화면으로 옮기면 끝낸다.
+//! - 쓰기는 전부 `202` 로 접수되고 결과는 사건으로 온다. 관리 사건은 admin 에게만 보이므로,
+//!   누구나 하는 일(내 비밀번호, 내 OTP)은 접수로 끝내고, admin 의 일은 사건을 기다린다.
+//! - 믿는 범위를 넓히는 일(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기)은 이 PC 의 서명 키로
+//!   서명한 승인을 붙인다. 서명 창에 무엇을 승인하는지 보이고, 매번 키 암호를 묻는다.
+
+use serde_json::{json, Value};
+use signet::api::{self, AccountList, Event, ManageMe, ManageSettings, OtpBegin};
+use signet::util::{iso_utc, now_unix, random_hex, Secret};
+
+use crate::app::{Alert, App, EditId, View, WinKind};
+use crate::net::{self, ManageData, ManageGet, ManagePost};
+
+/// 서버의 역할 이름 (`accounts.ROLES`). 화면에는 `role_label` 로 적는다.
+pub const ROLES: [&str; 3] = ["viewer", "deployer", "admin"];
+/// 접수한 뒤 결과 사건을 기다리는 시간.
+const RESULT_WAIT_SECS: i64 = 60;
+/// 승인 서명의 기한. 서버는 10분 안을 받는다.
+const APPROVE_TTL_SECS: i64 = 300;
+
+pub fn role_label(role: &str) -> &'static str {
+    match role {
+        "admin" => "관리자",
+        "deployer" => "배포 담당",
+        "viewer" => "보기 전용",
+        _ => "알 수 없음",
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tab {
+    #[default]
+    Me,
+    Signers,
+    Accounts,
+    Github,
+    Server,
+}
+
+/// 서버에 보내는 관리 요청 하나.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Op {
+    Password,
+    OtpBegin,
+    OtpConfirm,
+    SignerApprove { fp: String, name: String, replaces: bool },
+    SignerReject { fp: String, name: String },
+    SignerRemove(String),
+    /// `op` 는 `add`·`role`·`passwd`·`clear_otp`·`remove`·`repos`. `role` 은 `add`·`role` 에만.
+    Account { op: &'static str, name: String, role: Option<String> },
+    GhToken,
+    OwnerAdd(String),
+    OwnerRemove(String),
+    Setting { key: &'static str, value: bool },
+}
+
+pub fn setting_label(key: &str) -> &'static str {
+    match key {
+        "signer_approval" => "서명 키 등록 시 관리자 승인",
+        "require_otp" => "OTP 필수",
+        _ => "설정",
+    }
+}
+
+impl Op {
+    pub fn label(&self) -> String {
+        match self {
+            Op::Password => "비밀번호 변경".into(),
+            Op::OtpBegin | Op::OtpConfirm => "OTP 켜기".into(),
+            Op::SignerApprove { name, .. } => format!("서명 키 승인: {name}"),
+            Op::SignerReject { name, .. } => format!("서명 키 거부: {name}"),
+            Op::SignerRemove(n) => format!("서명 키 제거: {n}"),
+            Op::Account { op, name, role } => match *op {
+                "add" => format!("계정 추가: {name}"),
+                "role" => format!("역할 변경: {name} → {}", role_label(role.as_deref().unwrap_or(""))),
+                "passwd" => format!("비밀번호 재설정: {name}"),
+                "clear_otp" => format!("OTP 해제: {name}"),
+                "remove" => format!("계정 삭제: {name}"),
+                "repos" => format!("보이는 저장소 변경: {name}"),
+                other => format!("{other}: {name}"),
+            },
+            Op::GhToken => "GitHub 토큰 교체".into(),
+            Op::OwnerAdd(o) => format!("저장소 소유자 추가: {o}"),
+            Op::OwnerRemove(o) => format!("저장소 소유자 삭제: {o}"),
+            Op::Setting { key, value } => format!("{} {}", setting_label(key), if *value { "켜기" } else { "끄기" }),
+        }
+    }
+
+    fn path(&self) -> &'static str {
+        match self {
+            Op::Password => "/manage/password",
+            Op::OtpBegin | Op::OtpConfirm => "/manage/otp",
+            Op::SignerApprove { .. } | Op::SignerReject { .. } => "/manage/signers/approve",
+            Op::SignerRemove(_) => "/manage/signers/remove",
+            Op::Account { .. } => "/manage/accounts",
+            Op::GhToken | Op::OwnerAdd(_) | Op::OwnerRemove(_) => "/manage/github",
+            Op::Setting { .. } => "/manage/settings",
+        }
+    }
+
+    /// 성공하면 나는 사건. `None` 이면 접수로 끝낸다 (admin 이 아닌 계정에는 관리 사건이 오지 않는다).
+    fn done_kind(&self) -> Option<&'static str> {
+        Some(match self {
+            Op::Password | Op::OtpBegin | Op::OtpConfirm => return None,
+            Op::SignerApprove { .. } => "signer_added",
+            Op::SignerReject { .. } => "signer_declined",
+            Op::SignerRemove(_) => "signer_removed",
+            Op::Account { op: "add", .. } => "account_added",
+            Op::Account { op: "remove", .. } => "account_removed",
+            Op::Account { .. } => "account_changed",
+            Op::GhToken => "gh_token_changed",
+            Op::OwnerAdd(_) | Op::OwnerRemove(_) => "owners_changed",
+            Op::Setting { .. } => "settings_changed",
+        })
+    }
+
+    /// 서명한 승인이 필요한 일이면 `(action, target)` (명세 6.14 의 표).
+    pub fn approval(&self) -> Option<(&'static str, String)> {
+        match self {
+            Op::SignerApprove { fp, .. } => Some(("signer_approve", fp.clone())),
+            Op::OwnerAdd(o) => Some(("owner_add", o.clone())),
+            Op::Setting { key, value: false } => Some(("setting_off", key.to_string())),
+            _ => None,
+        }
+    }
+
+    /// 보내기 전에 한 번 더 묻는 일.
+    pub fn needs_confirm(&self) -> bool {
+        matches!(
+            self,
+            Op::SignerReject { .. } | Op::SignerRemove(_) | Op::OwnerRemove(_) | Op::Account { op: "remove" | "clear_otp" | "role", .. }
+        ) || matches!(self, Op::SignerApprove { replaces: true, .. })
+    }
+
+    /// 확인을 물을 때 적는 말.
+    pub fn confirm_text(&self) -> String {
+        match self {
+            Op::SignerApprove { name, .. } => {
+                format!("같은 이름({name})의 기존 기기가 있습니다. 승인하면 그 기기는 조회가 끊기고 다시 등록해야 합니다. 승인할까요?")
+            }
+            Op::SignerReject { name, .. } => format!("{name}의 등록 요청을 거부합니다. 그 PC는 다시 등록해야 합니다."),
+            Op::SignerRemove(n) => format!("서명 키 {n}을(를) 허용 목록에서 뺍니다. 그 키로 서명한 커밋은 더 배포되지 않고, 그 PC의 조회 토큰도 끊깁니다."),
+            Op::OwnerRemove(o) => format!("저장소 소유자 {o}을(를) 뺍니다. 그 소유자의 저장소는 새로 추가할 수 없습니다."),
+            Op::Account { op: "remove", name, .. } => format!("계정 {name}을(를) 지웁니다. 그 계정으로 등록한 서명 키는 그대로 남습니다."),
+            Op::Account { op: "clear_otp", name, .. } => format!("{name}의 OTP를 해제합니다. 그 계정은 비밀번호만으로 로그인하게 됩니다."),
+            Op::Account { op: "role", name, role } => format!("{name}의 역할을 '{}'(으)로 바꿉니다.", role_label(role.as_deref().unwrap_or(""))),
+            other => format!("{}을(를) 진행할까요?", other.label()),
+        }
+    }
+}
+
+/// 관리 화면에서 일어나는 동작.
+#[derive(Clone, PartialEq, Debug)]
+pub enum MAct {
+    Tab(Tab),
+    Login,
+    Logout,
+    Reload,
+    /// 요청을 고른다. 확인이 필요하면 묻고, 아니면 바로 보낸다.
+    Go(Op),
+    Confirm,
+    CancelConfirm,
+    OtpCancel,
+    CloseNotice,
+    /// 계정 하나를 펼쳐 고친다. 같은 것을 다시 누르면 접는다.
+    AcctSelect(String),
+    AcctRepoToggle(String),
+    /// 보이는 저장소를 전부로 / 고른 것만으로.
+    AcctReposAll(bool),
+    AddRole(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Phase {
+    #[default]
+    Login,
+    LoggingIn,
+    Ready,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoticeKind {
+    Ok,
+    Info,
+    Error,
+}
+
+/// 서명한 승인을 기다리는 요청. 서명 창이 이것을 들고 있다.
+pub struct ApproveJob {
+    pub op: Op,
+    body: Value,
+    pub payload: String,
+    /// 서명 창에 적는 말: 무엇을, 무엇에, 어느 서버에.
+    pub what: String,
+    pub target: String,
+    pub server: String,
+}
+
+#[derive(Default)]
+pub struct Manage {
+    pub phase: Phase,
+    pub need_otp: bool,
+    /// 로그인 창의 오류.
+    pub error: Option<String>,
+    session: Option<Secret>,
+    session_until: i64,
+    pub tab: Tab,
+    pub me: Option<ManageMe>,
+    pub accounts: Option<AccountList>,
+    pub settings: Option<ManageSettings>,
+    /// admin 자료를 읽지 못한 까닭.
+    pub load_error: Option<String>,
+    /// OTP 켜기의 첫 단계 응답 (QR 과 비밀값).
+    pub otp_setup: Option<OtpBegin>,
+    /// 서버로 가는 중인 요청.
+    pub sending: Option<Op>,
+    /// 접수됐고 결과 사건을 기다리는 요청과 보낸 때.
+    pub waiting: Option<(Op, i64)>,
+    pub notice: Option<(NoticeKind, String)>,
+    /// 보내기 전에 확인을 묻는 요청.
+    pub confirm: Option<Op>,
+    /// 계정마다 보일 저장소를 고르는 목록 (`/repos`).
+    pub repo_names: Option<Result<Vec<String>, String>>,
+    /// 펼친 계정과, 그 계정에서 고르고 있는 저장소 (`None` 이면 전부).
+    pub acct: Option<String>,
+    pub acct_repos: Option<Vec<String>>,
+    pub add_role: Option<&'static str>,
+}
+
+impl Manage {
+    pub fn logged_in(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.sending.is_some() || self.waiting.is_some()
+    }
+
+    pub fn is_admin(&self) -> bool {
+        self.me.as_ref().is_some_and(|m| m.is_admin())
+    }
+}
+
+impl App {
+    fn mg_notice(&mut self, kind: NoticeKind, text: impl Into<String>) {
+        self.manage.notice = Some((kind, text.into()));
+        self.invalidate(WinKind::Main);
+    }
+
+    /// 관리 세션을 끝내고 로그인 창으로 돌아간다. 고르던 탭과 알림은 남긴다.
+    pub fn manage_logout(&mut self, why: Option<String>) {
+        let m = &mut self.manage;
+        if let Some(s) = m.session.take() {
+            net::end_session(self.net.clone(), s);
+        }
+        let (tab, notice) = (m.tab, m.notice.take());
+        *m = Manage { tab, notice, error: why, ..Manage::default() };
+        for id in MANAGE_SECRETS {
+            self.set_edit(WinKind::Main, *id, "");
+        }
+        self.set_edit(WinKind::Main, EditId::Password, "");
+        self.set_edit(WinKind::Main, EditId::Otp, "");
+        self.invalidate(WinKind::Main);
+    }
+
+    /// 관리 화면으로 들어왔다. 로그인돼 있으면 자료를 새로 읽는다.
+    pub fn manage_enter(&mut self) {
+        if self.manage.logged_in() {
+            self.manage_reload();
+        } else if self.manage.phase == Phase::Login {
+            self.focus_edit(WinKind::Main, EditId::User);
+        }
+    }
+
+    fn manage_reload(&mut self) {
+        let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) else { return };
+        net::manage_get(self.net.clone(), s, ManageGet::Me);
+        self.net.request_refresh();
+    }
+
+    fn manage_login(&mut self) {
+        let m = WinKind::Main;
+        if self.manage.phase != Phase::Login {
+            return;
+        }
+        let user = self.edit_text(m, EditId::User).trim().to_string();
+        let password = Secret::new(self.edit_text(m, EditId::Password));
+        let otp = self.edit_text(m, EditId::Otp).trim().to_string();
+        if user.is_empty() || password.is_empty() {
+            self.manage.error = Some("아이디와 비밀번호를 입력하세요.".into());
+            return;
+        }
+        if self.manage.need_otp && otp.is_empty() {
+            self.manage.error = Some("OTP 코드를 입력하세요.".into());
+            return;
+        }
+        self.manage.error = None;
+        self.manage.phase = Phase::LoggingIn;
+        // 코드는 한 번만 쓸 수 있다. 보낸 코드는 칸에서 지운다.
+        self.set_edit(m, EditId::Otp, "");
+        let need_otp = self.manage.need_otp;
+        net::login(self.net.clone(), user, password, need_otp.then_some(otp), true);
+    }
+
+    pub fn on_manage_session(&mut self, r: net::SessionResult) {
+        let m = WinKind::Main;
+        if self.manage.phase != Phase::LoggingIn {
+            // 그사이 화면을 떠났다. 받은 세션은 바로 끝낸다.
+            if let net::SessionResult::Ok { session, .. } = r {
+                net::end_session(self.net.clone(), session);
+            }
+            return;
+        }
+        match r {
+            net::SessionResult::Ok { session, expires_in, .. } => {
+                self.manage.session = Some(session);
+                self.manage.session_until = now_unix() + expires_in as i64;
+                self.manage.phase = Phase::Ready;
+                self.manage.need_otp = false;
+                self.manage.error = None;
+                self.set_edit(m, EditId::Password, "");
+                self.manage_reload();
+            }
+            net::SessionResult::OtpRequired => {
+                self.manage.need_otp = true;
+                self.manage.phase = Phase::Login;
+                self.focus_edit(m, EditId::Otp);
+            }
+            net::SessionResult::Rejected(code) => {
+                self.manage.phase = Phase::Login;
+                self.manage.error = Some(net::stack_error_text(&code));
+                self.focus_edit(m, if code == "otp_invalid" { EditId::Otp } else { EditId::Password });
+            }
+            net::SessionResult::Failed(e) => {
+                self.manage.phase = Phase::Login;
+                self.manage.error = Some(format!("로그인하지 못했습니다. {e}"));
+            }
+        }
+        self.invalidate(m);
+    }
+
+    pub fn on_manage_data(&mut self, what: ManageGet, result: Result<ManageData, String>) {
+        if !self.manage.logged_in() {
+            return;
+        }
+        match result {
+            Ok(ManageData::Me(me)) => {
+                let admin = me.is_admin();
+                self.manage.me = Some(*me);
+                if admin {
+                    if let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) {
+                        net::manage_get(self.net.clone(), s, ManageGet::Accounts);
+                    }
+                    if let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) {
+                        net::manage_get(self.net.clone(), s, ManageGet::Settings);
+                    }
+                    if self.manage.repo_names.is_none() {
+                        net::fetch_repo_names(self.net.clone());
+                    }
+                } else if self.manage.tab != Tab::Me {
+                    self.manage.tab = Tab::Me;
+                }
+            }
+            Ok(ManageData::Accounts(a)) => {
+                self.manage.accounts = Some(a);
+                self.manage.load_error = None;
+            }
+            Ok(ManageData::Settings(s)) => {
+                self.manage.settings = Some(s);
+                self.manage.load_error = None;
+            }
+            Err(code) if code == "session_required" => {
+                self.manage_logout(Some(net::stack_error_text("session_required")));
+            }
+            Err(code) => {
+                let text = match code.as_str() {
+                    "otp_setup_required" => "OTP 필수 서버입니다. OTP를 켜고 OTP 코드로 다시 로그인하면 관리 기능을 쓸 수 있습니다.".to_string(),
+                    _ if what == ManageGet::Me => format!("계정 정보를 읽지 못했습니다. {}", net::manage_error_text(&code)),
+                    _ => net::manage_error_text(&code),
+                };
+                self.manage.load_error = Some(text);
+            }
+        }
+        self.invalidate(WinKind::Main);
+    }
+
+    pub fn on_manage_repos(&mut self, r: Result<Vec<String>, String>) {
+        self.manage.repo_names = Some(r);
+        self.invalidate(WinKind::Main);
+    }
+
+    pub fn manage_action(&mut self, a: MAct) {
+        let m = WinKind::Main;
+        match a {
+            MAct::Tab(t) => {
+                if self.manage.tab != t {
+                    self.manage.tab = t;
+                    self.manage.confirm = None;
+                    self.scroll.remove(&crate::app::ScrollId::Page);
+                }
+            }
+            MAct::Login => self.manage_login(),
+            MAct::Logout => self.manage_logout(None),
+            MAct::Reload => {
+                self.manage_reload();
+                self.toast("새로 고침 중");
+            }
+            MAct::Go(op) => {
+                if self.manage.busy() {
+                    return;
+                }
+                if op.needs_confirm() {
+                    self.manage.confirm = Some(op);
+                } else {
+                    self.manage_start(op);
+                }
+            }
+            MAct::Confirm => {
+                if let Some(op) = self.manage.confirm.take() {
+                    self.manage_start(op);
+                }
+            }
+            MAct::CancelConfirm => self.manage.confirm = None,
+            MAct::OtpCancel => {
+                self.manage.otp_setup = None;
+                self.set_edit(m, EditId::MOtpCode, "");
+            }
+            MAct::CloseNotice => self.manage.notice = None,
+            MAct::AcctSelect(name) => {
+                if self.manage.acct.as_deref() == Some(name.as_str()) {
+                    self.manage.acct = None;
+                } else {
+                    self.manage.acct_repos = self.manage.accounts.as_ref().and_then(|l| l.accounts.iter().find(|a| a.name == name)).and_then(|a| a.repos.clone());
+                    self.manage.acct = Some(name);
+                    self.set_edit(m, EditId::MAcctPass, "");
+                    if self.manage.repo_names.is_none() {
+                        net::fetch_repo_names(self.net.clone());
+                    }
+                }
+                self.manage.confirm = None;
+            }
+            MAct::AcctRepoToggle(repo) => {
+                let list = self.manage.acct_repos.get_or_insert_with(Vec::new);
+                match list.iter().position(|r| *r == repo) {
+                    Some(i) => {
+                        list.remove(i);
+                    }
+                    None => list.push(repo),
+                }
+            }
+            MAct::AcctReposAll(all) => self.manage.acct_repos = if all { None } else { Some(Vec::new()) },
+            MAct::AddRole(r) => self.manage.add_role = Some(r),
+        }
+        self.invalidate(m);
+    }
+
+    /// 입력 칸과 고른 값으로 요청의 본문을 만든다. 모자란 것이 있으면 사람이 읽을 까닭.
+    fn manage_body(&self, op: &Op) -> Result<Value, String> {
+        let m = WinKind::Main;
+        let text = |id| self.edit_text(m, id);
+        Ok(match op {
+            Op::Password => {
+                let (cur, new, again) = (text(EditId::MCurPass), text(EditId::MNewPass), text(EditId::MNewPass2));
+                if cur.is_empty() {
+                    return Err("현재 비밀번호를 입력하세요.".into());
+                }
+                if new.chars().count() < 10 {
+                    return Err("새 비밀번호는 10자 이상이어야 합니다.".into());
+                }
+                if new != again {
+                    return Err("새 비밀번호 두 칸이 서로 다릅니다.".into());
+                }
+                json!({ "current": cur, "new": new })
+            }
+            Op::OtpBegin => {
+                let cur = text(EditId::MOtpPass);
+                if cur.is_empty() {
+                    return Err("비밀번호를 입력하세요.".into());
+                }
+                json!({ "op": "begin", "current": cur })
+            }
+            Op::OtpConfirm => {
+                let code: String = text(EditId::MOtpCode).chars().filter(|c| !c.is_whitespace()).collect();
+                if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+                    return Err("인증 앱에 나온 6자리 코드를 입력하세요.".into());
+                }
+                json!({ "op": "confirm", "code": code })
+            }
+            Op::SignerApprove { fp, .. } => json!({ "action": "approve", "fingerprint": fp }),
+            Op::SignerReject { fp, .. } => json!({ "action": "reject", "fingerprint": fp }),
+            Op::SignerRemove(name) => json!({ "name": name }),
+            Op::Account { op: "add", .. } => {
+                let name = text(EditId::MAddName).trim().to_string();
+                let pw = text(EditId::MAddPass);
+                let Some(role) = self.manage.add_role else { return Err("역할을 고르세요.".into()) };
+                if name.is_empty() {
+                    return Err("계정 이름을 입력하세요.".into());
+                }
+                if pw.chars().count() < 10 {
+                    return Err("비밀번호는 10자 이상이어야 합니다.".into());
+                }
+                json!({ "op": "add", "name": name, "password": pw, "role": role })
+            }
+            Op::Account { op: "passwd", name, .. } => {
+                let pw = text(EditId::MAcctPass);
+                if pw.chars().count() < 10 {
+                    return Err("새 비밀번호는 10자 이상이어야 합니다.".into());
+                }
+                json!({ "op": "passwd", "name": name, "password": pw })
+            }
+            Op::Account { op: "role", name, role } => json!({ "op": "role", "name": name, "role": role }),
+            Op::Account { op: "repos", name, .. } => {
+                let repos = self.manage.acct_repos.clone();
+                if repos.as_ref().is_some_and(|r| r.is_empty()) {
+                    return Err("저장소를 하나 이상 고르거나 '전부'를 고르세요.".into());
+                }
+                json!({ "op": "repos", "name": name, "repos": repos })
+            }
+            Op::Account { op, name, .. } => json!({ "op": op, "name": name }),
+            Op::GhToken => {
+                let token = text(EditId::MGhToken).trim().to_string();
+                if token.is_empty() {
+                    return Err("토큰을 붙여 넣으세요.".into());
+                }
+                json!({ "op": "token", "token": token })
+            }
+            Op::OwnerAdd(o) => json!({ "op": "owner_add", "owner": o }),
+            Op::OwnerRemove(o) => json!({ "op": "owner_remove", "owner": o }),
+            Op::Setting { key, value } => json!({ "key": key, "value": value }),
+        })
+    }
+
+    /// 요청을 시작한다. 서명한 승인이 필요하면 서명 창을 먼저 띄운다.
+    fn manage_start(&mut self, op: Op) {
+        if !self.manage.logged_in() || self.manage.busy() {
+            return;
+        }
+        // 소유자 추가는 입력 칸에서 이름을 읽는다.
+        let op = match op {
+            Op::OwnerAdd(o) if o.is_empty() => Op::OwnerAdd(self.edit_text(WinKind::Main, EditId::MOwner).trim().to_string()),
+            Op::Account { op: "add", .. } => {
+                Op::Account { op: "add", name: self.edit_text(WinKind::Main, EditId::MAddName).trim().to_string(), role: self.manage.add_role.map(String::from) }
+            }
+            other => other,
+        };
+        if matches!(&op, Op::OwnerAdd(o) if o.is_empty()) {
+            return self.mg_notice(NoticeKind::Error, "추가할 소유자(GitHub 사용자나 조직 이름)를 입력하세요.");
+        }
+        let body = match self.manage_body(&op) {
+            Ok(b) => b,
+            Err(e) => return self.mg_notice(NoticeKind::Error, e),
+        };
+        self.manage.notice = None;
+        match op.approval() {
+            None => self.manage_send(op, body),
+            Some((action, target)) => {
+                if let Err(why) = self.approve_blocker() {
+                    return self.mg_notice(NoticeKind::Error, why);
+                }
+                let server_id = self.manage.me.as_ref().and_then(|m| m.server_id.clone()).unwrap_or_default();
+                let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(now_unix() + APPROVE_TTL_SECS));
+                let server = self
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.server_name.clone())
+                    .unwrap_or_else(|| self.settings.server_url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string());
+                let (what, shown) = match &op {
+                    Op::SignerApprove { name, .. } => ("서명 키 승인", format!("{name} · {}", crate::dialogs::short_fp(&target))),
+                    Op::OwnerAdd(o) => ("저장소 소유자 추가", o.clone()),
+                    Op::Setting { key, .. } => ("보안 설정 끄기", setting_label(key).to_string()),
+                    _ => ("승인", target.clone()),
+                };
+                self.open_approve(ApproveJob { op, body, payload, what: what.into(), target: shown, server });
+            }
+        }
+    }
+
+    /// 서명한 승인을 낼 수 없는 까닭. 이 PC 의 키가 서버에서 허용돼 있어야 한다.
+    pub fn approve_blocker(&self) -> Result<(), String> {
+        if self.settings.key_path.is_empty() || self.key.is_none() {
+            return Err("이 PC에 서명 키가 없습니다.".into());
+        }
+        if self.key_registered() != Some(true) {
+            return Err("이 PC의 키가 승인된 뒤에 할 수 있습니다.".into());
+        }
+        match self.manage.me.as_ref().and_then(|m| m.server_id.as_deref()) {
+            Some(id) if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
+            _ => Err("서버 식별자를 받지 못했습니다. 새로 고친 뒤 다시 시도하세요.".into()),
+        }
+    }
+
+    /// 승인 서명이 끝났다. 서명을 붙여 보낸다.
+    pub fn approve_signed(&mut self, job: ApproveJob, signature: String) {
+        let ApproveJob { op, mut body, payload, .. } = job;
+        body["approval"] = json!({ "payload": payload, "signature": signature });
+        self.manage_send(op, body);
+    }
+
+    pub fn approve_failed(&mut self, why: String) {
+        self.mg_notice(NoticeKind::Error, why);
+    }
+
+    fn manage_send(&mut self, op: Op, body: Value) {
+        let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) else { return };
+        let bytes = match serde_json::to_vec(&body) {
+            Ok(b) => b,
+            Err(e) => return self.mg_notice(NoticeKind::Error, e.to_string()),
+        };
+        drop(body);
+        self.manage.sending = Some(op.clone());
+        net::manage_post(self.net.clone(), s, op.path(), bytes, op);
+        self.invalidate(WinKind::Main);
+    }
+
+    pub fn on_manage_posted(&mut self, op: Op, result: ManagePost) {
+        let m = WinKind::Main;
+        if self.manage.sending.as_ref() != Some(&op) {
+            return;
+        }
+        self.manage.sending = None;
+        match result {
+            ManagePost::Accepted(body) => {
+                self.manage_clear_inputs(&op);
+                match (&op, op.done_kind()) {
+                    (Op::OtpBegin, _) => {
+                        let setup = body.and_then(|v| serde_json::from_value::<OtpBegin>(v).ok()).filter(|o| !o.qr.is_empty() || o.secret.is_some());
+                        match setup {
+                            Some(s) => {
+                                self.manage.otp_setup = Some(s);
+                                self.focus_edit(m, EditId::MOtpCode);
+                            }
+                            None => self.mg_notice(NoticeKind::Error, "서버가 OTP 설정 정보를 주지 않았습니다."),
+                        }
+                    }
+                    (Op::OtpConfirm, _) => {
+                        // 켠 뒤에는 세션을 버리고 OTP 로 다시 로그인한다 (인수인계 0-0).
+                        self.manage.notice = Some((NoticeKind::Ok, "OTP를 켰습니다. 이제 OTP 코드로 다시 로그인하세요.".into()));
+                        self.manage_logout(None);
+                        self.manage.need_otp = true;
+                    }
+                    (Op::Password, _) => self.mg_notice(NoticeKind::Ok, "비밀번호를 바꿨습니다. 다음 로그인부터 새 비밀번호를 쓰세요."),
+                    (_, Some(_)) => {
+                        self.manage.waiting = Some((op.clone(), now_unix()));
+                        self.mg_notice(NoticeKind::Info, format!("{} 요청을 보냈습니다. 서버가 반영하기를 기다립니다…", op.label()));
+                    }
+                    (_, None) => self.mg_notice(NoticeKind::Ok, format!("{} 요청을 보냈습니다.", op.label())),
+                }
+            }
+            ManagePost::Rejected(code) if code == "session_required" => {
+                self.manage_logout(Some(net::stack_error_text("session_required")));
+            }
+            ManagePost::Rejected(code) => {
+                if code == "invalid_credentials" {
+                    self.set_edit(m, if op == Op::OtpBegin { EditId::MOtpPass } else { EditId::MCurPass }, "");
+                }
+                self.mg_notice(NoticeKind::Error, format!("{}: {}", op.label(), net::manage_error_text(&code)));
+            }
+            ManagePost::Failed(e) => self.mg_notice(NoticeKind::Error, format!("{}: 보내지 못했습니다. {e}", op.label())),
+        }
+        self.invalidate(m);
+    }
+
+    /// 보낸 비밀번호·토큰은 칸에서 지운다.
+    fn manage_clear_inputs(&mut self, op: &Op) {
+        let m = WinKind::Main;
+        let ids: &[EditId] = match op {
+            Op::Password => &[EditId::MCurPass, EditId::MNewPass, EditId::MNewPass2],
+            Op::OtpBegin => &[EditId::MOtpPass],
+            Op::OtpConfirm => &[EditId::MOtpCode],
+            Op::Account { op: "add", .. } => &[EditId::MAddName, EditId::MAddPass],
+            Op::Account { op: "passwd", .. } => &[EditId::MAcctPass],
+            Op::GhToken => &[EditId::MGhToken],
+            Op::OwnerAdd(_) => &[EditId::MOwner],
+            _ => &[],
+        };
+        for id in ids {
+            self.set_edit(m, *id, "");
+        }
+        if matches!(op, Op::Account { op: "add", .. }) {
+            self.manage.add_role = None;
+        }
+    }
+
+    /// 사건이 왔다. 기다리던 요청의 결과를 가려내고, 관리 자료가 바뀌었으면 새로 읽는다.
+    pub fn manage_on_events(&mut self, events: &[Event]) {
+        if let Some((op, _)) = self.manage.waiting.clone() {
+            for e in events {
+                if e.kind == "admin_rejected" {
+                    self.manage.waiting = None;
+                    self.mg_notice(NoticeKind::Error, format!("{}: 서버가 거부했습니다. {}", op.label(), e.detail));
+                    break;
+                }
+                if Some(e.kind.as_str()) == op.done_kind() {
+                    self.manage.waiting = None;
+                    if let Op::Account { name, .. } = &op {
+                        if self.manage.acct.as_deref() == Some(name.as_str()) && matches!(op, Op::Account { op: "remove", .. }) {
+                            self.manage.acct = None;
+                        }
+                    }
+                    self.mg_notice(NoticeKind::Ok, format!("{}: 반영됐습니다.", op.label()));
+                    break;
+                }
+            }
+        }
+        const CHANGES: [&str; 9] = [
+            "account_added",
+            "account_changed",
+            "account_removed",
+            "settings_changed",
+            "signer_added",
+            "signer_removed",
+            "signer_declined",
+            "gh_token_changed",
+            "owners_changed",
+        ];
+        if self.manage.logged_in() && events.iter().any(|e| CHANGES.contains(&e.kind.as_str())) {
+            self.manage_reload();
+        }
+    }
+
+    /// 주기적으로: 세션 만료와 결과를 기다리는 시간.
+    pub fn manage_tick(&mut self) {
+        if self.manage.logged_in() && now_unix() >= self.manage.session_until {
+            self.manage_logout(Some(net::stack_error_text("session_required")));
+        }
+        if let Some((op, at)) = &self.manage.waiting {
+            if now_unix() - at >= RESULT_WAIT_SECS {
+                let text = format!("{}: 결과를 아직 받지 못했습니다. 잠시 후 새로 고쳐 확인하세요.", op.label());
+                self.manage.waiting = None;
+                self.mg_notice(NoticeKind::Info, text);
+            }
+        }
+    }
+
+    /// 다른 PC 의 키가 승인을 기다린다는 알림. 누르면 관리 화면의 서명 키로 간다.
+    pub fn pending_alert(e: &Event) -> Alert {
+        Alert { title: e.title.clone(), detail: e.detail.clone(), nav: Some(View::Manage) }
+    }
+
+}
+
+/// 관리 화면에서 Enter: 입력하던 칸이 속한 일을 보낸다.
+pub fn enter_action(m: &Manage, focused: Option<EditId>) -> Option<MAct> {
+    match m.phase {
+        Phase::Login => return Some(MAct::Login),
+        Phase::LoggingIn => return None,
+        Phase::Ready => {}
+    }
+    let op = match focused? {
+        EditId::MCurPass | EditId::MNewPass | EditId::MNewPass2 => Op::Password,
+        EditId::MOtpPass => Op::OtpBegin,
+        EditId::MOtpCode => Op::OtpConfirm,
+        EditId::MAddName | EditId::MAddPass => Op::Account { op: "add", name: String::new(), role: None },
+        EditId::MAcctPass => Op::Account { op: "passwd", name: m.acct.clone()?, role: None },
+        EditId::MGhToken => Op::GhToken,
+        EditId::MOwner => Op::OwnerAdd(String::new()),
+        _ => return None,
+    };
+    Some(MAct::Go(op))
+}
+
+/// 비밀번호·토큰이 들어가는 관리 화면의 칸. 세션을 끝낼 때 비운다.
+const MANAGE_SECRETS: &[EditId] = &[
+    EditId::MCurPass,
+    EditId::MNewPass,
+    EditId::MNewPass2,
+    EditId::MOtpPass,
+    EditId::MOtpCode,
+    EditId::MAcctPass,
+    EditId::MAddPass,
+    EditId::MGhToken,
+];

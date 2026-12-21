@@ -140,6 +140,16 @@ impl Win {
                     (EditId::StackBranch, false),
                     (EditId::StackReason, false),
                     (EditId::ServerUrl, false),
+                    (EditId::MCurPass, true),
+                    (EditId::MNewPass, true),
+                    (EditId::MNewPass2, true),
+                    (EditId::MOtpPass, true),
+                    (EditId::MOtpCode, false),
+                    (EditId::MAcctPass, true),
+                    (EditId::MAddName, false),
+                    (EditId::MAddPass, true),
+                    (EditId::MGhToken, true),
+                    (EditId::MOwner, false),
                 ],
                 WinKind::Prompt => &[(EditId::PromptPass, true)],
                 WinKind::Alert => &[],
@@ -153,7 +163,7 @@ impl Win {
                     if password {
                         SendMessageW(h, EM_SETPASSWORDCHAR, Some(WPARAM(0x25CF)), None);
                     }
-                    SendMessageW(h, EM_SETLIMITTEXT, Some(WPARAM(if id == EditId::Otp { 8 } else { 256 })), None);
+                    SendMessageW(h, EM_SETLIMITTEXT, Some(WPARAM(if matches!(id, EditId::Otp | EditId::MOtpCode) { 8 } else { 256 })), None);
                     win.edits.push(EditCtl { id, hwnd: h, placed: None });
                 }
             }
@@ -241,6 +251,12 @@ impl Win {
                 SendMessageW(h, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
             }
         }
+    }
+
+    /// 지금 입력을 받고 있는 칸.
+    pub fn focused_edit(&self) -> Option<EditId> {
+        let cur = unsafe { GetFocus() };
+        self.edits.iter().find(|e| e.hwnd == cur && e.placed.is_some()).map(|e| e.id)
     }
 
     /// Tab: 보이는 입력 칸 사이를 돈다.

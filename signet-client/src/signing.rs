@@ -109,6 +109,12 @@ pub fn start_pipe(vault: Arc<Vault>, key_path: Arc<Mutex<String>>) -> std::io::R
                 // 이 앱이 맡지 않은 키는 건드리지 않는다.
                 return Response::Passthrough;
             }
+            // 중계로는 git 서명만 받는다. 특히 승인 서명(`signet-approve`)은 앱 안에서만 만든다:
+            // 다른 프로그램이 중계를 불러 승인을 꾸며 내지 못하게 한다 (인수인계 0-0, 명세 6.14).
+            if sa.namespace.as_deref() != Some("git") {
+                let ns = sa.namespace.as_deref().unwrap_or("없음");
+                return Response::Denied { message: format!("Signet 키로는 git 서명만 합니다 (요청한 네임스페이스: {ns})") };
+            }
             let cwd = PathBuf::from(cwd);
             let buf = match std::fs::read(&sa.file) {
                 Ok(b) => b,
@@ -163,6 +169,36 @@ pub fn run_sign(job: Box<SignJob>, secret: Secret, vault: Arc<Vault>) {
             },
         };
         post(Msg::SignDone(Box::new(result)));
+    });
+}
+
+/// 서명한 승인의 `payload` 를 이 PC 의 키로 서명한다 (별도 스레드, 명세 6.14).
+/// `ssh-keygen -Y sign -f <키> -n signet-approve <파일>` 의 출력(`<파일>.sig`) 전체를 돌려준다. 끝나면 `Msg::ApproveSigned`.
+pub fn run_approve(key: String, payload: String, secret: Secret, vault: Arc<Vault>) {
+    std::thread::spawn(move || {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("signet-approve-{}.txt", random_hex(8)));
+        let sig = PathBuf::from(format!("{}.sig", file.display()));
+        let result = (|| -> Result<String, (String, bool)> {
+            std::fs::write(&file, payload.as_bytes()).map_err(|e| (format!("임시 파일을 만들지 못했습니다: {e}"), false))?;
+            let args = ["-Y", "sign", "-f", &sshkey::priv_path(&key), "-n", signet::api::APPROVE_NAMESPACE, &file.to_string_lossy()].map(str::to_string);
+            let nonce = vault.issue(secret.duplicate(), 1);
+            let out = sshkey::sign(&args, &dir, &nonce);
+            vault.revoke(&nonce);
+            let out = out.map_err(|e| (format!("ssh-keygen을 실행하지 못했습니다: {e}"), false))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err((err.clone(), sshkey::is_wrong_passphrase(&err)));
+            }
+            std::fs::read_to_string(&sig).map_err(|e| (format!("서명을 읽지 못했습니다: {e}"), false))
+        })();
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&sig);
+        let (result, wrong_pass) = match result {
+            Ok(s) => (Ok(s), false),
+            Err((e, wrong)) => (Err(e), wrong),
+        };
+        post(Msg::ApproveSigned { result, wrong_pass, secret });
     });
 }
 

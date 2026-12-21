@@ -25,6 +25,17 @@
 7. **첫 키.** 허용된 키가 없는 서버에서 admin 계정으로 등록하면 응답에 `approval` 이 없고 바로 통한다. 등록 화면이 "관리자 승인 대기"를 미리 띄우지 않게 한다(응답을 보고 정한다).
 8. **거부 알림.** 승인을 기다리며 하는 조회에서 `401` 의 본문이 `{"error": "signer_declined"}` 면 대기를 멈추고 거부 알림을 띄운다. `signer_pending` 이면 계속 기다린다.
 
+**앱 반영 (2026-12-21)**: 위 1~8을 앱에 넣었다. 관리 화면은 `src/manage.rs`(상태·흐름)와 `src/manage_view.rs`(그리기)다.
+- 1: 왼쪽 메뉴 "관리"에서 로그인한다. 세션은 그 화면에 있는 동안만 메모리에 두고, 화면을 떠나면 `/session/end` 로 끝낸다. OTP 켜기는 `qr` 을 흰 바탕에 4칸 여백으로 그리고 비밀값을 4글자씩 끊어 보인다. 켠 뒤에는 로그아웃하고 OTP 칸을 연 로그인 창으로 돌아간다. OTP 가 꺼진 계정은 내 계정 탭과 개요 경고에 알린다(admin 은 빨간색).
+- 2: 승인은 `signing::run_approve` 가 `-n signet-approve` 로 서명한다(임시 파일에 `payload` 를 쓰고 `.sig` 를 읽은 뒤 둘 다 지운다). 서명 창은 커밋 서명 창을 그대로 쓰고 할 일·대상·서버 이름을 보인다. 잠금이 풀려 있어도 매번 암호를 묻는다. `nonce` 는 16바이트 난수(32자리 16진수), `expires` 는 5분 뒤다. 중계는 `-n git` 이 아닌 요청을 거절한다(`signing::start_pipe`). 이 PC 의 키가 `/signers` 에 없으면 승인 단추를 끄고 까닭을 적는다.
+- 쓰기의 결과: admin 의 요청은 성공 사건(`signer_added`·`signer_declined`·`signer_removed`·`account_*`·`gh_token_changed`·`owners_changed`·`settings_changed`)이나 `admin_rejected` 를 60초까지 기다린다. 관리 사건은 admin 에게만 가므로 내 비밀번호·OTP 는 `202` 로 끝낸다.
+- 3: `signer_pending` 긴급 알림의 "알림 보기"는 관리 화면의 서명 키 탭으로 간다(`Alert.nav`). `/signers` 의 `pending[]` 은 개요 경고와 메뉴의 숫자에도 쓴다.
+- 4: 계정을 누르면 역할(세 칸), 보이는 저장소(전부/고른 것만, `/repos` 목록에서 고름), 비밀번호 재설정, OTP 해제, 삭제가 나온다. 역할 변경·OTP 해제·삭제·키 거부·키 제거·소유자 삭제·대신하는 키의 승인은 한 번 더 묻는다.
+- 5·6: GitHub 탭은 `/status` 의 `github` 을 보이고(개요에도 거부·권한 과다 경고), 서버 설정 탭은 토글로 바꾼다. 끄는 쪽은 승인을 붙인다.
+- 7: 등록 화면은 응답의 `approval` 로만 대기를 정한다. 바꾼 것 없음.
+- 8: `http::get_json` 이 `401` 의 본문을 읽어 `ApiError::SignerPending`·`SignerDeclined` 로 가른다. pending 이면 30초마다 다시 보고(앱을 다시 켜도 이어진다), declined 면 대기를 멈추고 거부 알림을 띄운다.
+- 확인하지 못한 것: 실제 0.12 서버에 붙여 본 적이 없다. 화면 배치와 승인 서명이 서버의 `check_approval` 을 통과하는지는 서버에서 확인해야 한다(형식은 시험 `approval_payload_is_six_lines` 로 본다).
+
 **짚어 둘 것**
 
 - OTP 필수인 서버는 OTP 가 없는 계정의 `POST /session` 을 `403 otp_setup_required` 로 거절한다. 그 계정은 앱에서 OTP 를 켤 수 없다(세션이 없어서). 지금은 서버에서 `signet set-otp` 로 켜야 한다. 앱은 이때 "관리자에게 OTP 설정을 요청하세요"로 알린다. 서버가 이 경우에 OTP 설정만 되는 세션을 내주도록 바꾸는 것은 남은 일이다(`signet-server/HANDOVER.md`).

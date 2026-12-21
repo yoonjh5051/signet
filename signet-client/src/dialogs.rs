@@ -7,7 +7,7 @@ use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, Sc
 use crate::net::StackOp;
 use crate::gfx::{font, glyph, rgb, Align, Btn, Rect, Tone, Ui};
 
-fn short_fp(fp: &str) -> String {
+pub fn short_fp(fp: &str) -> String {
     let body = fp.strip_prefix("SHA256:").unwrap_or(fp);
     if body.len() > 16 {
         format!("SHA256:{}…{}", &body[..8], &body[body.len() - 6..])
@@ -34,7 +34,13 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     ui.circle(bx, 70.0, 10.0, t.text2);
     ui.icon(Rect::new(bx - 10.0, 60.0, 20.0, 20.0), glyph::LOCK, 10.5, rgb(0xFFFFFF));
 
-    let title = if p.job.is_some() { "서명하려면 잠금을 해제하세요" } else { "키 잠금 해제" };
+    let title = if p.approve.is_some() {
+        "관리 요청을 승인합니다"
+    } else if p.job.is_some() {
+        "서명하려면 잠금을 해제하세요"
+    } else {
+        "키 잠금 해제"
+    };
     ui.text_aligned(Rect::new(pad, 94.0, inner, 28.0), title, font(18.0).bold(), t.text, Align::Center);
     let key_line = match &app.key {
         Some(k) => format!("{} · {}", app.key_name(), short_fp(&k.fingerprint)),
@@ -43,7 +49,22 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     ui.text_aligned(Rect::new(pad, 124.0, inner, 18.0), &key_line, font(12.5), t.text2, Align::Center);
 
     let mut y = 160.0;
-    if let Some(job) = &p.job {
+    if let Some(a) = &p.approve {
+        // 무엇을, 무엇에, 어느 서버에 승인하는지. 이 서명은 이 요청 한 번에만 쓰인다.
+        let card = Rect::new(pad, y, inner, 134.0);
+        ui.fill_round(card, 10.0, t.warn_soft);
+        let label = |ui: &mut Ui, ly: f32, s: &str| ui.text(Rect::new(card.x + 16.0, ly, 64.0, 18.0), s, font(11.5).semibold(), t.text3);
+        let vx = card.x + 84.0;
+        let vw = card.w - 100.0;
+        label(ui, y + 14.0, "할 일");
+        ui.text(Rect::new(vx, y + 13.0, vw, 20.0), &a.what, font(13.5).semibold(), t.text);
+        label(ui, y + 44.0, "대상");
+        ui.text(Rect::new(vx, y + 43.0, vw, 20.0), &a.target, font(13.5), t.text);
+        label(ui, y + 74.0, "서버");
+        ui.text(Rect::new(vx, y + 73.0, vw, 20.0), &a.server, font(13.5), t.text);
+        ui.text(Rect::new(card.x + 16.0, y + 104.0, card.w - 32.0, 18.0), "이 승인은 이 요청 한 번에만, 5분 안에 쓰입니다.", font(11.5), t.text2);
+        y += 134.0 + 18.0;
+    } else if let Some(job) = &p.job {
         // 어느 저장소의 어떤 커밋인지
         let card = Rect::new(pad, y, inner, 134.0);
         ui.fill_round(card, 10.0, t.neutral_soft);
@@ -79,6 +100,8 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     y += 50.0;
     if let Some(e) = &p.error {
         ui.text(Rect::new(pad + 2.0, y, inner, 18.0), e, font(12.5), t.danger);
+    } else if p.approve.is_some() {
+        ui.text(Rect::new(pad + 2.0, y, inner, 18.0), "승인은 잠금이 풀려 있어도 매번 암호를 묻습니다.", font(12.0), t.text3);
     } else if p.job.is_none() {
         ui.text(Rect::new(pad + 2.0, y, inner, 18.0), "잠금을 풀면 다음 서명부터 암호를 묻지 않습니다.", font(12.0), t.text3);
     }
@@ -86,11 +109,15 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     // 단추
     let by = h - 28.0 - 40.0;
     let bw = (inner - 12.0) / 2.0;
-    let go = match (p.job.is_some(), p.busy) {
+    let go = if p.approve.is_some() {
+        if p.busy { "서명하는 중…" } else { "승인하고 보내기" }
+    } else {
+        match (p.job.is_some(), p.busy) {
         (true, false) => "잠금 해제하고 서명",
         (true, true) => "서명하는 중…",
         (false, false) => "잠금 해제",
         (false, true) => "확인하는 중…",
+        }
     };
     ui.button(Rect::new(pad, by, bw, 40.0), "취소", Btn::Secondary, Action::PromptCancel, !p.busy);
     ui.button(Rect::new(pad + bw + 12.0, by, bw, 40.0), go, Btn::Primary, Action::PromptSubmit, !p.busy);

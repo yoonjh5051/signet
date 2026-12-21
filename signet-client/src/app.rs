@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use signet::api::{event_after, Deploy, Event, RemoteStacks, Repo, RepoList, RollbackTarget, Severity, SigStatus, Signer, StackState, Status};
+use signet::api::{event_after, Deploy, Event, PendingSigner, RemoteStacks, Repo, RepoList, RollbackTarget, Severity, SigStatus, Signer, StackState, Status};
 use signet::git;
 use signet::http::ApiError;
 use signet::ipc::Response;
@@ -18,6 +18,7 @@ use signet::util::{self, now_unix, Secret};
 use signet::paths;
 
 use crate::gfx::{Gfx, Input, Theme, Tone};
+use crate::manage::{ApproveJob, Manage};
 use crate::net::{self, EnrollResult};
 use crate::signing::{self, SignJob, SignResult, Vault};
 use crate::tray::{Level, Tray, TrayState};
@@ -36,6 +37,8 @@ pub enum View {
     Events,
     SignLog,
     Keys,
+    /// 관리 (서버 0.12): 내 계정, 서명 키 승인, 계정, GitHub, 서버 설정.
+    Manage,
     Settings,
 }
 
@@ -61,6 +64,17 @@ pub enum EditId {
     StackReason,
     /// 첫 실행 안내에서 묻는 서버 주소 (빌드에 기본 주소가 없을 때만).
     ServerUrl,
+    // 관리 화면. 비밀번호·토큰 칸은 가려서 보이고, 보낸 뒤와 로그아웃할 때 비운다.
+    MCurPass,
+    MNewPass,
+    MNewPass2,
+    MOtpPass,
+    MOtpCode,
+    MAcctPass,
+    MAddName,
+    MAddPass,
+    MGhToken,
+    MOwner,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -75,6 +89,8 @@ pub enum ScrollId {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Action {
     Nav(View),
+    /// 관리 화면의 동작.
+    Manage(crate::manage::MAct),
     Select(usize),
     ToggleLock,
     Refresh,
@@ -180,6 +196,15 @@ pub enum Msg {
     Session(net::SessionResult),
     Repos(Result<Box<RepoList>, String>),
     StackRequest(net::StackResult),
+    /// 관리 화면의 로그인 결과.
+    ManageSession(net::SessionResult),
+    ManageData { what: net::ManageGet, result: Result<net::ManageData, String> },
+    ManagePosted { op: crate::manage::Op, result: net::ManagePost },
+    ManageRepos(Result<Vec<String>, String>),
+    /// 승인을 기다리는 다른 PC 의 키 (`GET /signers` 의 `pending[]`).
+    PendingSigners(Vec<PendingSigner>),
+    /// 승인 서명이 끝났다. 성공하면 `ssh-keygen` 이 만든 서명 전체.
+    ApproveSigned { result: Result<String, String>, wrong_pass: bool, secret: Secret },
     Git(GitState),
     ShowMain,
 }
@@ -247,6 +272,8 @@ pub enum RegStatus {
 pub struct Prompt {
     /// 서명 요청 때문에 뜬 것이면 그 요청.
     pub job: Option<Box<SignJob>>,
+    /// 관리 요청에 붙일 승인에 서명하려고 뜬 것이면 그 요청. 이때는 잠금이 풀려 있어도 늘 암호를 묻는다.
+    pub approve: Option<Box<ApproveJob>>,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -403,6 +430,8 @@ pub struct Issue {
 pub struct Alert {
     pub title: String,
     pub detail: String,
+    /// "알림 보기"를 누르면 갈 화면. 없으면 알림 화면.
+    pub nav: Option<View>,
 }
 
 pub struct App {
@@ -447,6 +476,8 @@ pub struct App {
     pub autostart: bool,
     pub onboard: Option<Onboard>,
     pub stack_dlg: Option<StackDialog>,
+    pub manage: Manage,
+    pub pending_signers: Vec<PendingSigner>,
 }
 
 impl App {
@@ -492,6 +523,8 @@ impl App {
             git: GitState::default(),
             autostart: win::autostart_get(),
             onboard: None,
+            manage: Manage::default(),
+            pending_signers: Vec::new(),
             settings,
             state,
         };
@@ -573,17 +606,17 @@ impl App {
         }
     }
 
-    fn edit_text(&self, k: WinKind, id: EditId) -> String {
+    pub(crate) fn edit_text(&self, k: WinKind, id: EditId) -> String {
         self.wins[k as usize].as_ref().map(|w| w.edit_text(id)).unwrap_or_default()
     }
 
-    fn set_edit(&self, k: WinKind, id: EditId, s: &str) {
+    pub(crate) fn set_edit(&self, k: WinKind, id: EditId, s: &str) {
         if let Some(w) = self.wins[k as usize].as_ref() {
             w.set_edit_text(id, s);
         }
     }
 
-    fn focus_edit(&self, k: WinKind, id: EditId) {
+    pub(crate) fn focus_edit(&self, k: WinKind, id: EditId) {
         if let Some(w) = self.wins[k as usize].as_ref() {
             w.focus_edit(id);
         }
@@ -683,10 +716,23 @@ impl App {
     /// 암호 창을 띄운다. 풀려 있을 때는 창 없이 바로 서명하므로, 이 창은 잠금을 풀 때만 뜬다.
     fn open_prompt(&mut self, job: Option<Box<SignJob>>, error: Option<String>) {
         let has_job = job.is_some();
-        self.prompt = Some(Prompt { job, error, busy: false });
+        self.prompt = Some(Prompt { job, approve: None, error, busy: false });
+        self.show_prompt(if has_job { 486.0 } else { 336.0 });
+    }
+
+    /// 관리 요청에 붙일 승인에 서명하는 창. 풀려 있어도 암호를 묻는다: 승인 하나하나를 사람이 확인하게 한다.
+    pub(crate) fn open_approve(&mut self, job: ApproveJob) {
+        if self.prompt.is_some() {
+            self.toast("서명 창이 이미 떠 있습니다");
+            return;
+        }
+        self.prompt = Some(Prompt { job: None, approve: Some(Box::new(job)), error: None, busy: false });
+        self.show_prompt(486.0);
+    }
+
+    fn show_prompt(&mut self, height: f32) {
         self.set_edit(WinKind::Prompt, EditId::PromptPass, "");
         if let Some(h) = self.hwnd(WinKind::Prompt) {
-            let height = if has_job { 486.0 } else { 336.0 };
             win::place_prompt(h, 440.0, height);
             win::show(h, true);
         }
@@ -708,8 +754,8 @@ impl App {
             return;
         }
         if let Some(p) = &mut self.prompt {
-            // 손으로 잠금 해제 창을 띄워 둔 사이에 요청이 오면 그 창에 요청을 싣는다.
-            if p.job.is_none() && !p.busy {
+            // 손으로 잠금 해제 창을 띄워 둔 사이에 요청이 오면 그 창에 요청을 싣는다 (승인 서명 창에는 싣지 않는다).
+            if p.job.is_none() && p.approve.is_none() && !p.busy {
                 if let Some(job) = self.jobs.pop_front() {
                     self.open_prompt(Some(job), None);
                 }
@@ -743,6 +789,36 @@ impl App {
             self.signed.insert(o);
         }
         self.sign_log.push(rec);
+    }
+
+    fn on_approve_signed(&mut self, result: Result<String, String>, wrong_pass: bool, secret: Secret) {
+        drop(secret);
+        let Some(p) = &mut self.prompt else { return };
+        if p.approve.is_none() {
+            return;
+        }
+        p.busy = false;
+        match result {
+            Ok(sig) => {
+                let job = p.approve.take();
+                self.close_prompt();
+                if let Some(job) = job {
+                    self.approve_signed(*job, sig);
+                }
+                self.pump_jobs();
+            }
+            Err(_) if wrong_pass => {
+                p.error = Some("암호가 맞지 않습니다.".into());
+                self.focus_edit(WinKind::Prompt, EditId::PromptPass);
+                self.invalidate(WinKind::Prompt);
+            }
+            Err(e) => {
+                let label = p.approve.take().map(|a| a.op.label()).unwrap_or_default();
+                self.close_prompt();
+                self.approve_failed(format!("{label}: 승인에 서명하지 못했습니다. {e}"));
+                self.pump_jobs();
+            }
+        }
     }
 
     fn on_sign_done(&mut self, r: SignResult) {
@@ -785,6 +861,12 @@ impl App {
         }
         p.busy = true;
         p.error = None;
+        if let Some(job) = &p.approve {
+            signing::run_approve(self.settings.key_path.clone(), job.payload.clone(), secret, self.vault.clone());
+            self.set_edit(WinKind::Prompt, EditId::PromptPass, "");
+            self.invalidate(WinKind::Prompt);
+            return;
+        }
         match p.job.take() {
             Some(job) => {
                 self.signing = true;
@@ -801,11 +883,15 @@ impl App {
         if p.busy {
             return;
         }
+        let approving = p.approve.take().map(|a| a.op.label());
         if let Some(job) = p.job.take() {
             self.record(&job, Outcome::Denied, None);
             let _ = job.reply.send(Response::Denied { message: "서명 요청을 거부했습니다.".into() });
         }
         self.close_prompt();
+        if let Some(label) = approving {
+            self.approve_failed(format!("{label}: 승인을 취소했습니다."));
+        }
         self.invalidate(WinKind::Main);
         self.pump_jobs();
     }
@@ -874,6 +960,7 @@ impl App {
             let alert = Alert {
                 title: format!("낯선 커밋: {name}"),
                 detail: format!("{}: 내 키로 서명됐는데 이 PC의 서명 기록에 없습니다. 키가 다른 곳에서 쓰였을 수 있습니다.", util::short_hash(&tip)),
+                nav: None,
             };
             // 앱의 알림 창으로만 알린다 (Windows 알림과 겹치지 않게).
             self.raise_alert(alert);
@@ -926,7 +1013,7 @@ impl App {
             let text = format!("긴급 {critical}건 · 주의 {warning}건 · 기타 {}건", events.len() - critical - warning);
             // 긴급이 있으면 앱의 알림 창으로만 알린다. Windows 알림까지 띄우면 같은 내용이 두 번 보인다.
             if critical > 0 {
-                self.raise_alert(Alert { title: format!("꺼져 있는 동안 긴급 알림 {critical}건"), detail: text });
+                self.raise_alert(Alert { title: format!("꺼져 있는 동안 긴급 알림 {critical}건"), detail: text, nav: None });
             } else {
                 self.tray.notify(&format!("꺼져 있는 동안 알림 {}건", events.len()), &text, level);
             }
@@ -938,7 +1025,9 @@ impl App {
                 }
                 match e.severity {
                     // 긴급은 닫을 때까지 떠 있는 앱의 알림 창으로 알린다 (Windows 알림은 띄우지 않는다: 중복).
-                    Severity::Critical => self.raise_alert(Alert { title: e.title.clone(), detail: e.detail.clone() }),
+                    // 다른 PC 의 키가 승인을 기다리면 관리 화면의 서명 키로 바로 간다.
+                    Severity::Critical if e.kind == "signer_pending" => self.raise_alert(App::pending_alert(e)),
+                    Severity::Critical => self.raise_alert(Alert { title: e.title.clone(), detail: e.detail.clone(), nav: None }),
                     Severity::Warning => self.tray.notify(&e.title, &e.detail, Level::Warning),
                     _ => {
                         if self.settings.notify_info {
@@ -949,6 +1038,7 @@ impl App {
             }
         }
         self.stack_result(&events);
+        self.manage_on_events(&events);
         if self.view == View::Events && self.main_visible() && self.onboard.is_none() {
             self.mark_events_seen();
         }
@@ -1076,7 +1166,7 @@ impl App {
         }
         // 코드는 한 번만 쓸 수 있다. 보낸 코드는 칸에서 지워 같은 코드를 다시 보내지 않게 한다.
         self.set_edit(m, EditId::Otp, "");
-        net::login(self.net.clone(), user, password, need_otp.then_some(otp));
+        net::login(self.net.clone(), user, password, need_otp.then_some(otp), false);
         self.invalidate(m);
     }
 
@@ -1484,6 +1574,17 @@ impl App {
         if self.key_registered() == Some(false) {
             add(Tone::Warn, "이 PC의 키가 서버에 등록돼 있지 않습니다.".into(), Some(View::Keys));
         }
+        // 다른 PC 의 키가 승인을 기다린다 (admin 이 관리 화면에서 승인한다).
+        let mine = self.key.as_ref().map(|k| k.fingerprint.as_str());
+        let others = self.pending_signers.iter().filter(|p| Some(p.fingerprint.as_str()) != mine).count();
+        if others > 0 {
+            add(Tone::Warn, format!("서명 키 {others}개가 관리자 승인을 기다립니다."), Some(View::Manage));
+        }
+        // 관리 화면에 로그인한 계정에 OTP 가 없으면 켜라고 이끈다. 관리자 계정은 더 눈에 띄게.
+        if let Some(me) = self.manage.me.as_ref().filter(|m| !m.otp_set) {
+            let tone = if me.is_admin() { Tone::Danger } else { Tone::Warn };
+            add(tone, "로그인한 계정에 OTP가 꺼져 있습니다. 관리 화면에서 OTP를 켜세요.".into(), Some(View::Manage));
+        }
         if self.git.loaded {
             if !self.git.available {
                 add(Tone::Danger, "git을 실행하지 못했습니다. PATH를 확인하세요.".into(), Some(View::Settings));
@@ -1519,6 +1620,14 @@ impl App {
                     StackState::WaitingApproval => add(Tone::Warn, format!("{}: 승인 대기", s.name), Some(View::Stacks)),
                     StackState::Paused => add(Tone::Warn, format!("{}: 배포 일시정지", s.name), Some(View::Stacks)),
                     _ => {}
+                }
+            }
+            if let Some(g) = &st.github {
+                if matches!(g.token.as_deref(), Some("rejected" | "invalid")) {
+                    add(Tone::Danger, "서버의 GitHub 토큰이 거부됩니다 (만료·폐기). 관리 화면에서 토큰을 바꾸세요.".into(), Some(View::Manage));
+                }
+                if let Some(x) = g.excess.as_ref().filter(|x| !x.is_empty()) {
+                    add(Tone::Warn, format!("서버의 GitHub 토큰에 필요 없는 권한이 있습니다 ({}). 읽기 전용 토큰으로 바꾸세요.", x.join(", ")), Some(View::Manage));
                 }
             }
             if let Some(c) = &st.containers {
@@ -1897,6 +2006,10 @@ impl App {
     }
 
     fn navigate(&mut self, v: View) {
+        // 관리 화면을 떠나면 관리 세션을 끝낸다 (메모리에만 두고 오래 들고 있지 않는다).
+        if self.view == View::Manage && v != View::Manage && self.manage.logged_in() {
+            self.manage_logout(None);
+        }
         self.view = v;
         self.deploy_log = None;
         self.scroll.clear();
@@ -1905,6 +2018,7 @@ impl App {
             View::Settings => {
                 self.refresh_git();
             }
+            View::Manage => self.manage_enter(),
             _ => {}
         }
         self.invalidate(WinKind::Main);
@@ -1914,6 +2028,7 @@ impl App {
         let m = WinKind::Main;
         match a {
             Action::Nav(v) => self.navigate(v),
+            Action::Manage(a) => self.manage_action(a),
             Action::Select(i) => {
                 self.selected.insert(self.view, i);
                 self.deploy_log = None;
@@ -2082,9 +2197,13 @@ impl App {
             Action::PromptSubmit => self.prompt_submit(),
             Action::PromptCancel => self.prompt_cancel(),
             Action::AlertOpen => {
+                let nav = self.alerts.last().and_then(|a| a.nav).unwrap_or(View::Events);
                 self.dismiss_alerts();
                 if self.onboard.is_none() {
-                    self.navigate(View::Events);
+                    if nav == View::Manage {
+                        self.manage.tab = crate::manage::Tab::Signers;
+                    }
+                    self.navigate(nav);
                 }
                 self.show_main();
             }
@@ -2132,6 +2251,15 @@ impl App {
             }
             (WinKind::Main, VK_ESCAPE) if self.stack_dlg.is_some() => {
                 self.action(k, Action::StackClose);
+                true
+            }
+            (WinKind::Main, VK_RETURN) if self.onboard.is_none() && self.view == View::Manage => {
+                // 입력 칸에서 Enter: 그 칸이 속한 일을 보낸다.
+                let focused = self.wins[k as usize].as_ref().and_then(|w| w.focused_edit());
+                let a = crate::manage::enter_action(&self.manage, focused);
+                if let Some(a) = a {
+                    self.action(k, Action::Manage(a));
+                }
                 true
             }
             (WinKind::Main, VK_RETURN) => {
@@ -2184,6 +2312,7 @@ impl App {
         if m > 0 && self.unlocked() && !self.signing && now_unix() - self.last_use >= m * 60 {
             self.lock();
         }
+        self.manage_tick();
         if let Some(d) = &mut self.stack_dlg {
             let wait = if d.op == net::StackOp::Rollback { ROLLBACK_RESULT_WAIT_SECS } else { STACK_RESULT_WAIT_SECS };
             if d.phase == StackPhase::Waiting && now_unix() - d.sent_at >= wait {
@@ -2274,13 +2403,27 @@ impl App {
                 self.check_unknown_commits();
             }
             Msg::Status(Err(e)) | Msg::EventsFailed(e) => {
+                if matches!(e, ApiError::SignerDeclined) && !self.declined {
+                    // 기다리던 이 PC 의 키가 거부됐다 (앱이 꺼져 있던 동안이어도 조회의 401 이 알려 준다).
+                    self.declined = true;
+                    if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Pending) {
+                        ob.error = Some("요청이 거부되었습니다. 필요하면 다시 등록하세요.".into());
+                    }
+                    self.tray.notify("요청이 거부되었습니다", "이 PC의 서명 키 등록 요청을 관리자가 거부했습니다.", Level::Warning);
+                }
                 self.conn = match e {
-                    ApiError::Unauthorized => Conn::Unauthorized,
+                    ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined => Conn::Unauthorized,
                     // 다음 조회가 성공하면 다시 "연결됨"으로 돌아온다.
                     other => Conn::Offline(other.message()),
                 };
             }
             Msg::Signers(s) => self.signers = Some(s),
+            Msg::PendingSigners(p) => self.pending_signers = p,
+            Msg::ManageSession(r) => self.on_manage_session(r),
+            Msg::ManageData { what, result } => self.on_manage_data(what, result),
+            Msg::ManagePosted { op, result } => self.on_manage_posted(op, result),
+            Msg::ManageRepos(r) => self.on_manage_repos(r),
+            Msg::ApproveSigned { result, wrong_pass, secret } => self.on_approve_signed(result, wrong_pass, secret),
             Msg::Deploys(d) => self.deploys = d,
             Msg::DeployLog { id, result } => {
                 // 그사이 닫았거나 다른 기록을 열었으면 버린다.

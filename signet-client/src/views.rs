@@ -36,7 +36,7 @@ const COL_GAP: f32 = 28.0;
 
 /// 내용이 들어갈 기둥. 영역이 `max` 보다 넓으면 남는 자리를 양쪽에 똑같이 나눈다.
 /// 창을 키웠을 때 내용이 왼쪽에 몰리고 오른쪽이 비지 않게 한다.
-fn column(r: Rect, pad: f32, max: f32) -> (f32, f32) {
+pub(crate) fn column(r: Rect, pad: f32, max: f32) -> (f32, f32) {
     let w = (r.w - pad * 2.0).min(max);
     (r.x + ((r.w - w) / 2.0).max(pad), w)
 }
@@ -51,6 +51,7 @@ pub fn main(ui: &mut Ui, app: &App) {
     match app.view {
         View::Overview => overview(ui, app, content),
         View::Settings => settings_page(ui, app, content),
+        View::Manage => crate::manage_view::page(ui, app, content),
         _ => {
             let lw = (content.w * 0.27).clamp(LIST_W, LIST_W_MAX).min(content.w * 0.46);
             let list = Rect::new(content.x, content.y, lw, content.h);
@@ -108,12 +109,14 @@ fn sidebar(ui: &mut Ui, app: &App, r: Rect) {
     // 메뉴
     let issues = app.issues().len();
     let unread = app.unread();
-    let items: [(View, char, &str, usize, Tone); 6] = [
+    let manage_badge = app.pending_signers.iter().filter(|p| app.key.as_ref().map(|k| k.fingerprint.as_str()) != Some(p.fingerprint.as_str())).count();
+    let items: [(View, char, &str, usize, Tone); 7] = [
         (View::Overview, glyph::HOME, "개요", issues, Tone::Warn),
         (View::Stacks, glyph::PACKAGE, "배포", 0, Tone::Neutral),
         (View::Events, glyph::BELL, "알림", unread, if app.unread_critical() > 0 { Tone::Danger } else { Tone::Accent }),
         (View::SignLog, glyph::HISTORY, "기록", 0, Tone::Neutral),
         (View::Keys, glyph::KEY, "서명 키", 0, Tone::Neutral),
+        (View::Manage, glyph::ADMIN, "관리", manage_badge, Tone::Warn),
         (View::Settings, glyph::SETTINGS, "설정", 0, Tone::Neutral),
     ];
     let mut y = card.bottom() + 18.0;
@@ -255,7 +258,7 @@ fn folder_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
 }
 
-fn when(s: &Option<String>) -> String {
+pub(crate) fn when(s: &Option<String>) -> String {
     match s {
         Some(v) => format!("{} · {}", fmt_local_str(v), fmt_relative_str(v)),
         None => "알 수 없음".into(),
@@ -597,7 +600,7 @@ fn pills(ui: &mut Ui, x: f32, y: f32, items: &[(&str, Tone)]) -> f32 {
     y + 20.0 + 18.0
 }
 
-fn banner(ui: &mut Ui, x: f32, y: f32, w: f32, tone: Tone, g: char, text: &str) -> f32 {
+pub(crate) fn banner(ui: &mut Ui, x: f32, y: f32, w: f32, tone: Tone, g: char, text: &str) -> f32 {
     let (fg, bg) = ui.tone(tone);
     let th = ui.wrap_height(text, font(13.0), w - 56.0);
     let h = th + 24.0;
@@ -1116,7 +1119,7 @@ fn signer_detail(ui: &mut Ui, app: &App, i: usize, x: f32, mut y: f32, w: f32) -
 
 // ───────────────────────── 개요 ─────────────────────────
 
-fn section_title(ui: &mut Ui, x: f32, y: f32, w: f32, s: &str) -> f32 {
+pub(crate) fn section_title(ui: &mut Ui, x: f32, y: f32, w: f32, s: &str) -> f32 {
     ui.text(Rect::new(x + 2.0, y, w, 18.0), s, font(12.0).semibold(), ui.t.text3);
     y + 26.0
 }
@@ -1332,10 +1335,10 @@ fn overview(ui: &mut Ui, app: &App, r: Rect) {
 
 // ───────────────────────── 설정 ─────────────────────────
 
-const SET_ROW: f32 = 62.0;
+pub(crate) const SET_ROW: f32 = 62.0;
 
 /// 여럿 중 하나를 고르는 단추 묶음. 오른쪽 끝을 `right` 에 맞춘다.
-fn segmented(ui: &mut Ui, right: f32, y: f32, seg_w: f32, opts: &[(&str, bool, Action)]) {
+pub(crate) fn segmented(ui: &mut Ui, right: f32, y: f32, seg_w: f32, opts: &[(&str, bool, Action)]) {
     let t = ui.t;
     let n = opts.len() as f32;
     let seg = Rect::new(right - seg_w * n - 6.0, y, seg_w * n + 6.0, 32.0);
@@ -1354,14 +1357,14 @@ fn segmented(ui: &mut Ui, right: f32, y: f32, seg_w: f32, opts: &[(&str, bool, A
 }
 
 /// 설정 한 줄의 왼쪽(제목·설명)을 그리고 줄의 자리를 돌려준다.
-fn set_row(ui: &mut Ui, x: f32, y: f32, w: f32, right_w: f32, title: &str, desc: &str) -> Rect {
+pub(crate) fn set_row(ui: &mut Ui, x: f32, y: f32, w: f32, right_w: f32, title: &str, desc: &str) -> Rect {
     let t = ui.t;
     ui.text(Rect::new(x + 18.0, y + 12.0, w - 36.0 - right_w, 20.0), title, font(13.5).semibold(), t.text);
     ui.text(Rect::new(x + 18.0, y + 33.0, w - 36.0 - right_w, 17.0), desc, font(12.0), t.text2);
     Rect::new(x, y, w, SET_ROW)
 }
 
-fn set_card(ui: &mut Ui, x: f32, y: f32, w: f32, rows: usize) {
+pub(crate) fn set_card(ui: &mut Ui, x: f32, y: f32, w: f32, rows: usize) {
     let card = Rect::new(x, y, w, rows as f32 * SET_ROW);
     ui.fill_round(card, 10.0, ui.t.card);
     ui.stroke_round(card, 10.0, ui.t.border, 1.0);
