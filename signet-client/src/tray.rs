@@ -30,9 +30,6 @@ pub struct Tray {
     unlocked: HICON,
     alert: HICON,
     big: HICON,
-    /// 어두운 테마에서 창·작업 표시줄에 쓰는 회색 아이콘.
-    small_gray: HICON,
-    big_gray: HICON,
     state: TrayState,
     tip: String,
 }
@@ -78,8 +75,6 @@ impl Tray {
             unlocked: draw(gfx, small, theme, accent, false),
             alert: draw(gfx, small, theme, accent, true),
             big: draw(gfx, big, theme, accent, false),
-            small_gray: draw(gfx, small, theme, gray, false),
-            big_gray: draw(gfx, big, theme, gray, false),
             state: TrayState::Locked,
             tip: "Signet".into(),
         };
@@ -87,14 +82,10 @@ impl Tray {
         tray
     }
 
-    /// 창과 작업 표시줄에 쓸 아이콘 (작은 것, 큰 것). 어두운 테마에서는 파란색 대신 회색이다.
-    /// 트레이 아이콘은 색으로 잠금 상태를 알리므로 테마와 상관없이 그대로 둔다.
-    pub fn window_icons(&self, dark: bool) -> (HICON, HICON) {
-        if dark {
-            (self.small_gray, self.big_gray)
-        } else {
-            (self.unlocked, self.big)
-        }
+    /// 창과 작업 표시줄에 쓸 아이콘 (작은 것, 큰 것). 테마와 상관없이 파란색이다.
+    /// 트레이 아이콘은 색으로 잠금 상태를 알리므로 따로 다룬다.
+    pub fn window_icons(&self) -> (HICON, HICON) {
+        (self.unlocked, self.big)
     }
 
     fn icon(&self) -> HICON {

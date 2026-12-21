@@ -180,11 +180,22 @@ fn card_height(ui: &mut Ui, app: &App, ob: &Onboard, w: f32) -> f32 {
     let err = ob.error.as_ref().map(|e| ui.wrap_height(e, font(13.0), w - 56.0) + 36.0).unwrap_or(0.0);
     let body = match ob.step {
         ObStep::Key => 52.0 + 72.0 + if ob.use_new { 72.0 + 128.0 } else { 72.0 },
-        ObStep::Enroll => match ob.phase {
-            EnrollPhase::Waiting | EnrollPhase::Done { .. } => 52.0 + 56.0 + 90.0,
-            EnrollPhase::Pending => 52.0 + 56.0 + ui.wrap_height(&pending_text(app), font(13.0), w - 56.0) + 36.0,
-            _ => 52.0 + 56.0 + if ob.ask_server { 72.0 } else { 0.0 } + 72.0 + 72.0 + if ob.need_otp { 72.0 } else { 0.0 } + 30.0,
-        },
+        ObStep::Enroll => {
+            let boxed = |ui: &mut Ui, text: &str| ui.wrap_height(text, font(13.0), w - 56.0) + 36.0;
+            match ob.phase {
+                EnrollPhase::Waiting | EnrollPhase::Done { .. } => 52.0 + 56.0 + 90.0 + replaces_text(ob).map(|s| boxed(ui, s)).unwrap_or(0.0),
+                EnrollPhase::Pending => 52.0 + 56.0 + boxed(ui, PENDING_TEXT) + replaces_text(ob).map(|s| boxed(ui, s)).unwrap_or(0.0),
+                _ => {
+                    52.0 + 56.0
+                        + if ob.phase == EnrollPhase::ConfirmReplace { boxed(ui, REPLACE_ASK) } else { 0.0 }
+                        + if ob.ask_server { 72.0 } else { 0.0 }
+                        + 72.0
+                        + 72.0
+                        + if ob.need_otp { 72.0 } else { 0.0 }
+                        + 30.0
+                }
+            }
+        }
         ObStep::Git => 78.0 + 30.0 + 58.0,
     };
     let _ = app;
@@ -269,8 +280,14 @@ pub fn onboard(ui: &mut Ui, app: &App) {
             ob.single.then_some(("닫기", Action::ObClose)),
         ),
         ObStep::Enroll => match ob.phase {
-            EnrollPhase::Done { .. } | EnrollPhase::Pending => (if ob.single { "닫기" } else { "다음" }, Action::ObEnroll, None),
+            EnrollPhase::Done { .. } | EnrollPhase::Pending => (
+                if ob.single { "닫기" } else { "다음" },
+                Action::ObEnroll,
+                ob.replaces.then_some(("다른 이름으로 다시 등록", Action::ObRename)),
+            ),
             EnrollPhase::Waiting => ("서버 반영 대기 중…", Action::ObEnroll, Some(("건너뛰기", Action::ObSkip))),
+            EnrollPhase::Checking => ("이름 확인 중…", Action::ObEnroll, None),
+            EnrollPhase::ConfirmReplace => ("덮어쓰고 등록", Action::ObEnroll, Some(("이름 바꾸기", Action::ObRename))),
             EnrollPhase::Sending => ("보내는 중…", Action::ObEnroll, None),
             EnrollPhase::Idle => ("등록", Action::ObEnroll, Some((if ob.single { "닫기" } else { "나중에" }, Action::ObSkip))),
         },
@@ -307,12 +324,21 @@ fn step_key(ui: &mut Ui, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     y + bh + 10.0
 }
 
-/// 등록은 접수됐지만 서버에서 승인해야 할 때 보이는 안내.
-fn pending_text(app: &App) -> String {
-    format!(
-        "등록 요청을 보냈습니다. 이 키는 서버에서 승인해야 쓸 수 있습니다. 서버에서 sudo signet approve-signer {} 을 실행하면 배포 상태와 알림이 보이기 시작합니다. OTP를 켠 계정으로 등록하면 승인 없이 바로 됩니다.",
-        app.settings.device_name
-    )
+/// 등록은 접수됐지만 관리자가 승인해야 할 때 보이는 안내. 승인은 서버 명령으로도 웹 화면으로도 하므로 방법은 적지 않는다.
+const PENDING_TEXT: &str = "등록 요청을 보냈습니다. 관리자 승인 대기 중입니다. 승인되면 배포 상태와 알림이 보이기 시작합니다.";
+
+/// 등록 전 확인에서 같은 이름의 기기가 있을 때 (명세 5.1).
+const REPLACE_ASK: &str = "같은 이름의 기기가 있습니다. 등록하면 그 기기는 다시 등록해야 합니다. 덮어쓰거나 기기 이름을 바꾸세요.";
+
+/// 등록 응답에 `replaces` 가 있을 때의 안내 (명세 5절, v0.11).
+fn replaces_text(ob: &Onboard) -> Option<&'static str> {
+    if !ob.replaces {
+        return None;
+    }
+    Some(match ob.phase {
+        EnrollPhase::Pending => "같은 이름의 기존 기기는 이 키가 승인되면 조회가 끊깁니다. 피하려면 다른 이름으로 다시 등록하세요.",
+        _ => "같은 이름의 기존 기기는 조회가 끊깁니다. 그 기기는 다시 등록해야 합니다.",
+    })
 }
 
 fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
@@ -336,12 +362,15 @@ fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32)
             y += status_box(ui, x, y, w, Tone::Ok, glyph::COMPLETED, "등록됐습니다. 곧 '서명 키 등록' 알림이 오는데, 방금 한 등록이면 정상입니다.");
         }
         EnrollPhase::Pending => {
-            y += status_box(ui, x, y, w, Tone::Warn, glyph::INFO, &pending_text(app));
+            y += status_box(ui, x, y, w, Tone::Warn, glyph::INFO, PENDING_TEXT);
         }
         EnrollPhase::Done { visible: false } => {
             y += status_box(ui, x, y, w, Tone::Warn, glyph::WARNING, "요청은 보냈지만 30초 안에 서버에서 확인되지 않았습니다. 잠시 후 '서명 키' 화면에서 확인하세요.");
         }
         _ => {
+            if ob.phase == EnrollPhase::ConfirmReplace {
+                y += status_box(ui, x, y, w, Tone::Warn, glyph::WARNING, REPLACE_ASK);
+            }
             if ob.ask_server {
                 labeled_field(ui, x, y, w, "서버 주소 (https://…/ops/v1)", EditId::ServerUrl, false);
                 y += 72.0;
@@ -359,6 +388,11 @@ fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32)
             }
             ui.text_wrap(x + 2.0, y, w - 4.0, "비밀번호와 OTP는 저장하지 않습니다.", font(12.0), t.text3);
             y += 30.0;
+        }
+    }
+    if matches!(ob.phase, EnrollPhase::Waiting | EnrollPhase::Done { .. } | EnrollPhase::Pending) {
+        if let Some(text) = replaces_text(ob) {
+            y += status_box(ui, x, y, w, Tone::Warn, glyph::WARNING, text);
         }
     }
     y

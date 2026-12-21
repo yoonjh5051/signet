@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use signet::api::{Can, Deploy, DeployList, EnrollRequest, EventBatch, RepoList, SessionRequest, SignerList, StackRequest, Status};
+use signet::api::{Can, Deploy, DeployList, EnrollRequest, EventBatch, NameCheckRequest, RepoList, SessionRequest, SignerList, StackRequest, Status};
 use signet::cred;
-use signet::http::{self, ApiError, EnrollOutcome, SessionOutcome, StackOutcome};
+use signet::http::{self, ApiError, EnrollOutcome, NameCheckOutcome, SessionOutcome, StackOutcome};
 use signet::util::{now_unix, parse_utc, Secret};
 
 use crate::app::{post, Msg};
@@ -166,8 +166,45 @@ pub fn fetch_deploy(shared: Arc<Shared>, id: String) {
     });
 }
 
+pub enum NameCheckResult {
+    /// 쓰이지 않는 이름이거나, 이 키로 토큰만 다시 받는 등록이다. 그대로 등록한다.
+    Free,
+    /// 같은 이름의 다른 기기가 있다. 등록하면 그 기기는 다시 등록해야 한다.
+    InUse,
+    /// 이 창구가 없는 옛 서버(404). 묻지 않고 등록하고 응답의 `replaces` 를 본다.
+    OldServer,
+    /// 서버가 준 오류 코드.
+    Rejected(String),
+    Failed(String),
+}
+
+/// 등록하기 전에 기기 이름이 쓰이는지 묻는다 (`POST /signers/check`, 별도 스레드, 명세 5.1).
+/// 비밀번호는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
+pub fn check_name(shared: Arc<Shared>, username: String, password: Secret, public_key: String, name: String) {
+    std::thread::spawn(move || {
+        let base = shared.base.lock().unwrap().clone();
+        let req = NameCheckRequest { username: &username, password: password.expose(), name: &name, public_key: &public_key };
+        let mut body = match serde_json::to_vec(&req) {
+            Ok(b) => b,
+            Err(e) => return post(Msg::NameCheck { name, result: NameCheckResult::Failed(e.to_string()) }),
+        };
+        let outcome = http::post_signer_check(&base, &body);
+        body.iter_mut().for_each(|b| *b = 0);
+        drop(password);
+        let result = match outcome {
+            Ok(NameCheckOutcome::Checked(c)) if c.would_replace() => NameCheckResult::InUse,
+            Ok(NameCheckOutcome::Checked(_)) => NameCheckResult::Free,
+            Ok(NameCheckOutcome::Rejected(404, _)) => NameCheckResult::OldServer,
+            Ok(NameCheckOutcome::Rejected(_, code)) => NameCheckResult::Rejected(code),
+            Err(e) => NameCheckResult::Failed(e.message()),
+        };
+        post(Msg::NameCheck { name, result });
+    });
+}
+
 pub enum EnrollResult {
-    Accepted { name: String },
+    /// `replaces`: 같은 이름의 기존 기기는 조회가 끊긴다 (v0.11).
+    Accepted { name: String, replaces: bool },
     OtpRequired,
     /// 서버가 준 오류 코드.
     Rejected(String),
@@ -198,7 +235,7 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
                 let pending = a.approval.as_deref() == Some("pending");
                 shared.awaiting_approval.store(pending, Ordering::SeqCst);
                 shared.set_token(Some(token.clone()));
-                post(Msg::Enroll(EnrollResult::Accepted { name }));
+                post(Msg::Enroll(EnrollResult::Accepted { name, replaces: a.replaces == Some(true) }));
                 if pending {
                     // 서버에서 승인하기 전에는 목록에 보이지 않는다. 기다리지 않고 그렇게 알린다.
                     signet::util::wipe_string(&mut token);
@@ -228,12 +265,17 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
     });
 }
 
+/// OTP 필수인 서버가 OTP 를 켜지 않은 계정을 거절했을 때 (`403 otp_setup_required`, 서버 0.11).
+const OTP_SETUP_TEXT: &str = "OTP를 켜야 쓸 수 있는 서버입니다. 웹 화면에서 OTP를 설정하세요.";
+
 /// 등록 오류 코드를 사람이 읽을 말로.
 pub fn enroll_error_text(code: &str) -> String {
     match code {
         "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
         "otp_locked" => "OTP 코드를 여러 번 틀려 잠시 잠겼습니다. 잠시 후 다시 시도하세요.".into(),
+        "otp_setup_required" => OTP_SETUP_TEXT.into(),
+        "forbidden" => "이 계정은 서명 키를 등록할 권한이 없습니다.".into(),
         "invalid_key" => "등록할 수 없는 키입니다. ed25519 키만 등록할 수 있습니다.".into(),
         "invalid_name" => "기기 이름은 영문, 숫자, . _ - 만 쓸 수 있습니다 (32자 이내).".into(),
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
@@ -419,6 +461,7 @@ pub fn stack_error_text(code: &str) -> String {
     match code {
         "invalid_credentials" => "아이디 또는 비밀번호가 맞지 않습니다.".into(),
         "otp_required" => "OTP 코드를 입력하세요.".into(),
+        "otp_setup_required" => OTP_SETUP_TEXT.into(),
         "otp_invalid" => "코드가 틀렸거나 이미 사용한 코드입니다. 새 코드가 나오면 다시 입력하세요.".into(),
         "otp_locked" => "OTP 코드를 여러 번 틀려 잠시 잠겼습니다. 잠시 후 다시 시도하세요.".into(),
         "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),

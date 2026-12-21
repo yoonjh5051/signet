@@ -537,6 +537,38 @@ pub struct EnrollAccepted {
     pub token: Option<String>,
     /// `"pending"` 이면 서버에서 승인해야 키와 토큰이 통한다 (명세 5절).
     pub approval: Option<String>,
+    /// 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기는 조회가 끊긴다 (v0.11).
+    pub replaces: Option<bool>,
+}
+
+/// `POST /signers/check` 요청 — 등록 전에 기기 이름이 쓰이는지 묻는다 (명세 5.1).
+/// 비밀번호만 본다. OTP 는 바로 이어지는 등록에 써야 해서 보내지 않는다.
+#[derive(Serialize)]
+pub struct NameCheckRequest<'a> {
+    pub username: &'a str,
+    pub password: &'a str,
+    pub name: &'a str,
+    pub public_key: &'a str,
+}
+
+/// `POST /signers/check` 응답.
+#[derive(Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct NameCheck {
+    pub name: Option<String>,
+    /// 그 이름의 기기나 서명 키가 이미 있다.
+    pub in_use: Option<bool>,
+    /// 그 이름으로 승인을 기다리는 키가 있다.
+    pub pending: Option<bool>,
+    /// 보낸 공개 키가 이미 허용된 키다 (토큰만 다시 받는 등록).
+    pub same_key: Option<bool>,
+}
+
+impl NameCheck {
+    /// 등록하면 다른 기기의 조회가 끊기는가. 같은 키를 다시 등록하는 것이면 묻지 않는다.
+    pub fn would_replace(&self) -> bool {
+        self.in_use == Some(true) && self.same_key != Some(true)
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -777,6 +809,24 @@ mod tests {
     #[test]
     fn enroll_request_omits_otp() {
         let r = EnrollRequest { username: "u", password: "p", otp: None, public_key: "ssh-ed25519 AAAA", name: "dev-pc" };
+        assert!(!serde_json::to_string(&r).unwrap().contains("otp"));
+    }
+
+    #[test]
+    fn name_check_and_replaces() {
+        let c: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":true,"pending":false,"same_key":false}"#).unwrap();
+        assert!(c.would_replace());
+        let same: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":true,"pending":false,"same_key":true}"#).unwrap();
+        assert!(!same.would_replace());
+        let free: NameCheck = serde_json::from_str(r#"{"name":"dev-pc","in_use":false,"pending":null}"#).unwrap();
+        assert!(!free.would_replace());
+
+        let a: EnrollAccepted = serde_json::from_str(r#"{"status":"accepted","token":"sgt_x","approval":"pending","replaces":true}"#).unwrap();
+        assert_eq!(a.replaces, Some(true));
+        let old: EnrollAccepted = serde_json::from_str(r#"{"status":"accepted","token":"sgt_x"}"#).unwrap();
+        assert!(old.replaces.is_none());
+
+        let r = NameCheckRequest { username: "u", password: "p", name: "dev-pc", public_key: "ssh-ed25519 AAAA" };
         assert!(!serde_json::to_string(&r).unwrap().contains("otp"));
     }
 }

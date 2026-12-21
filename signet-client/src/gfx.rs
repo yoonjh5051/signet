@@ -100,7 +100,7 @@ pub struct Theme {
     pub accent_soft: Color,
     /// 목록에서 고른 줄의 바탕. 위에 흰 글자가 올라간다. 어두운 테마에서는 accent 보다 가라앉힌다.
     pub select: Color,
-    /// 앱 로고의 바탕. 어두운 테마에서는 파란색 대신 회색을 쓴다.
+    /// 앱 로고의 바탕. 테마와 상관없이 같은 파란색이다.
     pub brand: Color,
     pub ok: Color,
     pub ok_soft: Color,
@@ -154,7 +154,7 @@ impl Theme {
             accent: rgb(0x4A93FF),
             accent_soft: rgb(0x1B2D4B),
             select: rgb(0x2B4C82),
-            brand: rgb(0x6B7482),
+            brand: rgb(0x1668E3),
             ok: rgb(0x40C980),
             ok_soft: rgb(0x173224),
             warn: rgb(0xF0AA3C),

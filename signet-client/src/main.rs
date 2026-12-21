@@ -55,7 +55,7 @@ fn main() {
     app::set_main_hwnd(main_hwnd);
     let tray = Tray::new(main_hwnd, &mut gfx, theme);
     for h in [main.hwnd, prompt.hwnd, alert.hwnd] {
-        let (small, big) = tray.window_icons(theme.dark);
+        let (small, big) = tray.window_icons();
         win::set_window_icons(h, small, big);
         win::apply_dark_title(h, theme.dark);
     }

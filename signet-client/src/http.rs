@@ -237,6 +237,28 @@ pub fn post_signer(base: &str, body: &[u8]) -> Result<EnrollOutcome, ApiError> {
     }
 }
 
+/// 기기 이름 확인 요청의 결과.
+pub enum NameCheckOutcome {
+    Checked(crate::api::NameCheck),
+    /// 서버가 준 오류 코드. 이 창구가 없는 옛 서버는 `404`(`not_found`)다.
+    Rejected(u32, String),
+}
+
+/// `POST /signers/check` (명세 5.1). 본문에는 비밀번호가 들어 있으므로 호출한 쪽에서 보낸 뒤 지운다.
+pub fn post_signer_check(base: &str, body: &[u8]) -> Result<NameCheckOutcome, ApiError> {
+    let url = format!("{}/signers/check", base.trim_end_matches('/'));
+    let r = request("POST", &url, None, Some(body), 30_000).map_err(ApiError::Network)?;
+    if r.status == 200 {
+        let c: crate::api::NameCheck = serde_json::from_slice(&r.body).map_err(|e| ApiError::Parse(e.to_string()))?;
+        return Ok(NameCheckOutcome::Checked(c));
+    }
+    match error_code(&r.body) {
+        Some(code) => Ok(NameCheckOutcome::Rejected(r.status, code)),
+        None if r.status == 404 => Ok(NameCheckOutcome::Rejected(404, "not_found".into())),
+        None => Err(ApiError::Http(r.status, None)),
+    }
+}
+
 /// 로그인 요청의 결과.
 pub enum SessionOutcome {
     Accepted(crate::api::SessionAccepted),

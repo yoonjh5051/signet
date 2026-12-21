@@ -127,6 +127,8 @@ pub enum Action {
     ObBrowseKey,
     ObKeyNext,
     ObEnroll,
+    /// 같은 이름의 기기가 있을 때: 이름을 바꿔 (다시) 등록한다.
+    ObRename,
     ObSkip,
     ObClose,
     ObGitSigning,
@@ -165,6 +167,8 @@ pub enum Msg {
     DeployLog { id: String, result: Result<Box<Deploy>, String> },
     Events { events: Vec<Event>, cursor: Option<String>, backlog: bool },
     EventsFailed(ApiError),
+    /// 등록 전 기기 이름 확인의 결과 (`name` 은 물어본 이름).
+    NameCheck { name: String, result: net::NameCheckResult },
     Enroll(EnrollResult),
     EnrollVisible(bool),
     /// 등록 요청은 접수됐지만 서버에서 승인해야 한다.
@@ -253,6 +257,10 @@ pub enum ObStep {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum EnrollPhase {
     Idle,
+    /// 기기 이름이 쓰이는지 서버에 묻는 중 (명세 5.1).
+    Checking,
+    /// 같은 이름의 기기가 있다. 덮어쓸지 이름을 바꿀지 고른다.
+    ConfirmReplace,
     Sending,
     /// 접수됐고, 서버 목록에 보이기를 기다린다.
     Waiting,
@@ -273,6 +281,12 @@ pub struct Onboard {
     pub error: Option<String>,
     pub need_otp: bool,
     pub phase: EnrollPhase,
+    /// 확인을 마친 기기 이름 (쓰이지 않거나, 덮어쓰기로 정했다). 이 이름이면 묻지 않고 등록한다.
+    pub checked_name: Option<String>,
+    /// 쓰이고 있다고 확인된 기기 이름.
+    pub conflict_name: Option<String>,
+    /// 등록 응답의 `replaces` — 같은 이름의 기존 기기는 조회가 끊긴다.
+    pub replaces: bool,
     pub git_signing: bool,
     /// 서버 주소가 정해져 있지 않아 등록 단계에서 먼저 묻는다.
     pub ask_server: bool,
@@ -395,6 +409,8 @@ pub struct App {
     pub key: Option<KeyInfo>,
     pub key_error: Option<String>,
     pub key_no_passphrase: bool,
+    /// 이 PC 의 키 등록 요청이 거부됐다는 사건(`signer_declined`)을 받았다. 다시 등록하면 지운다.
+    pub declined: bool,
     pub last_use: i64,
 
     pub jobs: VecDeque<Box<SignJob>>,
@@ -443,6 +459,7 @@ impl App {
             key: None,
             key_error: None,
             key_no_passphrase: false,
+            declined: false,
             last_use: now_unix(),
             jobs: VecDeque::new(),
             signing: false,
@@ -591,7 +608,7 @@ impl App {
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         win::set_edit_theme(&theme);
-        let (small, big) = self.tray.window_icons(theme.dark);
+        let (small, big) = self.tray.window_icons();
         for k in [WinKind::Main, WinKind::Prompt, WinKind::Alert] {
             if let Some(h) = self.hwnd(k) {
                 win::set_window_icons(h, small, big);
@@ -876,6 +893,16 @@ impl App {
         }
         self.state.push_events(&events);
         self.state.save();
+        // 이 PC 의 키 요청이 거부됐으면 승인 대기를 멈춘다 (서버 0.11).
+        let my_fp = self.key.as_ref().map(|k| k.fingerprint.clone());
+        let declined_mine = |e: &Event| e.kind == "signer_declined" && my_fp.is_some() && e.extra_str("fingerprint") == my_fp.as_deref();
+        if events.iter().any(declined_mine) {
+            self.net.awaiting_approval.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.declined = true;
+            if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Pending) {
+                ob.error = Some("요청이 거부되었습니다. 필요하면 다시 등록하세요.".into());
+            }
+        }
         if backlog && events.len() > 3 {
             // 꺼져 있던 동안의 사건은 하나씩 알리지 않고 요약한다.
             let critical = events.iter().filter(|e| e.severity == Severity::Critical).count();
@@ -890,6 +917,10 @@ impl App {
             }
         } else {
             for e in &events {
+                if declined_mine(e) {
+                    self.tray.notify("요청이 거부되었습니다", "이 PC의 서명 키 등록 요청을 관리자가 거부했습니다.", Level::Warning);
+                    continue;
+                }
                 match e.severity {
                     // 긴급은 닫을 때까지 떠 있는 앱의 알림 창으로 알린다 (Windows 알림은 띄우지 않는다: 중복).
                     Severity::Critical => self.raise_alert(Alert { title: e.title.clone(), detail: e.detail.clone() }),
@@ -1395,8 +1426,11 @@ impl App {
         }
         match &self.conn {
             Conn::NoToken => add(Tone::Warn, "서버에 등록하지 않아 배포 상태와 알림을 받지 못합니다.".into(), Some(View::Keys)),
+            Conn::Unauthorized if self.declined => {
+                add(Tone::Danger, "이 PC의 서명 키 등록 요청이 거부되었습니다. 필요하면 다시 등록하세요.".into(), Some(View::Keys))
+            }
             Conn::Unauthorized if self.net.awaiting_approval.load(std::sync::atomic::Ordering::SeqCst) => {
-                add(Tone::Warn, format!("이 PC의 키가 서버의 승인을 기다리고 있습니다. 서버에서: sudo signet approve-signer {}", self.settings.device_name), Some(View::Keys))
+                add(Tone::Warn, "이 PC의 서명 키가 관리자 승인을 기다리고 있습니다.".into(), Some(View::Keys))
             }
             Conn::Unauthorized => add(Tone::Danger, "토큰 확인 필요. 서버에 다시 등록하세요.".into(), Some(View::Keys)),
             Conn::Offline(m) => add(Tone::Warn, format!("서버에 연결할 수 없습니다. {m}"), None),
@@ -1506,6 +1540,9 @@ impl App {
             error: None,
             need_otp: false,
             phase: EnrollPhase::Idle,
+            checked_name: None,
+            conflict_name: None,
+            replaces: false,
             git_signing: true,
             ask_server: self.settings.server_url.is_empty(),
         }
@@ -1682,26 +1719,78 @@ impl App {
         if need_otp && otp.is_empty() {
             return self.ob_set_error("OTP 코드를 입력하세요.");
         }
-        if let Some(ob) = &mut self.onboard {
-            ob.busy = true;
-            ob.error = None;
-            ob.phase = EnrollPhase::Sending;
+        let Some(ob) = &mut self.onboard else { return };
+        // 같은 이름이 쓰인다고 알린 뒤 그 이름 그대로 다시 누르면 덮어쓰기로 정한 것이다.
+        if ob.phase == EnrollPhase::ConfirmReplace && ob.conflict_name.as_deref() == Some(name.as_str()) {
+            ob.checked_name = Some(name.clone());
         }
-        net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name);
+        ob.busy = true;
+        ob.error = None;
+        if ob.checked_name.as_deref() != Some(name.as_str()) {
+            // 등록하기 전에 이름이 쓰이는지 먼저 묻는다 (명세 5.1). OTP 는 등록에 써야 하므로 보내지 않는다.
+            ob.phase = EnrollPhase::Checking;
+            ob.conflict_name = None;
+            net::check_name(self.net.clone(), user, password, key.public_line, name);
+        } else {
+            ob.phase = EnrollPhase::Sending;
+            net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name);
+        }
+        self.invalidate(m);
+    }
+
+    fn on_name_check(&mut self, name: String, result: net::NameCheckResult) {
+        let m = WinKind::Main;
+        let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Checking) else { return };
+        ob.busy = false;
+        ob.phase = EnrollPhase::Idle;
+        match result {
+            net::NameCheckResult::Free | net::NameCheckResult::OldServer => {
+                ob.checked_name = Some(name);
+                // 입력 칸을 다시 읽어 그대로 등록한다. 그사이 이름을 바꿨으면 다시 묻는다.
+                self.ob_enroll();
+            }
+            net::NameCheckResult::InUse => {
+                ob.conflict_name = Some(name);
+                ob.phase = EnrollPhase::ConfirmReplace;
+            }
+            net::NameCheckResult::Rejected(code) => self.ob_set_error(net::enroll_error_text(&code)),
+            net::NameCheckResult::Failed(msg) => self.ob_set_error(msg),
+        }
+        self.invalidate(m);
+    }
+
+    /// 같은 이름의 기기가 있을 때 이름을 바꾸게 한다. 등록을 마친 뒤라면 다른 이름으로 다시 등록한다.
+    fn ob_rename(&mut self) {
+        let m = WinKind::Main;
+        let Some(ob) = self.onboard.as_mut().filter(|o| !o.busy) else { return };
+        let again = matches!(ob.phase, EnrollPhase::Done { .. } | EnrollPhase::Pending);
+        ob.phase = EnrollPhase::Idle;
+        ob.error = None;
+        ob.checked_name = None;
+        ob.conflict_name = None;
+        ob.replaces = false;
+        if again {
+            // 등록할 때 쓴 OTP 코드는 다시 쓸 수 없고, 비밀번호는 이미 지웠다.
+            self.set_edit(m, EditId::Password, "");
+            self.set_edit(m, EditId::Otp, "");
+        }
+        self.focus_edit(m, EditId::Device);
         self.invalidate(m);
     }
 
     fn on_enroll(&mut self, r: EnrollResult) {
         let m = WinKind::Main;
         match r {
-            EnrollResult::Accepted { name, .. } => {
+            EnrollResult::Accepted { name, replaces } => {
                 self.settings.device_name = name;
                 self.settings.save();
                 self.conn = Conn::Connecting;
+                self.declined = false;
                 self.set_edit(m, EditId::Password, "");
                 self.set_edit(m, EditId::Otp, "");
                 if let Some(ob) = &mut self.onboard {
                     ob.phase = EnrollPhase::Waiting;
+                    ob.replaces = replaces;
                 }
             }
             EnrollResult::OtpRequired => {
@@ -1719,6 +1808,10 @@ impl App {
                 }
                 if let Some(ob) = &mut self.onboard {
                     ob.phase = EnrollPhase::Idle;
+                    // OTP 만 틀렸으면 이름은 다시 묻지 않는다. 그 밖의 거절은 처음부터 다시.
+                    if code != "otp_invalid" && code != "otp_locked" {
+                        ob.checked_name = None;
+                    }
                 }
                 self.ob_set_error(net::enroll_error_text(&code));
             }
@@ -1919,6 +2012,7 @@ impl App {
             Action::ObBrowseKey => self.deferred.push(Deferred::PickKey),
             Action::ObKeyNext => self.ob_key_next(),
             Action::ObEnroll => self.ob_enroll(),
+            Action::ObRename => self.ob_rename(),
             Action::ObSkip => {
                 if self.onboard.as_ref().is_some_and(|o| !o.busy || o.phase == EnrollPhase::Waiting) {
                     self.ob_advance();
@@ -2148,6 +2242,7 @@ impl App {
                 }
             }
             Msg::Events { events, cursor, backlog } => self.on_events(events, cursor, backlog),
+            Msg::NameCheck { name, result } => self.on_name_check(name, result),
             Msg::Enroll(r) => self.on_enroll(r),
             Msg::EnrollVisible(visible) => {
                 if let Some(ob) = &mut self.onboard {
