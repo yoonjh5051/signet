@@ -10,6 +10,8 @@ mod gfx;
 mod manage;
 mod manage_view;
 mod net;
+#[cfg(debug_assertions)]
+mod preview;
 mod signing;
 mod tray;
 mod views;
@@ -27,6 +29,10 @@ use crate::win::{Win, APP, GFX};
 
 fn main() {
     let background = std::env::args().any(|a| a == "--background");
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
+        return preview::run(&dir);
+    }
 
     // 예기치 않게 죽으면 이유를 남긴다 (비밀 값은 들어가지 않는다).
     std::panic::set_hook(Box::new(|info| {

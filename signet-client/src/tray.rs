@@ -7,7 +7,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, HICON, SM_CXICON, SM_CXSMICON};
 
 use crate::app::WM_APP_TRAY;
-use crate::gfx::{self, rgb, Color, Gfx, Rect, Theme};
+use crate::gfx::{self, rgb, Color, Gfx, Rect, Theme, BRAND, BRAND_DARK};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TrayState {
@@ -27,9 +27,11 @@ pub enum Level {
 pub struct Tray {
     hwnd: HWND,
     locked: HICON,
-    unlocked: HICON,
-    alert: HICON,
-    big: HICON,
+    /// 파란 아이콘은 밝은 테마용과 어두운 테마용을 둘 다 만들어 둔다 (`[밝게, 어둡게]`).
+    unlocked: [HICON; 2],
+    alert: [HICON; 2],
+    big: [HICON; 2],
+    dark: bool,
     state: TrayState,
     tip: String,
 }
@@ -67,14 +69,15 @@ impl Tray {
     pub fn new(hwnd: HWND, gfx: &mut Gfx, theme: Theme) -> Tray {
         let small = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
         let big = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
-        let accent = rgb(0x1668E3);
+        let blue = [rgb(BRAND), rgb(BRAND_DARK)];
         let gray = rgb(0x6B7482);
         let tray = Tray {
             hwnd,
             locked: draw(gfx, small, theme, gray, false),
-            unlocked: draw(gfx, small, theme, accent, false),
-            alert: draw(gfx, small, theme, accent, true),
-            big: draw(gfx, big, theme, accent, false),
+            unlocked: blue.map(|c| draw(gfx, small, theme, c, false)),
+            alert: blue.map(|c| draw(gfx, small, theme, c, true)),
+            big: blue.map(|c| draw(gfx, big, theme, c, false)),
+            dark: theme.dark,
             state: TrayState::Locked,
             tip: "Signet".into(),
         };
@@ -82,17 +85,27 @@ impl Tray {
         tray
     }
 
-    /// 창과 작업 표시줄에 쓸 아이콘 (작은 것, 큰 것). 테마와 상관없이 파란색이다.
+    /// 창과 작업 표시줄에 쓸 아이콘 (작은 것, 큰 것). 늘 파란색이고, 어두운 테마에서는 조금 어둡다.
     /// 트레이 아이콘은 색으로 잠금 상태를 알리므로 따로 다룬다.
     pub fn window_icons(&self) -> (HICON, HICON) {
-        (self.unlocked, self.big)
+        let i = self.dark as usize;
+        (self.unlocked[i], self.big[i])
+    }
+
+    /// 테마가 바뀌었다. 트레이의 파란 아이콘도 그 테마의 것으로 바꾼다.
+    pub fn set_dark(&mut self, dark: bool) {
+        if dark != self.dark {
+            self.dark = dark;
+            self.send(NIM_MODIFY, None);
+        }
     }
 
     fn icon(&self) -> HICON {
+        let i = self.dark as usize;
         match self.state {
             TrayState::Locked => self.locked,
-            TrayState::Unlocked => self.unlocked,
-            TrayState::Alert => self.alert,
+            TrayState::Unlocked => self.unlocked[i],
+            TrayState::Alert => self.alert[i],
         }
     }
 

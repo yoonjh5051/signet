@@ -83,6 +83,10 @@ impl Color {
 
 // ───────────────────────── 색 ─────────────────────────
 
+/// 앱 로고의 파랑. 어두운 테마에서는 바탕에 맞게 조금 어둡게 쓴다.
+pub const BRAND: u32 = 0x1668E3;
+pub const BRAND_DARK: u32 = 0x1352BE;
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub dark: bool,
@@ -100,7 +104,7 @@ pub struct Theme {
     pub accent_soft: Color,
     /// 목록에서 고른 줄의 바탕. 위에 흰 글자가 올라간다. 어두운 테마에서는 accent 보다 가라앉힌다.
     pub select: Color,
-    /// 앱 로고의 바탕. 테마와 상관없이 같은 파란색이다.
+    /// 앱 로고의 바탕. 어두운 테마에서는 조금 어두운 파랑이다 (`BRAND`, `BRAND_DARK`).
     pub brand: Color,
     pub ok: Color,
     pub ok_soft: Color,
@@ -128,7 +132,7 @@ impl Theme {
             accent: rgb(0x1668E3),
             accent_soft: rgb(0xE6F0FE),
             select: rgb(0x1668E3),
-            brand: rgb(0x1668E3),
+            brand: rgb(BRAND),
             ok: rgb(0x16824A),
             ok_soft: rgb(0xE2F5EA),
             warn: rgb(0xB06200),
@@ -154,7 +158,7 @@ impl Theme {
             accent: rgb(0x4A93FF),
             accent_soft: rgb(0x1B2D4B),
             select: rgb(0x2B4C82),
-            brand: rgb(0x1668E3),
+            brand: rgb(BRAND_DARK),
             ok: rgb(0x40C980),
             ok_soft: rgb(0x173224),
             warn: rgb(0xF0AA3C),
@@ -244,6 +248,7 @@ pub mod glyph {
     pub const COMPLETED: char = '\u{E930}';
     pub const SIGN: char = '\u{E70F}';
     pub const ADMIN: char = '\u{E7EF}';
+    pub const SHIELD: char = '\u{EA18}';
 }
 
 // ───────────────────────── 공용 자원 ─────────────────────────
@@ -677,12 +682,21 @@ impl<'a> Ui<'a> {
         self.edit(id, Rect::new(r.x + 11.0, r.y + (r.h - 20.0) / 2.0, r.w - 22.0, 20.0));
     }
 
-    /// 앱의 표식: 둥근 사각형 안의 인장 반지.
+    /// 앱의 표식: 둥근 사각형 안의 열쇠 (왼쪽에 고리 머리, 오른쪽 몸통 끝에 이 두 개).
+    /// 트레이의 16px 아이콘에서도 알아보게 선 굵기를 1.5px 아래로 내리지 않는다.
     pub fn mark(&mut self, r: Rect, bg: Color) {
         self.fill_round(r, r.w * 0.27, bg);
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        self.ring(cx, cy, r.w * 0.25, r.w * 0.095, Color::WHITE);
-        self.circle(cx, cy, r.w * 0.085, Color::WHITE);
+        let u = r.w;
+        let (x, cy) = (r.x, r.y + r.h / 2.0);
+        let t = (u * 0.09).max(1.5);
+        let w = Color::WHITE;
+        // 머리
+        self.ring(x + u * 0.33, cy, u * 0.125, t, w);
+        // 몸통
+        self.fill(Rect::new(x + u * 0.44, cy - t / 2.0, u * 0.36, t), w);
+        // 이: 몸통 끝과 그 앞
+        self.fill(Rect::new(x + u * 0.80 - t, cy, t, u * 0.14), w);
+        self.fill(Rect::new(x + u * 0.80 - t * 2.0 - u * 0.04, cy, t, u * 0.10), w);
     }
 }
 
@@ -824,5 +838,59 @@ pub fn make_icon(gfx: &mut Gfx, size: i32, theme: Theme, draw: impl FnOnce(&mut 
         let _ = DeleteDC(hdc);
         let _ = DeleteObject(HGDIOBJ(dib.0));
         icon
+    }
+}
+
+/// 개발용: 그린 것을 그림 파일로 남긴다 (`signet --preview <폴더>`, 디버그 빌드에만 있다).
+/// 파일은 `너비 높이\n` 다음에 BGRA 화소가 위에서부터 이어진다. 입력 칸(실제 EDIT 컨트롤)은 빈 칸으로 나온다.
+#[cfg(debug_assertions)]
+pub fn render_raw(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, path: &std::path::Path, draw: impl FnOnce(&mut Ui)) -> std::io::Result<()> {
+    unsafe {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(std::io::Error::other)?;
+        let hdc = CreateCompatibleDC(None);
+        let old = SelectObject(hdc, HGDIOBJ(dib.0));
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        };
+        let mut out = Err(std::io::Error::other("그리지 못했습니다"));
+        if let Ok(dc) = gfx.d2d.CreateDCRenderTarget(&props) {
+            let rc = RECT { left: 0, top: 0, right: w, bottom: h };
+            if dc.BindDC(hdc, &rc).is_ok() {
+                if let Ok(base) = dc.cast::<ID2D1RenderTarget>() {
+                    base.BeginDraw();
+                    base.Clear(Some(&theme.bg.d2d()));
+                    if let Some(mut ui) = Ui::new(gfx, base.clone(), theme, w as f32, h as f32, Input::default()) {
+                        draw(&mut ui);
+                    }
+                    if base.EndDraw(None, None).is_ok() && !bits.is_null() {
+                        let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                        let mut data = format!("{w} {h}\n").into_bytes();
+                        data.extend_from_slice(px);
+                        out = std::fs::write(path, data);
+                    }
+                }
+            }
+        }
+        SelectObject(hdc, old);
+        let _ = DeleteDC(hdc);
+        let _ = DeleteObject(HGDIOBJ(dib.0));
+        out
     }
 }

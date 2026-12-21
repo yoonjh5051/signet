@@ -231,6 +231,16 @@ pub struct Manage {
 }
 
 impl Manage {
+    /// 개발용 미리 보기: 서버 없이 로그인한 것처럼 둔다.
+    #[cfg(debug_assertions)]
+    pub fn preview_login(&mut self, me: ManageMe) {
+        self.session = Some(Secret::new("preview".to_string()));
+        self.phase = Phase::Ready;
+        self.error = None;
+        self.need_otp = false;
+        self.me = Some(me);
+    }
+
     pub fn logged_in(&self) -> bool {
         self.session.is_some()
     }

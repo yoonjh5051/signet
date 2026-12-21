@@ -1,0 +1,7 @@
+# C 런타임(VCRUNTIME140.dll, UCRT)을 실행 파일에 넣는다.
+# 다른 PC 에 Visual C++ 재배포 패키지를 깔지 않아도 signet.exe·signet-sign.exe 가 바로 실행된다.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

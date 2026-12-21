@@ -656,6 +656,7 @@ impl App {
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         win::set_edit_theme(&theme);
+        self.tray.set_dark(theme.dark);
         let (small, big) = self.tray.window_icons();
         for k in [WinKind::Main, WinKind::Prompt, WinKind::Alert] {
             if let Some(h) = self.hwnd(k) {

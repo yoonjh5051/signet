@@ -73,7 +73,7 @@ pub fn page(ui: &mut Ui, app: &App, r: Rect) {
     }
 
     if !mg.logged_in() {
-        y = login(ui, app, x, y, w);
+        y = login(ui, app, x, y, w, r.bottom() - y - 28.0);
         ui.scroll_end(ScrollId::Page, r, y + off - r.y + 28.0);
         return;
     }
@@ -113,175 +113,279 @@ pub fn page(ui: &mut Ui, app: &App, r: Rect) {
 
 // ───────────────────────── 로그인 ─────────────────────────
 
-fn login(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+const LOGIN_W: f32 = 400.0;
+
+/// 가운데에 놓는 로그인 카드: 표식, 제목, 서버 주소, 입력 칸, 오류, 단추, 안내.
+fn login(ui: &mut Ui, app: &App, x: f32, y: f32, w: f32, view_h: f32) -> f32 {
     let t = ui.t;
     let mg = &app.manage;
-    y += ui.text_wrap(
-        x + 2.0,
-        y,
-        w - 4.0,
-        "서버 계정으로 로그인하면 내 비밀번호와 OTP를 바꾸고, 관리자 계정이면 서명 키 승인, 계정, GitHub, 서버 설정을 관리합니다. 로그인은 이 화면에 있는 동안만 유지됩니다.",
-        font(13.0),
-        t.text2,
-    ) + 18.0;
     if app.settings.server_url.is_empty() {
         return banner(ui, x, y, w, Tone::Warn, glyph::WARNING, "서버 주소가 없습니다. 먼저 서명 키 화면에서 서버에 등록하세요.");
     }
-    let fw = w.min(420.0);
+    let cw = LOGIN_W.min(w);
+    let (ix, iw) = (24.0, cw - 48.0);
     let need_otp = mg.need_otp;
-    let h = 24.0 + 74.0 * 2.0 + if need_otp { 74.0 } else { 0.0 } + if mg.error.is_some() { 30.0 } else { 0.0 } + 52.0;
-    let card = Rect::new(x, y, fw, h);
-    ui.fill_round(card, 10.0, t.card);
-    ui.stroke_round(card, 10.0, t.border, 1.0);
-    let (ix, iw) = (x + 20.0, fw - 40.0);
-    let mut fy = y + 18.0;
-    fy = labeled_field(ui, ix, fy, iw, "아이디", EditId::User);
-    fy = labeled_field(ui, ix, fy, iw, "비밀번호", EditId::Password);
+    let err_h = mg.error.as_ref().map(|e| ui.wrap_height(e, font(12.5), iw - 40.0) + 20.0 + 14.0).unwrap_or(0.0);
+    let h = 28.0 + 48.0 + 16.0 + 26.0 + 20.0 + 24.0 + 74.0 * if need_otp { 3.0 } else { 2.0 } + err_h + 4.0 + 42.0 + 16.0 + 18.0 + 24.0;
+    // 화면 높이에 여유가 있으면 조금 위쪽 가운데에 둔다.
+    let cy = y + ((view_h - h) * 0.32).max(0.0);
+    let cx = x + (w - cw) / 2.0;
+    let card = Rect::new(cx, cy, cw, h);
+    ui.fill_round(card, 14.0, t.card);
+    ui.stroke_round(card, 14.0, t.border, 1.0);
+
+    let mut fy = cy + 28.0;
+    ui.mark(Rect::new(cx + (cw - 48.0) / 2.0, fy, 48.0, 48.0), t.brand);
+    fy += 48.0 + 16.0;
+    ui.text_aligned(Rect::new(cx, fy, cw, 26.0), "서버 계정으로 로그인", font(18.0).bold(), t.text, Align::Center);
+    fy += 26.0;
+    let host = app.settings.server_url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+    ui.text_aligned(Rect::new(cx + 16.0, fy, cw - 32.0, 20.0), host, font(12.5), t.text3, Align::Center);
+    fy += 20.0 + 24.0;
+
+    fy = labeled_field(ui, cx + ix, fy, iw, "아이디", EditId::User);
+    fy = labeled_field(ui, cx + ix, fy, iw, "비밀번호", EditId::Password);
     if need_otp {
-        fy = labeled_field(ui, ix, fy, iw, "OTP 코드 (인증 앱의 6자리)", EditId::Otp);
+        fy = labeled_field(ui, cx + ix, fy, iw, "OTP 코드 (인증 앱의 6자리)", EditId::Otp);
     }
     if let Some(e) = &mg.error {
-        ui.text(Rect::new(ix + 2.0, fy - 6.0, iw, 20.0), e, font(12.5), t.danger);
-        fy += 30.0;
+        let eh = ui.wrap_height(e, font(12.5), iw - 40.0) + 20.0;
+        let (fg, bg) = ui.tone(Tone::Danger);
+        ui.fill_round(Rect::new(cx + ix, fy, iw, eh), 8.0, bg);
+        ui.icon(Rect::new(cx + ix + 8.0, fy + 8.0, 22.0, 20.0), glyph::ERROR, 13.0, fg);
+        ui.text_wrap(cx + ix + 34.0, fy + 10.0, iw - 44.0, e, font(12.5), t.text);
+        fy += eh + 14.0;
     }
+    fy += 4.0;
     let busy = mg.phase == Phase::LoggingIn;
-    ui.button(Rect::new(ix, fy - 4.0, iw, 38.0), if busy { "로그인 중…" } else { "로그인" }, Btn::Primary, ma(MAct::Login), !busy);
-    y + h + 20.0
+    ui.button(Rect::new(cx + ix, fy, iw, 42.0), if busy { "로그인 중…" } else { "로그인" }, Btn::Primary, ma(MAct::Login), !busy);
+    fy += 42.0 + 16.0;
+    ui.text_aligned(Rect::new(cx + 16.0, fy, cw - 32.0, 18.0), "로그인은 이 화면에 있는 동안만 유지됩니다", font(12.0), t.text3, Align::Center);
+    card.bottom() + 28.0
 }
 
 // ───────────────────────── 내 계정 ─────────────────────────
+
+/// 카드의 머리: 아이콘, 제목, 한 줄 설명, 오른쪽 알약. 내용이 시작할 y 를 돌려준다.
+fn card_head(ui: &mut Ui, card: Rect, g: char, tone: Tone, title: &str, sub: &str, pill: Option<(&str, Tone)>) -> f32 {
+    let t = ui.t;
+    ui.icon_tile(Rect::new(card.x + 22.0, card.y + 22.0, 36.0, 36.0), g, tone);
+    let pw = pill.map(|(l, _)| ui.measure(l, font(11.5).semibold()) + 16.0 + 12.0).unwrap_or(0.0);
+    let tw = card.w - 22.0 - 48.0 - 22.0 - pw;
+    ui.text(Rect::new(card.x + 70.0, card.y + 20.0, tw, 22.0), title, font(14.5).bold(), t.text);
+    ui.text(Rect::new(card.x + 70.0, card.y + 42.0, tw, 18.0), sub, font(12.0), t.text2);
+    if let Some((label, tone)) = pill {
+        let w = ui.measure(label, font(11.5).semibold()) + 16.0;
+        ui.pill(card.right() - 22.0 - w, card.y + 24.0, label, tone);
+    }
+    card.y + 22.0 + 36.0 + 22.0
+}
+
+fn card_bg(ui: &mut Ui, r: Rect, border: Color) {
+    ui.fill_round(r, 12.0, ui.t.card);
+    ui.stroke_round(r, 12.0, border, 1.0);
+}
 
 fn me_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     let t = ui.t;
     let mg = &app.manage;
     let Some(me) = &mg.me else { return y };
     let busy = mg.busy();
+    let admin = me.is_admin();
+    let name = me.account.as_deref().unwrap_or("?");
+    let role = me.role.as_deref().unwrap_or("");
 
-    if !me.otp_set {
-        let text = if me.is_admin() {
-            "관리자 계정에 OTP가 꺼져 있습니다. 비밀번호만 새면 서버 전체를 바꿀 수 있습니다. 아래에서 OTP를 켜세요."
-        } else {
-            "이 계정에 OTP가 꺼져 있습니다. 아래에서 OTP를 켜면 비밀번호가 새도 로그인할 수 없습니다."
-        };
-        y = banner(ui, x, y, w, if me.is_admin() { Tone::Danger } else { Tone::Warn }, glyph::WARNING, text);
-    }
-
-    y = section_title(ui, x, y, w, "계정");
-    set_card(ui, x, y, w, 2);
+    // 내 정보: 머리글자, 이름, 역할, 보이는 저장소, OTP.
+    let card = Rect::new(x, y, w, 92.0);
+    card_bg(ui, card, t.border);
+    let (acx, acy) = (x + 22.0 + 24.0, y + 46.0);
+    ui.circle(acx, acy, 24.0, t.brand);
+    let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    ui.text_aligned(Rect::new(acx - 24.0, acy - 24.0, 48.0, 48.0), &initial, font(19.0).bold(), Color::WHITE, Align::Center);
+    ui.text(Rect::new(x + 84.0, y + 20.0, w - 260.0, 24.0), name, font(17.0).bold(), t.text);
+    let mut px = x + 84.0;
+    px += ui.pill(px, y + 52.0, role_label(role), if admin { Tone::Accent } else { Tone::Neutral }) + 10.0;
     let repos = match &me.repos {
-        None => "모든 저장소".to_string(),
-        Some(r) if r.is_empty() => "보이는 저장소 없음".to_string(),
+        None => "모든 저장소를 봅니다".to_string(),
+        Some(r) if r.is_empty() => "보이는 저장소가 없습니다".to_string(),
         Some(r) => format!("저장소 {}개: {}", r.len(), r.join(", ")),
     };
-    let row = set_row(ui, x, y, w, 120.0, me.account.as_deref().unwrap_or("?"), &repos);
-    let role = role_label(me.role.as_deref().unwrap_or(""));
-    let pw = ui.measure(role, font(11.5).semibold()) + 16.0;
-    ui.pill(row.right() - 18.0 - pw, y + 21.0, role, if me.is_admin() { Tone::Accent } else { Tone::Neutral });
-    y += SET_ROW;
-    let otp_desc = match (me.otp_set, me.otp) {
-        (true, true) => "켜짐. 이번 로그인도 OTP로 했습니다",
-        (true, false) => "켜짐. 이번 로그인은 OTP 없이 했습니다 (OTP 필수가 아닌 서버)",
-        (false, _) if me.otp_required => "꺼짐. 이 서버는 OTP 필수입니다. 켜기 전에는 내 계정만 바꿀 수 있습니다",
-        (false, _) => "꺼짐",
-    };
-    let row = set_row(ui, x, y, w, 90.0, "OTP", otp_desc);
-    let (label, tone) = if me.otp_set { ("켜짐", Tone::Ok) } else { ("꺼짐", Tone::Danger) };
+    ui.text(Rect::new(px, y + 51.0, x + w - 22.0 - 140.0 - px, 22.0), &repos, font(12.5), t.text2);
+    let (label, tone) = if me.otp_set { ("OTP 켜짐", Tone::Ok) } else { ("OTP 꺼짐", Tone::Danger) };
     let pw = ui.measure(label, font(11.5).semibold()) + 16.0;
-    ui.pill(row.right() - 18.0 - pw, y + 21.0, label, tone);
-    y += SET_ROW + 26.0;
+    ui.pill(x + w - 22.0 - pw, y + 36.0, label, tone);
+    y += 92.0 + 16.0;
 
-    // OTP 켜기
-    if !me.otp_set || mg.otp_setup.is_some() {
-        y = section_title(ui, x, y, w, "OTP 켜기");
-        y = otp_setup(ui, app, x, y, w);
+    if !me.otp_set {
+        let text = if admin {
+            "관리자 계정에 OTP가 꺼져 있습니다. 비밀번호만 새면 서버 전체를 바꿀 수 있습니다. 아래에서 OTP를 켜세요."
+        } else {
+            "이 계정에 OTP가 꺼져 있습니다. OTP를 켜면 비밀번호가 새도 로그인할 수 없습니다."
+        };
+        y = banner(ui, x, y, w, if admin { Tone::Danger } else { Tone::Warn }, glyph::WARNING, text);
     }
 
-    // 비밀번호 바꾸기
-    y = section_title(ui, x, y, w, "비밀번호 바꾸기");
-    let fw = w.min(420.0);
-    let h = 18.0 + 74.0 * 3.0 + 44.0;
-    let card = Rect::new(x, y, fw, h);
-    ui.fill_round(card, 10.0, t.card);
-    ui.stroke_round(card, 10.0, t.border, 1.0);
-    let (ix, iw) = (x + 20.0, fw - 40.0);
-    let mut fy = y + 18.0;
+    // OTP 를 켜는 중이면 QR 카드를 넓게 먼저 보인다.
+    if mg.otp_setup.is_some() {
+        y = otp_setup(ui, app, x, y, w) + 16.0;
+    }
+
+    // OTP · 비밀번호: 넓으면 두 칸, 좁으면 한 칸씩.
+    // OTP 를 켜는 중이면 위의 QR 카드가 그 일을 하므로 작은 OTP 카드는 두지 않는다.
+    let show_otp = mg.otp_setup.is_none();
+    let two = w >= 640.0;
+    let gap = 16.0;
+    let cw = if two { (w - gap) / 2.0 } else { w };
+    let otp_h = if show_otp { otp_card_height(ui, app, cw) } else { 0.0 };
+    let pw_h = 80.0 + 74.0 * 3.0 + 4.0 + 40.0 + 22.0;
+    let (oy, py) = match (show_otp, two) {
+        (true, true) => (y, y),
+        (true, false) => (y, y + otp_h + gap),
+        (false, _) => (y, y),
+    };
+    let h = if two && show_otp { otp_h.max(pw_h) } else { pw_h };
+    if show_otp {
+        otp_card(ui, app, Rect::new(x, oy, cw, if two { h } else { otp_h }));
+    }
+    let pr = Rect::new(if two && show_otp { x + cw + gap } else { x }, py, cw, h);
+    card_bg(ui, pr, t.border);
+    let mut fy = card_head(ui, pr, glyph::KEY, Tone::Neutral, "비밀번호 바꾸기", "10자 이상. 다음 로그인부터 씁니다", None);
+    let (ix, iw) = (pr.x + 22.0, pr.w - 44.0);
     fy = labeled_field(ui, ix, fy, iw, "현재 비밀번호", EditId::MCurPass);
-    fy = labeled_field(ui, ix, fy, iw, "새 비밀번호 (10자 이상)", EditId::MNewPass);
-    fy = labeled_field(ui, ix, fy, iw, "새 비밀번호 확인", EditId::MNewPass2);
+    fy = labeled_field(ui, ix, fy, iw, "새 비밀번호", EditId::MNewPass);
+    labeled_field(ui, ix, fy, iw, "새 비밀번호 확인", EditId::MNewPass2);
     let sending = mg.sending == Some(Op::Password);
-    ui.button(Rect::new(ix, fy - 6.0, iw, 36.0), if sending { "바꾸는 중…" } else { "비밀번호 바꾸기" }, Btn::Primary, go(Op::Password), !busy);
-    y + h + 26.0
+    ui.button(Rect::new(ix, pr.bottom() - 22.0 - 40.0, iw, 40.0), if sending { "바꾸는 중…" } else { "비밀번호 바꾸기" }, Btn::Primary, go(Op::Password), !busy);
+    pr.bottom().max(oy + if show_otp && two { h } else { otp_h }) + 26.0
 }
 
+const OTP_LOST: &str = "휴대폰이나 인증 앱을 잃어버렸으면 관리자에게 OTP 해제를 요청하세요. 해제한 뒤 여기서 다시 켭니다.";
+
+const OTP_DESC_OFF: &str = "로그인할 때 비밀번호에 더해 인증 앱(Google Authenticator 등)의 6자리 코드를 확인합니다. 비밀번호를 넣으면 등록할 QR 코드가 나옵니다.";
+
+fn otp_on_text(app: &App) -> &'static str {
+    match app.manage.me.as_ref().map(|m| m.otp) {
+        Some(true) => "켜져 있습니다. 로그인할 때마다 인증 앱의 코드를 묻습니다.",
+        _ => "켜져 있습니다. 이번 로그인은 OTP 없이 했습니다 (OTP 필수가 아닌 서버).",
+    }
+}
+
+fn otp_card_height(ui: &mut Ui, app: &App, cw: f32) -> f32 {
+    let me_on = app.manage.me.as_ref().is_some_and(|m| m.otp_set);
+    let iw = cw - 44.0;
+    if me_on {
+        80.0 + ui.wrap_height(otp_on_text(app), font(12.5), iw - 44.0) + 22.0 + 24.0 + ui.wrap_height(OTP_LOST, font(12.0), iw) + 22.0
+    } else {
+        80.0 + ui.wrap_height(OTP_DESC_OFF, font(12.5), iw) + 16.0 + 74.0 + 4.0 + 40.0 + 22.0
+    }
+}
+
+fn otp_card(ui: &mut Ui, app: &App, r: Rect) {
+    let t = ui.t;
+    let mg = &app.manage;
+    let Some(me) = &mg.me else { return };
+    let busy = mg.busy();
+    let admin = me.is_admin();
+    let border = if !me.otp_set && admin { t.danger.alpha(0.55) } else { t.border };
+    card_bg(ui, r, border);
+    let (pill, tone) = if me.otp_set { ("켜짐", Tone::Ok) } else { ("꺼짐", Tone::Danger) };
+    let mut fy = card_head(ui, r, glyph::SHIELD, if me.otp_set { Tone::Ok } else { Tone::Warn }, "2단계 인증 (OTP)", "인증 앱의 코드로 한 번 더 확인합니다", Some((pill, tone)));
+    let (ix, iw) = (r.x + 22.0, r.w - 44.0);
+    if me.otp_set {
+        let text = otp_on_text(app);
+        let bh = ui.wrap_height(text, font(12.5), iw - 44.0) + 22.0;
+        let (fg, bg) = ui.tone(Tone::Ok);
+        ui.fill_round(Rect::new(ix, fy, iw, bh), 8.0, bg);
+        ui.icon(Rect::new(ix + 10.0, fy + 10.0, 22.0, 20.0), glyph::COMPLETED, 13.0, fg);
+        ui.text_wrap(ix + 38.0, fy + 11.0, iw - 48.0, text, font(12.5), t.text);
+        // 아래쪽: 다른 카드의 단추 자리에 맞춰 둔다.
+        let lh = ui.wrap_height(OTP_LOST, font(12.0), iw);
+        ui.text_wrap(ix, r.bottom() - 22.0 - lh, iw, OTP_LOST, font(12.0), t.text3);
+    } else {
+        fy += ui.text_wrap(ix, fy, iw, OTP_DESC_OFF, font(12.5), t.text2) + 16.0;
+        labeled_field(ui, ix, fy, iw, "비밀번호", EditId::MOtpPass);
+        let sending = mg.sending == Some(Op::OtpBegin);
+        ui.button(Rect::new(ix, r.bottom() - 22.0 - 40.0, iw, 40.0), if sending { "준비하는 중…" } else { "QR 코드 받기" }, Btn::Primary, go(Op::OtpBegin), !busy);
+    }
+}
+
+/// OTP 켜기의 두 번째 단계: 왼쪽에 QR, 오른쪽에 순서대로 할 일.
 fn otp_setup(ui: &mut Ui, app: &App, x: f32, y: f32, w: f32) -> f32 {
     let t = ui.t;
     let mg = &app.manage;
     let busy = mg.busy();
-    match &mg.otp_setup {
-        None => {
-            let fw = w.min(420.0);
-            let note = "Google Authenticator 같은 인증 앱이 필요합니다. 비밀번호를 넣으면 등록할 QR 코드가 나옵니다.";
-            let nh = ui.wrap_height(note, font(12.5), fw - 40.0);
-            let h = 18.0 + nh + 14.0 + 74.0 + 44.0;
-            let card = Rect::new(x, y, fw, h);
-            ui.fill_round(card, 10.0, t.card);
-            ui.stroke_round(card, 10.0, t.border, 1.0);
-            let (ix, iw) = (x + 20.0, fw - 40.0);
-            let mut fy = y + 18.0;
-            fy += ui.text_wrap(ix, fy, iw, note, font(12.5), t.text2) + 14.0;
-            fy = labeled_field(ui, ix, fy, iw, "비밀번호", EditId::MOtpPass);
-            let sending = mg.sending == Some(Op::OtpBegin);
-            ui.button(Rect::new(ix, fy - 6.0, iw, 36.0), if sending { "준비하는 중…" } else { "QR 코드 받기" }, Btn::Primary, go(Op::OtpBegin), !busy);
-            y + h + 26.0
-        }
-        Some(s) => {
-            // 왼쪽에 QR, 오른쪽에 비밀값과 코드 입력.
-            let rows = s.qr.len();
-            let cols = s.qr.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-            let n = rows.max(cols) as f32 + 8.0; // 둘레 4칸 여백
-            let module = (220.0 / n).floor().max(2.0);
-            let side = module * n;
-            let h = (side + 40.0).max(300.0);
-            let card = Rect::new(x, y, w, h);
-            ui.fill_round(card, 10.0, t.card);
-            ui.stroke_round(card, 10.0, t.border, 1.0);
-            let qx = x + 20.0;
-            let qy = y + 20.0;
-            if rows > 0 {
-                ui.fill(Rect::new(qx, qy, side, side), Color::WHITE);
-                let dark = Color(0.0, 0.0, 0.0, 1.0);
-                for (ry, line) in s.qr.iter().enumerate() {
-                    for (cx, ch) in line.chars().enumerate() {
-                        if ch == '1' {
-                            ui.fill(Rect::new(qx + (cx as f32 + 4.0) * module, qy + (ry as f32 + 4.0) * module, module, module), dark);
-                        }
-                    }
+    let Some(s) = &mg.otp_setup else { return y };
+    let rows = s.qr.len();
+    let cols = s.qr.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let n = rows.max(cols) as f32 + 8.0; // 둘레 4칸 여백
+    let module = (200.0 / n).floor().max(2.0);
+    let side = module * n;
+
+    let pad = 24.0;
+    let rx = x + pad + side + 28.0;
+    let rw = x + w - pad - rx;
+    let step1 = "인증 앱(Google Authenticator 등)에서 QR 코드를 찍습니다. 찍을 수 없으면 아래 비밀값을 직접 넣습니다.";
+    let step2 = "앱에 나온 6자리 코드를 넣고 확인합니다. 켜지면 OTP 코드로 다시 로그인합니다.";
+    let s1h = ui.wrap_height(step1, font(12.5), rw - 34.0);
+    let s2h = ui.wrap_height(step2, font(12.5), rw - 34.0);
+    let right_h = 26.0 + 14.0 + s1h + 12.0 + 40.0 + 22.0 + s2h + 12.0 + 40.0 + 16.0 + 36.0;
+    let h = pad * 2.0 + side.max(right_h);
+    let card = Rect::new(x, y, w, h);
+    card_bg(ui, card, t.accent.alpha(0.6));
+
+    // QR: 화소 경계에 맞춰 그려 칸 사이에 틈이 보이지 않게 한다. 한 줄의 이어진 칸은 한 번에 채운다.
+    let qx = (x + pad).round();
+    let qy = (y + pad).round();
+    ui.fill_round(Rect::new(qx - 1.0, qy - 1.0, side + 2.0, side + 2.0), 6.0, t.border);
+    ui.fill_round(Rect::new(qx, qy, side, side), 5.0, Color::WHITE);
+    if rows > 0 {
+        let dark = Color(0.0, 0.0, 0.0, 1.0);
+        for (ry, line) in s.qr.iter().enumerate() {
+            let cells: Vec<bool> = line.chars().map(|c| c == '1').collect();
+            let mut cx = 0;
+            while cx < cells.len() {
+                if !cells[cx] {
+                    cx += 1;
+                    continue;
                 }
-            } else {
-                ui.fill_round(Rect::new(qx, qy, side, side), 8.0, t.neutral_soft);
-                ui.text_aligned(Rect::new(qx, qy, side, side), "QR 없음", font(12.5), t.text3, Align::Center);
+                let start = cx;
+                while cx < cells.len() && cells[cx] {
+                    cx += 1;
+                }
+                let run = (cx - start) as f32;
+                ui.fill(Rect::new(qx + (start as f32 + 4.0) * module, qy + (ry as f32 + 4.0) * module, run * module, module), dark);
             }
-            let rx = qx + side + 24.0;
-            let rw = x + w - 20.0 - rx;
-            let mut fy = y + 20.0;
-            fy += ui.text_wrap(rx, fy, rw, "1. 인증 앱으로 QR 코드를 찍습니다. 찍을 수 없으면 아래 비밀값을 직접 넣습니다.", font(12.5), t.text2) + 10.0;
-            if let Some(secret) = &s.secret {
-                let grouped: String = secret.chars().collect::<Vec<_>>().chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ");
-                let sr = Rect::new(rx, fy, rw, 34.0);
-                ui.fill_round(sr, 7.0, t.neutral_soft);
-                ui.text(Rect::new(rx + 10.0, fy, rw - 80.0, 34.0), &grouped, font(13.0).semibold(), t.text);
-                ui.button(Rect::new(sr.right() - 62.0, fy + 4.0, 56.0, 26.0), "복사", Btn::Secondary, Action::Copy(secret.clone()), true);
-                fy += 46.0;
-            }
-            fy += ui.text_wrap(rx, fy, rw, "2. 앱에 나온 6자리 코드를 넣고 확인합니다. 켜면 다시 로그인합니다.", font(12.5), t.text2) + 8.0;
-            ui.field(Rect::new(rx, fy, rw.min(200.0), 38.0), EditId::MOtpCode, false);
-            fy += 50.0;
-            let sending = mg.sending == Some(Op::OtpConfirm);
-            let bw = ui.button_auto(rx, fy, if sending { "확인하는 중…" } else { "확인하고 켜기" }, Btn::Primary, go(Op::OtpConfirm), !busy);
-            ui.button_auto(rx + bw + 8.0, fy, "취소", Btn::Secondary, ma(MAct::OtpCancel), !busy);
-            y + h + 26.0
         }
+    } else {
+        ui.text_aligned(Rect::new(qx, qy, side, side), "QR 없음", font(12.5), rgb(0x6B7482), Align::Center);
     }
+
+    // 오른쪽: 제목, 1단계(비밀값), 2단계(코드)
+    let mut fy = y + pad;
+    ui.text(Rect::new(rx, fy, rw, 26.0), "인증 앱에 등록하기", font(16.0).bold(), t.text);
+    fy += 26.0 + 14.0;
+    let step = |ui: &mut Ui, n: &str, fy: f32, text: &str| -> f32 {
+        let (fg, bg) = ui.tone(Tone::Accent);
+        ui.circle(rx + 11.0, fy + 9.0, 11.0, bg);
+        ui.text_aligned(Rect::new(rx, fy - 2.0, 22.0, 22.0), n, font(12.0).bold(), fg, Align::Center);
+        ui.text_wrap(rx + 34.0, fy, rw - 34.0, text, font(12.5), ui.t.text2)
+    };
+    fy += step(ui, "1", fy, step1) + 12.0;
+    if let Some(secret) = &s.secret {
+        let grouped: String = secret.chars().collect::<Vec<_>>().chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join(" ");
+        let sr = Rect::new(rx + 34.0, fy, rw - 34.0, 40.0);
+        ui.fill_round(sr, 8.0, t.neutral_soft);
+        ui.text(Rect::new(sr.x + 12.0, fy, sr.w - 90.0, 40.0), &grouped, font(13.5).semibold(), t.text);
+        ui.button(Rect::new(sr.right() - 66.0, fy + 6.0, 58.0, 28.0), "복사", Btn::Secondary, Action::Copy(secret.clone()), true);
+    }
+    fy += 40.0 + 22.0;
+    fy += step(ui, "2", fy, step2) + 12.0;
+    ui.field(Rect::new(rx + 34.0, fy, 180.0, 40.0), EditId::MOtpCode, false);
+    fy += 40.0 + 16.0;
+    let sending = mg.sending == Some(Op::OtpConfirm);
+    let bw = ui.button_auto(rx + 34.0, fy, if sending { "확인하는 중…" } else { "확인하고 켜기" }, Btn::Primary, go(Op::OtpConfirm), !busy);
+    ui.button_auto(rx + 34.0 + bw + 8.0, fy, "취소", Btn::Secondary, ma(MAct::OtpCancel), !busy);
+    card.bottom()
 }
 
 // ───────────────────────── 서명 키 ─────────────────────────
