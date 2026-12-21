@@ -111,7 +111,7 @@ pub fn start_pipe(vault: Arc<Vault>, key_path: Arc<Mutex<String>>) -> std::io::R
                 return Response::Passthrough;
             }
             // 중계로는 git 서명만 받는다. 특히 승인 서명(`signet-approve`)은 앱 안에서만 만든다:
-            // 다른 프로그램이 중계를 불러 승인을 꾸며 내지 못하게 한다 (인수인계 0-0, 명세 6.14).
+            // 다른 프로그램이 중계를 불러 승인을 꾸며 내지 못하게 한다 (HANDOVER 5절, 명세 6.14).
             // 인자는 git 이 보내는 모양 하나만 읽으므로(`parse_sign_args`) 여기서 본 값이 곧 서명에 쓰이는 값이다.
             if sa.namespace != "git" {
                 return Response::Denied { message: format!("Signet 키로는 git 서명만 합니다 (요청한 네임스페이스: {})", sa.namespace) };

@@ -106,7 +106,7 @@ PC 쪽 앱의 개요 화면입니다. 이 저장소의 화면 사진에 나오�
 여기까지는 계정 없이도 돕니다. 아래는 필요할 때 켜는 것들입니다. 혼자 쓰는 서버라면 건드리지 않아도 됩니다.
 
 - **계정과 역할.** 계정을 만들어 두면 앱에서 요청을 보내고 웹 화면에 로그인할 수 있습니다. 역할은 조회(`viewer`), 배포(`deployer`), 관리(`admin`) 셋입니다. 관리 계정은 OTP가 꼭 있어야 하고, 다른 계정은 OTP가 선택입니다(서버 설정으로 모두에게 요구할 수도 있습니다). 알림도 역할에 맞는 것만 갑니다.
-- **웹 화면.** 브라우저에서 스택 상태, 배포 기록과 로그, 알림, 서명 키를 **보기만** 합니다(0.12부터). 요청과 관리는 전부 앱에서 합니다.
+- **웹 화면.** 브라우저에서 스택 상태, 배포 기록과 로그, 알림, 서명 키를 **보기만** 합니다. 요청과 관리는 전부 앱에서 합니다.
 - **스택별 서명자.** 허용 키가 여럿인 서버에서, 스택마다 배포를 일으킬 수 있는 사람을 좁힙니다.
 - **일시정지와 재개.** 점검하는 동안 한 스택의 배포만 멈춥니다. 누가 왜 멈췄는지 남습니다.
 - **승인.** 스택에 켜 두면 서명과 CI를 통과한 커밋도 승인자가 눌러 줘야 배포됩니다. 누가 올리기로 했는지 기록에 남습니다.
@@ -132,7 +132,7 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없습니�
 
 <img src="docs/images/deploy-steps.png" alt="배포 상세: 마지막 배포의 결과와 단계별 시간 막대" width="820">
 
-Rust로 만들었고 직접 고른 의존성은 셋입니다. 서명은 Windows에 든 OpenSSH에 맡깁니다. 계정 비밀번호의 scrypt 계산은 앱이 직접 합니다(서버 0.13에서 승인이 그 해시에 묶이기 때문입니다). 다른 화면은 [signet-client/README.md](signet-client/README.md#화면)에 모아 두었습니다.
+Rust로 만들었고 직접 고른 의존성은 셋입니다. 서명은 Windows에 든 OpenSSH에 맡깁니다. 계정 비밀번호의 scrypt 계산은 앱이 직접 합니다(서명한 승인이 그 해시에 묶이기 때문입니다). 다른 화면은 [signet-client/README.md](signet-client/README.md#화면)에 모아 두었습니다.
 
 앱 없이도 서버는 똑같이 동작합니다. git의 SSH 서명만 켜 두면 됩니다.
 
@@ -196,6 +196,7 @@ Rust로 만들었고 직접 고른 의존성은 셋입니다. 서명은 Windows�
 ```
 signet/
 ├─ .signet.env.example     서버마다 다른 값의 견본 (복사해서 .signet.env 로 씁니다)
+├─ CHANGELOG.md            버전마다 달라진 것
 ├─ docs/
 │  ├─ ops-api-spec.md      창구의 형식. 서버와 앱, 웹 화면이 함께 지키는 약속
 │  ├─ examples/            응답 예시 (앱의 단위 시험이 이 파일들을 읽습니다)
@@ -212,7 +213,7 @@ signet/
 └─ signet-server/          서버 쪽 프로그램 (Python, 표준 라이브러리만)
    ├─ README.md            설치와 운영
    ├─ UPGRADING.md         버전을 올릴 때 할 일
-   ├─ HANDOVER.md          서버 쪽에서 정해 둔 것과 앞으로의 계획
+   ├─ HANDOVER.md          서버 쪽에서 정해 둔 것과 남은 일
    ├─ install.sh           설치
    ├─ token.sh             조회 토큰 발급·폐기
    ├─ run.py               실행기
@@ -248,8 +249,9 @@ signet/
 | 문서 | 내용 |
 |---|---|
 | [signet-server/README.md](signet-server/README.md) | 서버 설치, 스택 추가, 배포 켜기, 보안 설정, 배포가 처리되는 과정, 계정과 웹 화면, 운영 |
+| [CHANGELOG.md](CHANGELOG.md) | 버전마다 달라진 것과 그 까닭 |
 | [signet-server/UPGRADING.md](signet-server/UPGRADING.md) | 버전을 올릴 때 달라지는 것과 미리 할 일 |
-| [signet-server/HANDOVER.md](signet-server/HANDOVER.md) | 서버 쪽에서 정해 둔 것과 그 까닭, 앞으로의 계획 |
+| [signet-server/HANDOVER.md](signet-server/HANDOVER.md) | 서버 쪽에서 정해 둔 것과 그 까닭, 남은 일 |
 | [signet-client/README.md](signet-client/README.md) | 앱 빌드, 첫 실행, 화면별 사용법, 문제 해결 |
 | [signet-cli/README.md](signet-cli/README.md) | 명령줄 도구: Linux·macOS에서 키 등록, 조회, 배포 조작 |
 | [signet-client/HANDOVER.md](signet-client/HANDOVER.md) | 앱에서 정해 둔 것과 그 까닭, 서버와 맞춰야 하는 동작 |

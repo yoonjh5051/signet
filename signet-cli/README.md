@@ -28,7 +28,7 @@ python3 signet-cli/signetctl.py --help
 ssh-keygen -t ed25519
 ```
 
-공개 키를 서버에 등록합니다. 서버 관리자가 만들어 준 계정의 비밀번호를 묻고, OTP를 켠 계정이면 코드도 묻습니다. 관리 계정은 OTP를 켜 둬야 등록할 수 있습니다(서버 0.13). OTP는 Windows 앱이나 서버의 `signet set-otp`로 켭니다.
+공개 키를 서버에 등록합니다. 서버 관리자가 만들어 준 계정의 비밀번호를 묻고, OTP를 켠 계정이면 코드도 묻습니다. 관리 계정은 OTP를 켜 둬야 등록할 수 있습니다. OTP는 Windows 앱이나 서버의 `signet set-otp`로 켭니다.
 
 ```bash
 python3 signet-cli/signetctl.py enroll https://example.com/ops/v1 --name my-laptop
@@ -38,7 +38,7 @@ python3 signet-cli/signetctl.py enroll https://example.com/ops/v1 --name my-lapt
 - 공개 키(`.pub`)만 읽습니다. 비밀 키 파일은 열지 않습니다(토큰을 다시 받을 때는 `ssh-keygen`이 그 키로 서명합니다).
 - 서버의 첫 키가 아니면 새 키는 관리자의 승인을 기다립니다. 승인 전에는 조회가 되지 않습니다.
 - 같은 이름의 기기가 이미 있으면 먼저 묻습니다. 등록하면 그 기기는 다시 등록해야 합니다.
-- 이미 등록된 키로 다시 등록하면(조회 토큰을 잃었을 때) 그 키로 서명해 토큰만 다시 받습니다. `ssh-agent`에 키가 올라가 있거나 비밀 키 파일이 공개 키 옆에 있어야 합니다. 서버 0.13부터 필요합니다.
+- 이미 등록된 키로 다시 등록하면(조회 토큰을 잃었을 때) 그 키로 서명해 토큰만 다시 받습니다. `ssh-agent`에 키가 올라가 있거나 비밀 키 파일이 공개 키 옆에 있어야 합니다.
 
 ### 2. 커밋에 서명하기
 

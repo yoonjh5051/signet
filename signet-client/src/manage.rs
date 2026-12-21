@@ -678,7 +678,7 @@ impl App {
             .unwrap_or_else(|| self.settings.server_url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string())
     }
 
-    /// 그 계정의 비밀번호·OTP 를 바꾸려면 승인이 필요한가: admin 이거나 어느 스택의 승인자 (인수인계 0-C).
+    /// 그 계정의 비밀번호·OTP 를 바꾸려면 승인이 필요한가: admin 이거나 어느 스택의 승인자 (HANDOVER 4절).
     /// 모르면 필요하다고 본다(서버는 필요 없는 승인을 보지 않는다).
     fn reset_protected(&self, op: &Op) -> bool {
         match op {
@@ -762,7 +762,7 @@ impl App {
                         }
                     }
                     (Op::OtpConfirm, _) => {
-                        // 켠 뒤에는 세션을 버리고 OTP 로 다시 로그인한다 (인수인계 0-0).
+                        // 켠 뒤에는 세션을 버리고 OTP 로 다시 로그인한다 (명세 6.1).
                         self.manage.notice = Some((NoticeKind::Ok, "OTP를 켰습니다. 이제 OTP 코드로 다시 로그인하세요.".into()));
                         self.manage_logout(None);
                         self.manage.need_otp = true;

@@ -64,6 +64,20 @@ jobs:
       - name: 시험
         run: python -W error -I -m unittest discover -s tests
 
+  # 문서. 상대 링크·앵커, 명세(docs/ops-api-spec.md)와 창구의 경로·오류 코드, 버전 표기가 서로 맞는지 본다.
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+      - name: 검사
+        run: python -I docs/check_docs.py
+
   # 앱(Rust, Windows 전용). 서버만 고친 커밋이 앱과의 약속(docs/examples)을 어겨도 여기서 걸린다.
   client:
     runs-on: windows-latest
