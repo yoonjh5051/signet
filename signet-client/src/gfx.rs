@@ -822,7 +822,7 @@ pub fn make_icon(gfx: &mut Gfx, size: i32, theme: Theme, draw: impl FnOnce(&mut 
                     if drawn && !bits.is_null() {
                         // Direct2D 는 알파를 미리 곱해 쓰고, 아이콘은 곱하지 않은 값을 받는다.
                         let px = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
-                        for p in px.chunks_exact_mut(4) {
+                        for p in px.as_chunks_mut::<4>().0 {
                             let a = p[3] as u32;
                             if a > 0 && a < 255 {
                                 for c in &mut p[..3] {
