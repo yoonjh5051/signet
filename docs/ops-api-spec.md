@@ -86,7 +86,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `stacks[].signature.principal` | 문자열 또는 `null` | `valid` 일 때 허용 목록의 이름 |
 | `stacks[].signature.fingerprint` | `SHA256:…` 또는 `null` | 서명한 키의 지문 (`untrusted` 일 때도 채워질 수 있다) |
 | `stacks[].signature.kind` | `ssh` / `pgp` / `null` | `pgp` 는 GitHub 웹에서 만든 커밋 등 — 항상 `untrusted` |
-| `stacks[].signature.via` | `merge` 또는 없음 | (v0.14) 서명이 아닌 다른 근거로 받았을 때. `merge`: GitHub 병합 커밋을 서버가 다시 계산해 확인했다(스택의 `accept_merges`). 그때 `principal`·`fingerprint` 는 합친 커밋의 서명이다 |
+| `stacks[].signature.via` | `merge` 또는 없음 | (v0.14) 서명이 아닌 다른 근거로 받았을 때. `merge`: GitHub 병합 커밋을 서버가 다시 계산해 확인했다(스택의 `accept_merges`, 기본 켜짐). 그때 `principal`·`fingerprint` 는 합친 커밋의 서명이다 |
 | `stacks[].signature.merge` | `{"base", "head"}` 또는 없음 | (v0.14) `via` 가 `merge` 일 때 병합 커밋의 첫 부모(`base`)와 둘째 부모(`head`, 보통 PR 의 끝 커밋) |
 | `stacks[].signature.note` | 문자열 또는 없음 | 받지 않은 까닭(예: `이 스택에 허락되지 않은 서명자`, `서명 없는 부모: 1a2b3c4`) |
 | `stacks[].ci.state` | `passed` / `failed` / `pending` / `none` / `unknown` | GitHub 의 검사 결과 요약. 참고용이며 보안 판단 근거가 아니다 |
@@ -755,7 +755,7 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.
 
 - `POST /stacks/accept-history`(6.15)와 승인 동작 `history_accept`. `/status` 의 `stacks[].history_blocked`. 사건 `history_accept_requested`(`deployer` 부터), `history_accepted`(`viewer` 부터).
-- 스택 설정 `accept_merges = true`: GitHub 병합 단추로 만든 병합 커밋을, 부모 둘이 믿을 수 있는 커밋이고 서버가 `git merge-tree` 로 다시 계산한 트리가 같을 때 받는다. 그때 `signature` 에 `via: "merge"`, `merge: {"base", "head"}` 가 붙고 `commit_seen` 에 `via` 가 붙는다. 받지 못한 병합은 `signature.note` 에 까닭이 실린다.
+- 스택 설정 `accept_merges`(기본 켜짐, `false` 면 끔): GitHub 병합 단추로 만든 병합 커밋을, 부모 둘이 믿을 수 있는 커밋이고 서버가 `git merge-tree` 로 다시 계산한 트리가 같을 때 받는다. 그때 `signature` 에 `via: "merge"`, `merge: {"base", "head"}` 가 붙고 `commit_seen` 에 `via` 가 붙는다. 받지 못한 병합은 `signature.note` 에 까닭이 실린다.
 
 v0.13: 창구의 경로는 그대로다. 요청 형식은 아래가 달라졌다.
 

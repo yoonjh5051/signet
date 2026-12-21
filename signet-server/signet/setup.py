@@ -325,7 +325,7 @@ def add_stack(argv):
     if a.ci:
         body.append(f"ci_workflow = {tq(a.ci)}")
     body += ["# require_signed = \"all\"      # 끝 커밋만이 아니라 모든 커밋에 서명을 요구한다",
-             "# accept_merges = true        # GitHub 병합 단추로 만든 병합 커밋을 서버가 다시 계산해 같으면 받는다",
+             "# accept_merges = false       # GitHub 병합 단추로 만든 병합 커밋을 받지 않는다(기본은 다시 계산해 같으면 받는다)",
              "# rollback = true             # 배포가 실패하면 컨테이너도 이전 이미지로 되돌린다", "",
              "# compose 정책 검사에서 허락할 것.  sudo signet check " + a.name + "  이 필요한 값을 보여 준다.",
              "# [allow]", '# binds = ["/srv/' + a.name + '-data"]', ""]
@@ -428,10 +428,12 @@ def check(argv):
         known = _signer_names()
         gone = [x for x in st["signers"] if x not in known]
         line(not gone, "허락된 서명자", ", ".join(st["signers"]) + (f"  (허용 키 목록에 없는 이름: {', '.join(gone)})" if gone else ""))
-    if st.get("accept_merges") is True:
+    if v.accepts_merges(st):
         ver = v._git_version()
-        line(ver >= v.MERGE_TREE_GIT, "GitHub 병합 받기", "켜짐" if ver >= v.MERGE_TREE_GIT
-             else f"git {ver[0]}.{ver[1]} 이라 병합을 확인할 수 없음 · git 2.38 이상이 필요")
+        line(True if ver >= v.MERGE_TREE_GIT else None, "GitHub 병합 받기", "켜짐" if ver >= v.MERGE_TREE_GIT
+             else f"git {ver[0]}.{ver[1]} 이라 병합 커밋은 받지 못합니다. git 2.38 이상이 필요합니다")
+    else:
+        line(None, "GitHub 병합 받기", "꺼짐 (accept_merges = false)")
     if st.get("approval") == "required":
         from . import accounts as acc
         try:
@@ -556,12 +558,11 @@ def doctor(argv):
     except Exception as e:
         line(False, "설정", str(e)[:300])
         return "\n".join(out + ["문제 1건"]), 1
-    merges = [n for n, st in cfg["stacks"].items() if st.get("accept_merges") is True]
-    if merges:
-        from . import verify as v
+    from . import verify as v
+    merges = [n for n, st in cfg["stacks"].items() if v.accepts_merges(st)]
+    if merges and v._git_version() < v.MERGE_TREE_GIT:
         gv = v._git_version()
-        line(gv >= v.MERGE_TREE_GIT, "GitHub 병합 받기", ", ".join(merges) + ("" if gv >= v.MERGE_TREE_GIT
-             else f"  (git {gv[0]}.{gv[1]} 이라 병합을 확인할 수 없습니다. git 2.38 이상이 필요합니다)"))
+        line(None, "GitHub 병합 받기", f"git {gv[0]}.{gv[1]} 이라 병합 커밋은 받지 못합니다. 쓰려면 git 2.38 이상으로 올리세요")
 
     off = []
     for u in UNITS:

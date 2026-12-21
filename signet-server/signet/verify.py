@@ -88,12 +88,12 @@ def stack_signature(repo, sha, st, base=None, memo=None):
     서명은 유효하지만 그 스택에 허락된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 까닭을 적는다.
     principal 과 fingerprint 는 그대로 둔다(누가 서명했는지는 보여야 한다).
 
-    accept_merges 를 켠 스택이면, 서명으로 받지 못한 커밋이 GitHub 병합 커밋인지 본다(merge_signature).
+    accept_merges 를 끄지 않은 스택이면(기본 켜짐), 서명으로 받지 못한 커밋이 GitHub 병합 커밋인지 본다(merge_signature).
     base: 지금 배포본(없으면 None). memo: 한 실행 안에서 판정을 기억해 둘 dict.
     """
     memo = {} if memo is None else memo
     sig = _signed(repo, sha, st, memo)
-    if sig["status"] == "valid" or not (isinstance(st, dict) and st.get("accept_merges") is True):
+    if sig["status"] == "valid" or not accepts_merges(st):
         return dict(sig)
     m = merge_signature(repo, sha, st, base, memo)
     if m is None:                       # 병합 커밋이 아니다
@@ -103,6 +103,11 @@ def stack_signature(repo, sha, st, base=None, memo=None):
     out = dict(sig)
     out["note"] = m["note"]
     return out
+
+
+def accepts_merges(st):
+    """GitHub 병합 받기를 하는 스택인가. 기본 켜짐이고, 스택에 accept_merges = false 를 적으면 끈다."""
+    return isinstance(st, dict) and st.get("accept_merges", True) is not False
 
 
 MERGE_DEPTH = 20                        # 병합이 이어진 이력을 거슬러 볼 깊이

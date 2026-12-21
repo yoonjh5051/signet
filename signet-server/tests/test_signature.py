@@ -150,7 +150,8 @@ class MergeSignatureTest(unittest.TestCase):
         s = self.sig(sha)
         self.assertEqual((s["status"], s["via"], s["principal"]), ("valid", "merge", "me"))   # 서명자는 둘째 부모(PR)의 것
         self.assertEqual(s["merge"], {"base": m, "head": f})
-        self.assertEqual(self.sig(sha, st={})["status"], "none")          # 꺼 두면 지금처럼(서명 없음)
+        self.assertEqual(self.sig(sha, st={})["status"], "valid")         # 기본은 켜짐
+        self.assertEqual(self.sig(sha, st={"accept_merges": False})["status"], "none")   # 끄면 전처럼(서명 없음)
 
     def test_refused(self):
         _, f, m = self.two_branches()
