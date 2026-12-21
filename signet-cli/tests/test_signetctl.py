@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -81,9 +82,46 @@ class Fake(BaseHTTPRequestHandler):
             return self.reply(200, s["detail"]) if path == "/deploys/" + s["detail"]["id"] else self.reply(404, {"error": "not_found"})
         if path == "/signers":
             return self.reply(200, s["signers"])
-        if path.startswith("/events"):
-            return self.reply(200, example("events.json"))
+        if path == "/events" or path.startswith("/events?"):
+            return self.events(parse_qs(urlsplit(path).query))
         return self.reply(404, {"error": "not_found"})
+
+    def events(self, q):
+        """4절: since 없이 처음 오면 지금 위치만, tail=1 이면 마지막 limit 건도, since 가 있으면 그 뒤의 것만.
+
+        state["follow"] 에 이어 받기 요청마다 낼 것을 차례로 넣어 둘 수 있다:
+        상태 코드(오류), "drop"(답 없이 연결을 끊는다), 사건 dict(새로 생긴 사건).
+        """
+        s = self.state
+        script = s.get("follow")
+        if "since" in q and script:
+            step = script.pop(0)
+            if step == "drop":
+                self.close_connection = True
+                return
+            if isinstance(step, int):
+                if step >= 500:                     # 앞단 프록시의 502 처럼 JSON 이 아닌 본문
+                    raw = b"<html>bad gateway</html>"
+                    self.send_response(step)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                return self.reply(step, {"error": {401: "unauthorized", 403: "forbidden"}.get(step, "bad_request")})
+            s.setdefault("new_events", []).append(step)
+        evs = example("events.json")["events"] + s.get("new_events", [])
+        cursor = evs[-1]["id"]
+        limit = int(q.get("limit", ["100"])[0])
+        if q.get("tail") == ["1"]:
+            return self.reply(200, {"events": evs[-limit:], "cursor": cursor})
+        if "since" not in q:
+            return self.reply(200, {"events": [], "cursor": cursor})
+        since = q["since"][0]
+        if not since.isdigit() or int(since) > int(cursor):     # 기록이 초기화됨 → 처음부터 다시
+            return self.reply(200, {"events": evs[-limit:], "cursor": cursor})
+        new = [e for e in evs if int(e["id"]) > int(since)][:limit]
+        return self.reply(200, {"events": new, "cursor": new[-1]["id"] if new else cursor})
 
     def login(self, b):
         """5절·6.1절의 순서: 비밀번호 → (켰으면) OTP."""
@@ -174,7 +212,14 @@ class CliTest(unittest.TestCase):
         self.addCleanup(lambda: (setattr(cli, "ask", orig[0]), setattr(cli, "ask_secret", orig[1]), setattr(cli.time, "sleep", orig[2])))
         cli.ask = lambda prompt: (self.asked.append(prompt), self.answers.pop(0))[1]
         cli.ask_secret = lambda prompt: (self.asked.append(prompt), self.secrets.pop(0))[1]
-        cli.time.sleep = lambda s: None
+        self.slept, self.sleep_limit = [], None
+        cli.time.sleep = self.fake_sleep
+
+    def fake_sleep(self, seconds):
+        """기다리지 않고 적어 두기만 한다. sleep_limit 번째에서 Ctrl+C 를 누른 것처럼 끝낸다(--follow 를 멈추려고)."""
+        self.slept.append(seconds)
+        if self.sleep_limit and len(self.slept) >= self.sleep_limit:
+            raise KeyboardInterrupt
 
     def enrolled(self):
         cli.save_config({"server": self.base, "token": TOKEN, "name": "dev-pc", "account": "alice", "key": self.pub})
@@ -224,6 +269,49 @@ class CliTest(unittest.TestCase):
         code, _, err = self.run_cli("deploy", "../status")           # 경로로 읽힐 id 는 보내지 않는다
         self.assertEqual(code, 1)
         self.assertNotIn("/ops/v1/deploys/..", [x["path"] for x in self.state["seen"]][-1])
+
+    def test_events(self):
+        """since 없는 첫 요청에 서버는 빈 목록을 준다. tail=1 로 최근 것을 받아야 보인다."""
+        self.enrolled()
+        code, out, _ = self.run_cli("events", "--limit", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.state["seen"][-1]["path"], "/ops/v1/events?wait=0&tail=1&limit=1")
+        self.assertIn(example("events.json")["events"][-1]["title"], out)
+        self.assertNotIn(example("events.json")["events"][0]["title"], out)
+        code, out, _ = self.run_cli("events", "--json")
+        self.assertEqual(json.loads(out), example("events.json"))
+
+    def test_events_follow(self):
+        """이어 받기: 받은 cursor 를 since 로 보낸다. 끊김과 5xx 는 간격을 늘려 다시, 성공하면 처음 간격으로, 4xx 는 멈춘다."""
+        self.enrolled()
+        first = {"id": "000005", "at": "2026-12-19T07:00:00Z", "severity": "critical", "type": "deploy_failed",
+                 "title": "shop: 배포 실패", "detail": "build"}
+        self.state["follow"] = [502, "drop", 503, first, 500, 403]
+        code, out, err = self.run_cli("events", "--follow")
+        self.assertEqual(code, 1)
+        self.assertIn("할 수 없는 일", err)                          # 403 은 다시 받지 않는다
+        self.assertIn(example("events.json")["events"][0]["title"], out)
+        self.assertIn("shop: 배포 실패", out)
+        self.assertEqual(self.slept, [5, 10, 20, 5])                   # 새 사건을 받은 뒤 간격이 처음으로
+        follows = [x["path"] for x in self.state["seen"] if "since=" in x["path"]]
+        self.assertEqual(follows[0], "/ops/v1/events?wait=25&since=000004")
+        self.assertEqual(follows[-1], "/ops/v1/events?wait=25&since=000005")
+        self.assertEqual(out.count("shop: 배포 실패"), 1)             # 같은 사건을 두 번 내지 않는다
+        # 새 사건이 없으면 빈 답과 같은 cursor 가 온다. Ctrl+C 로 끝낸다
+        self.slept, self.sleep_limit = [], 2
+        self.state["new_events"] = []
+        code, out, _ = self.run_cli("events", "--follow", "--json")
+        self.assertEqual(code, 130)
+        self.assertIn(example("events.json")["events"][0]["title"], out)  # --follow 는 --json 이어도 글로 낸다
+        self.assertEqual(self.slept, [1, 1])                           # 바로 빈 답이 오면 1초 쉬고 다시
+        follows = [x["path"] for x in self.state["seen"] if "since=" in x["path"]]
+        self.assertEqual(follows[-2:], ["/ops/v1/events?wait=25&since=000004"] * 2)
+
+    def test_unknown_deploy(self):
+        self.enrolled()
+        code, _, err = self.run_cli("deploy", "1797682463-nope")
+        self.assertEqual(code, 1)
+        self.assertIn("배포 기록이 없습니다", err)
 
     def test_no_server_and_bad_token(self):
         code, _, err = self.run_cli("status")
