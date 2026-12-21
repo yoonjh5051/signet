@@ -47,6 +47,7 @@ WEB = {"on": False, "ttl": 3600, "require_otp": False, "admin": True}    # admin
 GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
 ADMIN_EVENTS = ("account_", "login_failed", "otp_failed", "admin_rejected", "gh_token_", "owners_changed",
                 "ssh_ban", "token_revoked", "notify_")      # admin 에게만 내보내는 알림(종류의 앞머리)
+_otp_setup = {}        # 계정 → (만료 시각, 아직 저장하지 않은 OTP 키, 확인 시도 수). 메모리에만 둔다
 FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 ROLLBACK = {"on": False}        # [ops] remote_rollback
@@ -648,6 +649,34 @@ class H(BaseHTTPRequestHandler):
             if not rec:
                 return self.send(400, {"error": "weak_password"})
             req.update(op="passwd", name=who[0], pw=rec)
+        elif path == "/web/otp":                   # 자기 OTP 켜기: 역할과 무관하게 누구나
+            now = time.time()
+            if text("op") == "begin":
+                # 이미 켠 계정은 OTP 로 로그인한 세션에서만 새것으로 바꾼다
+                if (acc.get(who[0]) or {}).get("otp") and not who[1]:
+                    return self.send(403, {"error": "otp_setup_required"})
+                if not accounts.check_password(acc, who[0], text("current")):
+                    time.sleep(1)
+                    return self.send(403, {"error": "invalid_credentials"})
+                secret = accounts.new_secret()
+                with _lock:
+                    for k in [k for k, v in _otp_setup.items() if v[0] <= now]:
+                        del _otp_setup[k]
+                    _otp_setup[who[0]] = (now + 600, secret, 0)
+                return self.send(200, {"secret": secret, "uri": accounts.otp_uri(who[0], secret, "Signet")})
+            with _lock:
+                hit = _otp_setup.get(who[0])
+                if hit and (hit[0] <= now or hit[2] >= 5):
+                    hit = _otp_setup.pop(who[0], None) and None
+                if hit:
+                    _otp_setup[who[0]] = (hit[0], hit[1], hit[2] + 1)
+            if text("op") != "confirm" or not hit:
+                return self.send(400, {"error": "bad_request"})
+            if not accounts.totp_match(hit[1], text("code")):
+                return self.send(400, {"error": "otp_invalid"})
+            with _lock:
+                _otp_setup.pop(who[0], None)
+            req.update(op="set_otp", name=who[0], secret=hit[1], code=text("code"))
         elif not WEB["admin"]:
             return self.send(404, {"error": "not_found"})
         elif not accounts.can(who[2], "accounts"):
@@ -724,6 +753,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401, {"error": "unauthorized"})
             sc = self.scope(web[0])
             return self.send(200, {"account": web[0], "role": web[2], "otp": web[1],
+                                   "otp_set": bool((accounts.load().get(web[0]) or {}).get("otp")),
                                    "repos": None if sc is None else sorted(sc),
                                    "can": {"redeploy": accounts.can(web[2], "redeploy"),
                                            "pause": accounts.can(web[2], "redeploy"),

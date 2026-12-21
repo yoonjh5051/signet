@@ -688,6 +688,41 @@ class AccountsTest(unittest.TestCase):
         enroll.main()
         self.assertEqual(enroll.pending(), [])
 
+    def test_web_otp_setup(self):
+        """웹에서 자기 OTP 켜기: 비밀번호를 다시 묻고, 코드가 맞아야 저장한다. root 부품이 코드를 다시 맞춰 본다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False, admin=True)
+        serve._web.clear(), serve._otp_setup.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        enroll.ENROLL = f"{self.d}/enroll"
+        open(f"{self.d}/projects.toml", "w").write("[ops]\nweb = true\nweb_admin = false\n")
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("vic", PW, role="viewer")
+        ck = self.web_login("vic")[0]
+        otp = lambda body, c2=ck: self.web("POST", "/web/otp", body, cookie=c2)    # noqa: E731
+        self.assertEqual(otp({"op": "begin", "current": PW}, None).status, 401)
+        self.assertEqual(otp({"op": "confirm", "code": "123456"}).status, 400)       # 시작하지 않았다
+        self.assertEqual(otp({"op": "begin", "current": "wrong"}).status, 403)
+        got = otp({"op": "begin", "current": PW}).json
+        self.assertTrue(a.SECRET_RE.match(got["secret"]) and got["uri"].startswith("otpauth://totp/Signet:vic?"))
+        bad = "000000" if self.code(got["secret"]) != "000000" else "111111"
+        self.assertEqual(otp({"op": "confirm", "code": bad}).json, {"error": "otp_invalid"})
+        self.assertEqual(otp({"op": "confirm", "code": self.code(got["secret"])}).status, 202)
+        self.assertFalse((a.load()["vic"].get("otp") or {}).get("secret"))            # 반영은 root 부품이
+        enroll.main()
+        self.assertEqual(a.load()["vic"]["otp"]["secret"], got["secret"])
+        me = self.web("GET", "/web/me", cookie=ck).json
+        self.assertEqual((me["otp_set"], me["otp"]), (True, False))                   # 이 세션은 OTP 로 로그인한 것이 아니다
+        self.assertEqual(otp({"op": "begin", "current": PW}).json, {"error": "otp_setup_required"})
+        # 창구를 건너뛴 요청: 남의 계정, 틀린 코드
+        sec = a.new_secret()
+        for i, req in enumerate(({"name": "root1", "account": "vic", "secret": sec, "code": self.code(sec)},
+                                 {"name": "root1", "account": "root1", "secret": sec, "code": "12"})):
+            with open(f"{self.d}/enroll/x{i}.json", "w") as f:
+                json.dump(dict(req, action="web_admin", op="set_otp"), f)
+            os.chmod(f.name, 0o640)
+        enroll.main()
+        self.assertFalse(a.load()["root1"].get("otp"))
+
     def test_repo_scope(self):
         """저장소 범위를 정한 계정에는 그 저장소의 스택과 배포·알림만 보이고, 그 밖의 스택에는 요청하지 못한다."""
         import hashlib

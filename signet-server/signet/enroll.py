@@ -404,9 +404,10 @@ def web_admin(req):
     web_on, admin_on = c.web_opts()
     if not web_on:
         raise ValueError("웹 화면 꺼짐")
-    if not admin_on and not (op == "passwd" and name == who):
+    mine = op in ("passwd", "set_otp") and name == who      # 자기 비밀번호·OTP: 역할과 무관
+    if not admin_on and not mine:
         raise ValueError("웹 관리 꺼짐")
-    if op == "passwd" and name == who:
+    if mine:
         if who not in accts.load():
             raise ValueError(f"없는 계정의 요청: {who}")
     else:
@@ -418,6 +419,12 @@ def web_admin(req):
         return accts.role_of(acc.get(n)) == "admin" and not any(
             accts.role_of(v) == "admin" for k, v in acc.items() if k != n)
 
+    if op == "set_otp":
+        if name != who:
+            raise ValueError("OTP 는 자기 계정에만 켤 수 있음")
+        # 창구가 코드를 확인했더라도 여기서 다시 맞춰 본다
+        return admin.set_otp(name, code=req.get("code") if isinstance(req.get("code"), str) else "",
+                             secret=req.get("secret") if isinstance(req.get("secret"), str) else "x", by=by)
     if op in ("add", "passwd"):
         if not accts.valid_pw_record(req.get("pw")):
             raise ValueError("비밀번호 형식 오류")

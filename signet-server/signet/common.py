@@ -20,7 +20,7 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 OPS_PREFIX = "/ops/v1"
 OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
             "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout",
-            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove", "/web/signers/approve")
+            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove", "/web/signers/approve", "/web/otp")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")

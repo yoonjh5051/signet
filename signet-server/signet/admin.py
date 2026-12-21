@@ -201,7 +201,8 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
         if not a.totp_match(secret, code):
             raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
-    _mark(acc[name], by)
+    if by == CLI or by == WEB:      # 웹에서 자기 OTP 를 켠 것은 확인 표시를 건드리지 않는다
+        _mark(acc[name], by)
     _commit(acc, path)
     c.emit("account_changed", "warning", f"OTP 켜짐: {name}", by, account=name)
     return f"{name} 계정의 OTP 를 켰습니다."

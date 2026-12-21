@@ -463,8 +463,8 @@
           var key = "ap:" + p.fingerprint, acts;
           if (S.asking && S.asking.key === key && !S.me.otp) {
             // 키 승인은 OTP 를 켠 계정으로 로그인했을 때만 된다. OTP 는 서버에서 켠다.
-            acts = h("span", { class: "inline" }, h("span", { class: "muted", text: "OTP 설정 필요" }),
-              h("code", { class: "mono", text: "sudo signet set-otp " + S.me.account }),
+            acts = h("span", { class: "inline" }, h("span", { class: "muted", text: S.me.otp_set ? "OTP로 다시 로그인 필요" : "OTP 설정 필요" }),
+              S.me.otp_set ? null : h("button", { class: "btn", text: "설정", onclick: function () { S.asking = null; go("settings"); } }),
               h("button", { class: "btn quiet", text: "닫기", onclick: function () { S.asking = null; draw(); } }));
           } else if (S.asking && S.asking.key === key) {
             acts = h("span", { class: "inline" }, p.replaces ? h("span", { class: "muted", text: "기존 " + p.principal + " 기기는 조회가 끊깁니다" }) : null,
@@ -518,6 +518,33 @@
       h("button", { class: "btn", text: "변경", onclick: function () {
         send("/web/password", { current: cur.value, "new": nw.value }, "비밀번호 변경 요청됨");
       } }))));
+    // OTP
+    var os = S.otpSetup, otpBody;
+    if (os) {
+      var code = input({ inputmode: "numeric", maxlength: "6", placeholder: "6자리 코드", autocomplete: "one-time-code" });
+      otpBody = [h("div", { class: "kv" }, h("span", { text: "키" }), h("span", { class: "mono fp", text: os.secret })),
+        h("p", { class: "hint" }, h("a", { href: os.uri, text: "인증 앱으로 열기" })),
+        row(code, h("button", { class: "btn primary", text: "확인", onclick: function () {
+          api("POST", "/web/otp", { op: "confirm", code: code.value.trim() }).then(function (res) {
+            if (!res.ok) return toast(word(res), true);
+            S.otpSetup = null; toast("OTP 설정됨. 다시 로그인하면 적용됩니다.");
+            setTimeout(function () { api("GET", "/web/me").then(function (r) { if (r.ok) { S.me = r.data; draw(); } }); }, 3000);
+            draw();
+          }).catch(function () { toast("서버에 연결할 수 없습니다.", true); });
+        } }), h("button", { class: "btn quiet", text: "취소", onclick: function () { S.otpSetup = null; draw(); } }))];
+      setTimeout(function () { code.focus(); }, 0);
+    } else {
+      var opw = input({ type: "password", placeholder: "현재 비밀번호", autocomplete: "current-password" });
+      otpBody = [h("div", { class: "kv" }, h("span", { text: "상태" }),
+          h("span", { text: me.otp_set ? (me.otp ? "켜짐" : "켜짐 · 다시 로그인 필요") : "꺼짐" })),
+        row(opw, h("button", { class: "btn" + (me.otp_set ? "" : " primary"), text: me.otp_set ? "OTP 다시 설정" : "OTP 설정", onclick: function () {
+          api("POST", "/web/otp", { op: "begin", current: opw.value }).then(function (res) {
+            if (!res.ok) return toast(word(res), true);
+            S.otpSetup = res.data; draw();
+          }).catch(function () { toast("서버에 연결할 수 없습니다.", true); });
+        } }))];
+    }
+    out.push(h("h2", { text: "OTP" }), h("div", { class: "panel pad" }, otpBody));
     if (!admin) return out;
 
     // 계정

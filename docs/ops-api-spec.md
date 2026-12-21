@@ -532,6 +532,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
   - `GET /web/accounts` → `{"accounts": [{"name", "role", "otp", "created_at", "me"}], "max"}`
   - `POST /web/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove", "name", "password"?, "role"?}`. 자기 계정의 `role`·`remove` 는 `400 self`, 비밀번호가 10자 미만이면 `400 weak_password`
   - `POST /web/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다
+  - `POST /web/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri"}`(키는 10분 동안 창구의 메모리에만 있다), `{"op": "confirm", "code"}` → 코드가 맞으면 `202`, 틀리면 `400 otp_invalid`(5번까지). 이미 켠 계정은 OTP 로 로그인한 세션에서만 다시 시작할 수 있다(`403 otp_setup_required`). `GET /web/me` 에 `otp_set`(계정에 OTP 가 있는가)이 온다. `otp` 는 지금처럼 이 세션이 OTP 로 로그인했는가다
   - `POST /web/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. 사건 `gh_token_changed`·`owners_changed`(warning)
   - `POST /web/signers/remove` `{"name"}`
   - `POST /web/signers/approve` `{"action": "approve"|"reject", "fingerprint"}` — 대기 중인 키. 승인은 OTP 를 켠 `admin` 이 OTP 로 로그인한 세션에서만 받는다(아니면 `403 otp_setup_required`). root 부품도 같은 조건을 다시 본다. 사건: `signer_added`, 거부는 `signer_declined`(warning)
@@ -617,7 +618,7 @@ v0.10.1: 형식은 그대로다.
 
 v0.11: 형식은 더하기만 했다.
 
-- 웹 화면에서 대기 중인 서명 키를 승인·거부한다(6.13). 사건 `signer_declined` 추가.
+- 웹 화면에서 대기 중인 서명 키를 승인·거부하고, 자기 OTP 를 켠다(6.13). 사건 `signer_declined` 추가.
 - `POST /signers` 응답에 `replaces`(5절). `GET /signers` 의 `pending[]` 에 `account`·`ip`·`replaces`. 사건 `signer_pending` 에 `replaces: true`, `signer_added` 에 `replaced: true` 가 붙을 수 있다(같은 이름의 기존 기기는 조회가 끊긴다).
 - 계정별 저장소 범위. 범위를 정한 계정(웹 세션, 그 계정으로 등록한 기기의 조회 토큰)에는 `/status` 의 `stacks`, `/deploys`, `/events`, `/repos` 가 그 저장소 것만 온다. 범위 밖 스택에 보낸 요청은 `403 forbidden` 이다.
 - `admin` 이 아닌 계정에는 계정·로그인·GitHub 토큰·SSH 차단·외부 알림 사건이 오지 않고, 사건의 `ip` 가 빠진다. 계정이 적혀 있지 않은 예전 조회 토큰은 그대로 전부 받는다.
