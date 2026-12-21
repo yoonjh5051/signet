@@ -1,4 +1,4 @@
-"""감시: GitHub 의 대상 브랜치를 조회하고, 새 커밋을 묶음(bundle)으로 만들어 넘긴다.
+"""감시: 저장소(GitHub, 또는 스택에 적은 host)의 대상 브랜치를 조회하고, 새 커밋을 묶음(bundle)으로 만들어 넘긴다.
 
 권한 없는 signet 계정으로 돈다. 여기서 만든 것은 root 쪽에서 신뢰하지 않는
 입력으로 취급한다(서명 확인 전).
@@ -27,7 +27,7 @@ def main():
     for name, st in cfg["stacks"].items():
         repo, branch = st["repo"], st["branch"]
         env = git_env(cfg, repo)
-        url = f"git@github.com:{repo}.git"
+        url = c.git_url(st)
         mirror = f"{c.MIRROR}/{c.repo_key(repo)}.git"
         ref = f"refs/heads/{branch}"
 

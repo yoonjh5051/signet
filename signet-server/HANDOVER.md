@@ -37,7 +37,7 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 | 앱에서 배포를 멈추거나 되돌릴 수 없다. 서버에서 되돌려도 `enforce` 스택은 다음 주기에 끝 커밋을 다시 올린다 | README "되돌리기" |
 | 원격 스택은 토큰 주인 개인 계정의 저장소만 받는다 | `stacks.py` `add`, `repos.py` `fetch` |
 | 한도가 코드에 박혀 있다. 서명 키 8, 대기 키 8, 계정 16, 원격 스택 16, 세션 8 | `enroll.py`, `accounts.py`, `stacks.py`, `serve.py`의 상수 |
-| 스택을 차례로 하나씩 배포한다. 한 스택이 길어지면(한도 40분) 나머지가 기다린다 | `deploy.py` `main` |
+| 스택을 차례로 하나씩 배포한다. 한 스택이 길어지면(한도 40분) 나머지가 기다린다 → `[deploy] parallel` 로 고를 수 있다(3절 "평가 뒤에 더한 것") | `deploy.py` `main`, `dispatch` |
 | 이 저장소에 CI가 없다 | `.github` 없음 |
 
 문서가 코드와 어긋난 곳도 있다. 단계 0에서 같이 고친다.
@@ -88,6 +88,45 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 | 4 | "OTP 강제는 취소" | 웹 로그인에 OTP를 강제하지 않는다(기본값과 같다). 3번과 맞춰 **승인 요청마다 OTP를 다시 묻는 것도 하지 않는다**(7.3 "세션"의 OTP 조건, 6.7과 9.2의 요청별 OTP). OTP를 켠 계정은 로그인 때 확인한 것으로 충분하다. 조이고 싶은 서버를 위해 `[approval] require_otp = true`를 선택으로 둔다 |
 
 3번과 4번으로 생기는 차이를 README에 숨기지 않고 적는다. 세션 승인은 창구가 뚫리면 꾸밀 수 있다. 다만 승인만으로는 배포되지 않고, 그 커밋은 이미 서명과 이력을 통과한 것이어야 한다(2절 1번). 꾸며서 얻는 것은 "관리자의 확인을 건너뛴다"까지다.
+
+### 평가 뒤에 더한 것 (2026-12-21, Linux 에서 확인하지 않음)
+
+사용자가 프로젝트 평가를 받고 "제안한 것 가운데 가상화 켜기만 빼고 전부" 하라고 했다. 아래는 그때 더한 것이다.
+**이 PC(Windows)는 서버 시험을 돌릴 수 없다**(WSL 이 가상화가 꺼져 있어 뜨지 않는다). Windows 에서 돌아가는 시험만 돌려 예전에 통과하던 것이 그대로 통과하는 것을 봤고,
+새 시험(`test_deploy.py` 의 함께 배포하기, `test_accounts.py` 의 웹 세션, `test_setup.py` 의 `host`)은 fork·flock·root 가 필요해 돌리지 못했다.
+**브랜치를 올려 CI 가 통과하는 것을 보기 전에는 낸 것으로 보지 않는다.** VERSION 과 UPGRADING.md 는 바꾸지 않았다.
+
+#### 함께 배포하기 (`[deploy] parallel`)
+
+- 기본은 1(전과 같이 하나씩)이다. 함께 빌드하면 메모리를 더 쓰므로 고른 서버만 켠다. 2~8 밖의 값은 1로 읽는다.
+- 잠금은 둘이다. 전체 잠금 `deploy` 는 주기를 나누는 프로세스(`main`)만 쥐고, 스택마다 `deploy-<이름>` 잠금을 따로 잡는다. 손으로 돌리는 배포(`manual`)는 parallel 이 1이면 전처럼 전체 잠금도 잡고, 아니면 그 스택의 잠금만 잡는다.
+- parallel 이 2 이상이면 `dispatch` 가 스택마다 일꾼을 fork 한다. 일꾼은 그 스택의 잠금을 기다리지 않고 잡아 보고, 남이 쥐고 있으면 지나간다(`run_stack`). 배포가 도는 동안에는 `ROUND_SEC`(30초)마다 설정을 다시 읽고 돌고 있지 않은 스택을 다시 살핀다. `SPAWN_WINDOW`(1시간)이 지나면 새 일을 시작하지 않는다. 그래서 유닛의 `TimeoutStartSec` 을 3000 에서 7200 으로 늘렸다.
+- 공유하는 것: 사건 기록(`events` 잠금), 배포 기록(`deploys` 잠금), 저장소 보관소(읽기만, `git archive`), 풀어 둘 폴더(`stage/<스택>`, 스택마다 따로). 다시 볼 것: `templates/compose.sh` 가 끝날 때 `docker image prune -f` 를 돈다. BuildKit 의 빌드 캐시는 지우지 않지만, 옛 빌더로 빌드하는 서버에서 다른 스택이 빌드하는 도중의 이름 없는 이미지를 지우는지는 확인하지 않았다.
+- 시험: `test_parallel_option`, `test_default_is_one_at_a_time`, `test_parallel_stacks_run_together`, `test_parallel_failure_is_reported`, `test_long_deploy_does_not_hold_other_stacks`, `test_busy_stack_is_left_alone`, `test_lock_without_waiting`.
+
+#### 웹 로그인 이어 주기 (`[ops] web_keep_sessions`)
+
+- 창구를 다시 시작해도 웹 로그인이 이어진다. 세션 표를 `$RUNTIME_DIRECTORY/web-sessions.json`(`/run/signet-ops`, 0700, 파일 0600)에 적는다. 세션 값이 아니라 그 sha256 과 `[만료, 계정, OTP 여부]` 만 적는다.
+- 유닛에 `RuntimeDirectory=signet-ops`, `RuntimeDirectoryPreserve=restart` 를 더했다. `restart` 로는 남고, `stop` 뒤 `start` 나 재부팅이면 지워진다. 끄려면 `web_keep_sessions = false`.
+- 읽을 때 믿지 않는다: 64자리 16진수 키, 만료가 지금 뒤이면서 `web_session_minutes` 안, 계정 이름 형식, OTP 가 참·거짓인 것만 받고, 한도(`web_sessions`)를 넘으면 늦게 끝나는 것만 남긴다. 계정이 지워졌거나 역할이 바뀐 것은 쓸 때마다 다시 보므로(`web_session`) 되살린 세션에도 반영된다.
+- 앱의 관리 세션(`sgs_`)은 전처럼 메모리에만 둔다.
+- 시험: `test_web_sessions_survive_restart`, `test_web_session_store_is_not_trusted`.
+
+#### GitHub 밖의 저장소 (스택의 `host`)
+
+- 평가 때 "GitHub 에 묶인 코드를 한곳으로 모은다"고 제안했으나, 읽어 보니 묶인 곳이 두 갈래였다. (1) 저장소를 읽는 주소가 `git@github.com:` 으로 박혀 있었다(`watch.py`, `setup.py` `_reach`). (2) CI 기다리기, 저장소 목록, 토큰 점검은 GitHub API 다. (1)만 풀었다: 스택에 `host = "git.example.com"`(포트가 다르면 `:2222`)을 적으면 그 호스트에서 SSH 로 읽는다(`common.git_url`). 서명 확인과 배포는 git 만 쓰므로 그대로 된다. (2)는 다른 서비스로 만들어도 시험할 곳이 없어 손대지 않았다. `host` 를 적은 스택에는 `ci_workflow` 를 적을 수 없다(설정 오류).
+- `host` 는 주소에 그대로 들어가므로 호스트 이름(소문자)과 포트만 받는다(`HOST_RE`). 앱의 요청으로 만든 스택은 `host` 를 정하지 못한다. 같은 `소유자/저장소` 를 두 호스트에서 읽으면 보관소·배포 키 이름이 겹치므로 설정 오류로 막는다.
+- 그 호스트의 SSH 호스트 키는 관리자가 확인해서 `/etc/signet/watch/known_hosts` 에 더한다(`add-stack --host` 가 명령을 보여 준다). 감시는 계속 `StrictHostKeyChecking=yes` 다.
+- `/status` 의 `stacks[].host` 를 더했다(명세 3.1). 앱과 웹 화면은 아직 이 값을 보여 주지 않는다.
+- 시험: `test_stack_host`, `test_add_stack_on_other_host`.
+
+#### 명령줄 도구 (`../signet-cli`)
+
+Windows 앱을 옮기는 대신 Python 파일 하나(`signetctl.py`, 표준 라이브러리만)로 키 등록, 조회, 일시정지·재개·재배포·승인·거부를 한다. 명세의 요청만 쓰므로 서버는 바뀌지 않았다. 시험은 명세대로 답하는 가짜 창구에 붙여 돌린다(이 PC 에서 13개 통과, CI 의 `cli` 작업). 진짜 서버에는 붙여 보지 않았다.
+
+#### CI
+
+`.github/workflows/ci.yml` 에 `cli`(Ubuntu, Python 3.9·3.13)와 `client`(Windows, `cargo test`, `cargo clippy -D warnings`) 작업을 더했고, 남의 액션은 커밋 해시로 고정했다. GitHub 에서 아직 한 번도 돌지 않았다.
 
 ### 0.12.0: 웹은 보기만, 관리는 앱 (2026-12-21, 사용자 결정)
 
@@ -163,7 +202,7 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 | 6.1 사건에 계정 이름, 6.2 역할 | 됨 |
 | 6.3 스택별 서명자, 6.4 한도, 6.5 조직 저장소, 6.6 서버 이름·묶음(`server_id` 포함) | 됨 |
 | 8절 기본 웹 페이지 | 됨. 조회, 재배포, 일시정지·재개, 승인·거부, 되돌리기 |
-| 5절 CI | 됨(`.github/workflows/ci.yml`, 서버 시험만. 앱은 Windows 에서 빌드하므로 넣지 않았다) |
+| 5절 CI | 됨(`.github/workflows/ci.yml`). 처음에는 서버 시험만이었고, 앱(Windows)과 명령줄 도구 작업은 뒤에 더했다(3절 "평가 뒤에 더한 것") |
 | 7절 관리자 승인 | 됨. 세션(단추)과 서버 명령으로만. 서명으로 하는 승인(7.3의 둘째 길)은 만들지 않았다 |
 | 9.2 되돌리기 | 됨. 서버 명령 `rollback-stack`, 원격은 `[ops] remote_rollback` |
 | 9.1 일시정지·재개, 9.3 앱 밖 알림 | 됨 |
@@ -587,8 +626,7 @@ min_severity = "critical"     # 기본. "warning", "info"
 | 강제 푸시 뒤 원격으로 다시 잇기 | 2절 7번 |
 | 웹 페이지의 계정 관리 | 2절 3번 |
 | 서버끼리 잇는 단계적 배포(한 서버에서 성공하면 다음 서버) | 서버가 서로를 믿어야 한다. 필요해지면 앱이 순서를 잡는 방식으로 따로 설계한다 |
-| 스택을 동시에 배포하기 | 지금은 `deploy` 잠금 하나로 차례를 지킨다. 스택별 유닛(`signet-deploy@.service`)으로 나누면 되지만 잠금과 기록을 다시 봐야 한다. 이번 범위에 넣지 않는다 |
-| GitHub 말고 다른 저장소 서비스, Windows 말고 다른 OS의 앱 | 범위 밖 |
+| GitHub 말고 다른 저장소 서비스의 API(CI 기다리기, 저장소 목록), Windows 말고 다른 OS의 창 있는 앱 | 범위 밖. 저장소를 읽는 것은 스택의 `host` 로, 다른 OS 는 명령줄 도구로 일부 풀었다(3절 "평가 뒤에 더한 것") |
 | 조회 토큰의 범위 나누기(스택별로 보이는 것 제한) | `viewer` 역할과 웹 페이지로 먼저 풀고, 필요해지면 본다 |
 
 ## 12. 받는 쪽이 돌려줄 것

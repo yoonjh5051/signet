@@ -2,6 +2,10 @@
 
 root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인다.
 
+스택은 기본으로 차례로 하나씩 배포한다. 서버 설정에 [deploy] parallel = N(2~8)을 적으면 스택마다 일꾼
+프로세스를 띄워 N개까지 함께 돌리고, 긴 배포가 도는 동안에도 다른 스택을 30초마다 다시 살핀다(dispatch).
+어느 쪽이든 한 스택은 한 번에 하나만 돈다(스택마다 잠금 .deploy-<이름>.lock).
+
 배포 조건(모두 만족해야 한다):
   1. 끝 커밋의 서명이 /etc/signet/allowed_signers 의 키로 확인된다 (지금 다시 확인한다)
   2. 끝 커밋이 지금 배포본의 후손이다 (과거로 되돌리거나 갈라진 이력은 거절)
@@ -18,6 +22,7 @@ root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인�
 손으로 돌릴 때(되돌리기 포함, root):
   run.py deploy --stack <이름> --force [--commit <40자>]
 """
+import contextlib
 import json
 import os
 import re
@@ -44,7 +49,9 @@ SCRIPT_TIMEOUT = 40 * 60
 PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로그(root 만 읽는다). 창구로 나가지 않는다
 ROLLBACK_WAIT = 180
 # 서버 설정에서 읽어 두는 값. main()·manual() 이 채운다.
-OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000}
+OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1}
+ROUND_SEC = 30          # 함께 돌릴 때: 긴 배포가 도는 동안 다른 스택을 다시 살피는 간격(타이머의 주기와 같다)
+SPAWN_WINDOW = 3600     # 함께 돌릴 때: 이만큼 지나면 새 일을 시작하지 않고, 돌던 것이 끝나면 물러난다(다음 주기가 잇는다)
 ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
 
@@ -836,7 +843,10 @@ def tick(name, st, cfg):
 def load_opts(cfg):
     ops = cfg.get("ops") if isinstance(cfg.get("ops"), dict) else {}
     ret = cfg.get("retention") if isinstance(cfg.get("retention"), dict) else {}
+    dep = cfg.get("deploy") if isinstance(cfg.get("deploy"), dict) else {}
     OPTS["expose_container_logs"] = ops.get("expose_container_logs") is True
+    par = dep.get("parallel")
+    OPTS["parallel"] = par if isinstance(par, int) and not isinstance(par, bool) and 1 <= par <= 8 else 1
     for k, lo, hi in (("deploy_logs_days", 1, 3650), ("deploys_keep", 20, 100000)):
         val = ret.get(k)
         if isinstance(val, int) and not isinstance(val, bool) and lo <= val <= hi:
@@ -902,7 +912,12 @@ def manual(argv):
     tip = out.strip()
     if rc != 0 or not c.SHA_RE.match(tip):
         sys.exit("커밋을 찾을 수 없음 (해당 브랜치에 push 된 커밋만 가능)")
-    with c.Lock("deploy"):
+    # 그 스택이 지금 배포 중이면 끝나기를 기다린다. 하나씩 배포하는 서버(기본)에서는 전처럼 다른 스택의
+    # 배포도 기다린다. 함께 돌리는 서버에서는 그 스택만 기다린다(나누는 프로세스가 전체 잠금을 오래 쥐고 있다).
+    with contextlib.ExitStack() as locks:
+        if OPTS["parallel"] <= 1:
+            locks.enter_context(c.Lock("deploy"))
+        locks.enter_context(stack_lock(a.stack))
         d = c.read_json(dstate_path(a.stack), {}) or {}
         d.pop("running", None)
         old = current_deployed(st, d)
@@ -918,6 +933,102 @@ def manual(argv):
     return 0 if rec["result"] == "succeeded" else 1
 
 
+def stack_lock(name, wait=True):
+    """한 스택의 배포는 한 번에 하나만 돈다(주기마다 도는 것, 손으로 돌리는 것 모두 이 잠금을 잡는다)."""
+    return c.Lock(f"deploy-{name}", wait=wait)
+
+
+def run_stack(name, st, cfg):
+    """한 스택을 한 번 살핀다. 반환: 종료 코드(0 정상, 1 예외).
+
+    그 스택을 남이 잡고 있으면(손으로 돌리는 배포 등) 건드리지 않고 지나간다. tick 은 '배포 중' 표시가
+    남아 있으면 도중에 꺼진 것으로 보고 실패로 적는데, 잠금을 잡은 뒤에만 그렇게 봐야 맞다.
+    """
+    try:
+        with stack_lock(name, wait=False):
+            tick(name, st, cfg)
+    except BlockingIOError:
+        pass
+    except Exception as e:
+        print(f"[{name}] {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def spawn(name, st, cfg, inherited=()):
+    """스택 하나를 맡을 일꾼 프로세스를 띄운다. 반환: 그 프로세스 번호.
+
+    일꾼은 이 프로세스를 그대로 본뜬 것(fork)이라 설정과 OPTS 를 그대로 본다. 물려받은 전체 잠금의
+    파일은 닫는다 — 전체 잠금은 나누는 프로세스만 쥔다.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid:
+        return pid
+    code = 1
+    try:
+        for fd in inherited:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        code = run_stack(name, st, cfg)
+    finally:                # 어떤 경우에도 부모의 나머지 코드(다른 스택, 시험)를 이어 돌지 않는다
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(code)
+
+
+def dispatch(cfg, inherited=()):
+    """스택마다 일꾼을 띄워 OPTS["parallel"] 개까지 함께 돌린다. 반환: 종료 코드.
+
+    할 일이 없는 스택의 일꾼은 바로 끝나므로, 배포가 없을 때는 한 바퀴 돌고 곧 물러난다(전과 같다).
+    배포가 도는 동안에는 물러나지 않고 ROUND_SEC 마다 설정을 다시 읽어, 돌고 있지 않은 스택을 다시 살핀다.
+    그래서 한 스택의 긴 배포가 다른 스택의 새 커밋을 붙잡아 두지 않는다. 이 프로세스가 끝없이 살아 있지
+    않도록 SPAWN_WINDOW 가 지나면 새 일을 시작하지 않는다.
+    """
+    rc = 0
+    started = round_at = time.monotonic()
+    stacks = dict(cfg["stacks"])
+    queue = list(stacks)
+    workers = {}            # 프로세스 번호 → 스택 이름
+    while True:
+        while True:         # 끝난 일꾼을 거둔다
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if pid == 0:
+                break
+            if workers.pop(pid, None) is not None and status != 0:
+                rc = 1
+        while queue and len(workers) < OPTS["parallel"]:
+            name = queue.pop(0)
+            if name in workers.values() or name not in stacks:
+                continue
+            try:
+                workers[spawn(name, stacks[name], cfg, inherited)] = name
+            except OSError as e:        # 프로세스를 더 만들 수 없다. 이 스택은 다음 주기에 본다
+                rc = 1
+                print(f"[{name}] 일꾼을 띄우지 못함: {e}", file=sys.stderr)
+        if not workers and not queue:
+            return rc
+        now = time.monotonic()
+        if not queue and now - round_at >= ROUND_SEC and now - started < SPAWN_WINDOW:
+            round_at = now
+            try:
+                cfg = c.load_config()
+                load_opts(cfg)
+                stacks = dict(cfg["stacks"])
+            except Exception as e:      # 고치는 중인 설정일 수 있다. 읽어 둔 설정으로 이어 간다
+                print(f"설정 다시 읽기: {type(e).__name__}: {e}", file=sys.stderr)
+            queue = [n for n in stacks if n not in workers.values()]
+        time.sleep(0.2)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv:
@@ -927,17 +1038,15 @@ def main(argv=None):
     os.makedirs(STAGE, mode=0o755, exist_ok=True)
     rc = 0
     load_opts(cfg)
-    with c.Lock("deploy"):
+    with c.Lock("deploy") as lock:
         try:
             prune()
         except Exception as e:
             print(f"기록 정리: {type(e).__name__}: {e}", file=sys.stderr)
+        if OPTS["parallel"] > 1:
+            return dispatch(cfg, (lock.fd,))
         for name, st in cfg["stacks"].items():
-            try:
-                tick(name, st, cfg)
-            except Exception as e:
-                rc = 1
-                print(f"[{name}] {type(e).__name__}: {e}", file=sys.stderr)
+            rc |= run_stack(name, st, cfg)
     return rc
 
 

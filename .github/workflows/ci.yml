@@ -24,10 +24,11 @@ jobs:
       run:
         working-directory: signet-server
     steps:
-      - uses: actions/checkout@v4
+      # 남의 액션은 태그가 아니라 커밋으로 고정한다(태그는 옮겨질 수 있다). 올릴 때는 커밋을 확인하고 바꾼다.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python }}
       # 표준 라이브러리만 쓴다. 설치할 것이 없다.
@@ -40,3 +41,46 @@ jobs:
         run: |
           ! grep -nE 'innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(' web/app.js
           ! grep -nE '(src|href)=["'"'"']https?://' web/index.html
+
+  # 명령줄 도구(Python 파일 하나). 명세대로 답하는 가짜 창구에 붙여 돌린다.
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    defaults:
+      run:
+        working-directory: signet-cli
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 시험
+        run: python -W error -I -m unittest discover -s tests
+
+  # 앱(Rust, Windows 전용). 서버만 고친 커밋이 앱과의 약속(docs/examples)을 어겨도 여기서 걸린다.
+  client:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: signet-client
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # 러너에 깔린 stable 을 쓴다. .signet.env 가 없으므로 서버 주소 없이 빌드된다.
+      - name: 도구
+        run: |
+          rustup component add clippy
+          cargo --version
+      # Cargo.lock 그대로 빌드한다(--locked). 의존성이 몰래 바뀌면 여기서 멈춘다.
+      - name: 시험
+        run: cargo test --locked
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings

@@ -4,7 +4,9 @@
         서버를 한 번 준비한다. 배포 전용 계정(signet-deploy)을 만들고, 창구가 듣는 주소와 믿을 프록시,
         systemd 의 허용 주소를 맞춰 적고, 프록시에 붙여 넣을 설정을 보여 준다. 프록시는 건드리지 않는다.
     signet add-stack <이름> <소유자/저장소> [--branch main] [--dir <폴더>] [--url <주소>] [--ci <워크플로>] [--enforce]
+                     [--host <호스트[:SSH 포트]>]
         스택을 더한다. 배포 키, 배포 폴더(전용 계정 소유), 빈 .env, /etc/signet/stacks.d/<이름>.toml 을 만든다.
+        --host 는 저장소가 GitHub 밖(Gitea, Forgejo, GitLab 등)에 있을 때 적는다. --ci 와 같이 쓸 수 없다.
     signet remove-stack <이름>
         스택을 설정에서 뺀다(감시·배포를 멈춘다). 폴더와 컨테이너는 그대로다.
     signet check <이름>
@@ -248,6 +250,7 @@ def add_stack(argv):
     ap.add_argument("--dir")
     ap.add_argument("--url")
     ap.add_argument("--ci")
+    ap.add_argument("--host")
     ap.add_argument("--enforce", action="store_true")
     a = ap.parse_args(argv)
     if not stacks.NAME_RE.match(a.name):
@@ -260,6 +263,12 @@ def add_stack(argv):
         raise Fail("--url 은 http(s):// 로 시작하는 주소입니다.")
     if a.ci and not re.match(r"^[A-Za-z0-9._-]{1,100}$", a.ci):
         raise Fail("--ci 는 워크플로 파일 이름입니다(예: ci.yml).")
+    if a.host == c.GIT_HOST:
+        a.host = None
+    if a.host and not (c.HOST_RE.match(a.host) and (":" not in a.host or int(a.host.rsplit(":", 1)[1]) < 65536)):
+        raise Fail("--host 는 저장소가 있는 호스트 이름입니다(예: git.example.com, SSH 포트가 다르면 git.example.com:2222).")
+    if a.host and a.ci:
+        raise Fail("--ci 는 GitHub 저장소에서만 됩니다. --host 와 같이 쓸 수 없습니다.")
     cfg = c.load_config(include_removed=True)
     rs = cfg.get("remote_stacks") or {}
     dd = (a.dir or f"{(rs.get('deploy_root') or '/srv').rstrip('/')}/{a.name}").rstrip("/")
@@ -270,6 +279,8 @@ def add_stack(argv):
     for n, st in cfg["stacks"].items():
         if st["repo"].lower() == a.repo.lower() and st["branch"] == a.branch and not st.get("removed"):
             raise Fail(f"이미 등록된 저장소·브랜치: {n}")
+        if st["repo"].lower() == a.repo.lower() and c.stack_host(st) != (a.host or c.GIT_HOST):
+            raise Fail(f"{n} 스택이 같은 이름의 저장소를 다른 호스트({c.stack_host(st)})에서 읽고 있습니다.")
         if (st.get("deploy_dir") or "").rstrip("/") == dd:
             raise Fail(f"다른 스택의 배포 폴더와 겹칩니다: {n}")
     user = rs.get("deploy_user") if isinstance(rs.get("deploy_user"), str) else DEPLOY_USER
@@ -306,6 +317,8 @@ def add_stack(argv):
             f'mode = "{"enforce" if a.enforce else "observe"}"' + ("" if a.enforce else
                                                                     '             # 판정만 기록한다. 배포까지 맡기려면 "enforce"'),
             'require = [".env"]            # 배포 전에 있어야 하는 파일·폴더']
+    if a.host:
+        body.insert(2, f"host = {tq(a.host)}")
     if a.url:
         body.append(f"url = {tq(a.url)}")
     if a.ci:
@@ -331,6 +344,13 @@ def add_stack(argv):
              f"2. 비밀 값을 적습니다:  sudoedit {env}",
              f"3. 주소를 열려면 프록시 설정에 이 스택의 블록을 직접 적습니다(signet 은 프록시를 건드리지 않습니다).",
              f"4. 미리 확인합니다:  sudo signet check {a.name}"]
+    if a.host:      # GitHub 밖의 저장소: 배포 키를 등록할 곳과 호스트 키를 직접 챙긴다
+        hn, _, port = a.host.partition(":")
+        scan = f"ssh-keyscan {'-p ' + port + ' ' if port else ''}{hn}"
+        steps[0] = (f"1. {a.host} 의 {a.repo} 저장소에 이 키를 읽기 전용 배포 키로 등록합니다.\n   {pub}\n"
+                    f"   그리고 그 호스트의 SSH 호스트 키를 확인해 더합니다(지문을 그 호스트의 관리 화면이나 관리자에게서 받은 값과 맞춰 봅니다):\n"
+                    f"   {scan} | sudo tee -a {c.ETC}/watch/known_hosts\n"
+                    f"   ssh-keygen -lf {c.ETC}/watch/known_hosts")
     if not a.enforce:
         steps.append(f'5. 배포를 맡기려면 {path} 의 mode 를 "enforce" 로 바꿉니다.')
     return (f"스택 {a.name} 을 더했습니다.\n  설정  {path}\n  폴더  {dd} (주인 {user})\n\n남은 일\n" + "\n".join(steps)
@@ -633,8 +653,9 @@ def doctor(argv):
             probs.append("배포 키 없음")
         elif st["repo"] not in seen and "--offline" not in argv:
             seen.add(st["repo"])
-            if not _reach(st["repo"], key):
-                probs.append("GitHub 저장소에 닿지 못함(배포 키 등록 확인)")
+            if not _reach(st, key):
+                probs.append("GitHub 저장소에 닿지 못함(배포 키 등록 확인)" if c.stack_host(st) == c.GIT_HOST else
+                             f"{c.stack_host(st)} 의 저장소에 닿지 못함(배포 키 등록과 known_hosts 확인)")
         mode = c.stack_mode(cfg, st)
         if mode == "enforce":
             d = c.read_json(deploy.dstate_path(name), {}) or {}
@@ -657,9 +678,9 @@ def _in(ip, net):
         return False
 
 
-def _reach(repo, key):
+def _reach(st, key):
     """감시 계정(signet)의 권한으로 저장소를 조회해 본다."""
-    cmd = ["git", "ls-remote", "--heads", f"git@github.com:{repo}.git"]
+    cmd = ["git", "ls-remote", "--heads", c.git_url(st)]
     env = dict(c.GIT_ENV, HOME=c.VAR, GIT_SSH_COMMAND=(
         f"ssh -i {key} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile={c.ETC}/watch/known_hosts "
         f"-o StrictHostKeyChecking=yes -o ConnectTimeout=10"))

@@ -75,6 +75,10 @@ UI_HEADERS = (
 COOKIE = "__Secure-signet_web"
 COOKIE_RE = re.compile(r"(?:^|;\s*)" + re.escape(COOKIE) + r"=(sgw_[A-Za-z0-9_-]{20,100})(?:;|$)")
 _web = {}             # sha256(웹 세션) → (만료 시각, 계정, OTP 를 확인했는지). 앱의 관리 세션과 다른 표다
+# 웹 세션 표를 적어 두는 파일. 창구를 다시 시작해도 브라우저가 로그아웃되지 않게 한다(main 이 정한다).
+# systemd 가 준 실행 폴더(/run/signet-ops, 이 계정만 읽는다) 안에 두므로 서버를 다시 켜면 사라지고,
+# `systemctl stop` 으로 멈춰도 사라진다. 세션 값이 아니라 그 sha256 만 적는다. None 이면 메모리에만 둔다.
+WEB_STORE = {"path": None}
 _lock = threading.Lock()
 _sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지). 메모리에만 둔다 — 다시 뜨면 사라진다
 _fails = {}           # "ip:…" / "acct:…" → [실패 시각]
@@ -199,6 +203,53 @@ def drop(obj):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(obj, ensure_ascii=False) + "\n")
     os.rename(tmp, f"{ENROLL}/{rid}.json")
+
+
+def web_store_save():
+    """웹 세션 표를 파일에 적는다. _lock 을 잡은 채 부른다. 적지 못해도 로그인은 그대로 된다."""
+    p = WEB_STORE["path"]
+    if not p:
+        return
+    tmp = p + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            json.dump({k: [v[0], v[1], bool(v[2])] for k, v in _web.items()}, f)
+        os.replace(tmp, p)
+    except OSError as e:
+        print(f"웹 세션 표를 적지 못함: {e}", file=sys.stderr)
+
+
+def web_store_load():
+    """적어 둔 웹 세션 표를 읽어 들인다(시작할 때 한 번). 반환: 되살린 세션 수.
+
+    파일은 믿지 않는다. 모양이 맞고, 아직 만료되지 않았고, 만료 시각이 지금 설정의 세션 길이를 넘지 않는
+    것만 받는다(먼 뒷날로 적힌 것은 버린다). 계정이 아직 있는지와 역할은 쓸 때마다 다시 본다(web_session).
+    """
+    p = WEB_STORE["path"]
+    if not p:
+        return 0
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            d = json.loads(f.read(256 * 1024).decode("ascii"))
+    except (OSError, ValueError):
+        return 0
+    now = time.time()
+    good = {}
+    for k, v in d.items() if isinstance(d, dict) else ():
+        if not (isinstance(k, str) and re.fullmatch(r"[0-9a-f]{64}", k) and isinstance(v, list) and len(v) == 3):
+            continue
+        exp, name, otp = v
+        if not (isinstance(exp, (int, float)) and not isinstance(exp, bool) and now < exp <= now + WEB["ttl"]):
+            continue
+        if not (isinstance(name, str) and c.NAME_RE.match(name) and isinstance(otp, bool)):
+            continue
+        good[k] = (float(exp), name, otp)
+    keep = sorted(good.items(), key=lambda kv: kv[1][0])[-LIMITS["web_sessions"]:]     # 한도를 넘으면 늦게 끝나는 것부터
+    with _lock:
+        _web.update(keep)
+    return len(keep)
 
 
 def tokens():
@@ -537,6 +588,7 @@ class H(BaseHTTPRequestHandler):
                 if m:
                     with _lock:
                         _web.pop(hashlib.sha256(m.group(1).encode()).hexdigest(), None)
+                        web_store_save()
                 self.close_connection = True
                 self.extra_headers = [("Set-Cookie", self.cookie("", 0))]
                 return self.send(200, {"status": "ok"})
@@ -558,6 +610,7 @@ class H(BaseHTTPRequestHandler):
                 while len(_web) >= LIMITS["web_sessions"]:
                     del _web[next(iter(_web))]
                 _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1])
+                web_store_save()
             # 세션 값은 쿠키로만 준다(스크립트가 읽지 못한다). 본문에는 싣지 않는다.
             self.extra_headers = [("Set-Cookie", self.cookie(token, WEB["ttl"]))]
             # "이 브라우저에서 OTP 요구 안 함": OTP 코드를 넣어 로그인했을 때만 30일짜리 표를 준다
@@ -1041,6 +1094,13 @@ def main():
         wm = ops.get("web_session_minutes")
         WEB["ttl"] = 60 * (wm if isinstance(wm, int) and not isinstance(wm, bool) and 5 <= wm <= 720 else 60)
         WEB["require_otp"] = ops.get("web_require_otp") is True
+        # systemd 유닛의 RuntimeDirectory= 가 주는 폴더. 없으면(손으로 띄웠거나 예전 유닛) 메모리에만 둔다.
+        run_dir = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
+        if WEB["on"] and ops.get("web_keep_sessions") is not False and run_dir.startswith("/"):
+            WEB_STORE["path"] = os.path.join(run_dir, "web-sessions.json")
+            n = web_store_load()
+            if n:
+                print(f"웹 세션 {n}개를 이어 받음", file=sys.stderr)
         ROLLBACK["on"] = ops.get("remote_rollback") is True
         ADMIN["on"] = ops.get("remote_admin", ops.get("web_admin")) is not False
         for t in ops.get("trusted_proxies", []) or []:

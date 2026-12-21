@@ -12,6 +12,7 @@ listen = "127.0.0.1:3300"        # 창구가 듣는 주소. 리버스 프록시�
 # web = true                          # 기본 웹 화면(/ops/ui/). HTTPS 에서만 된다
 # web_session_minutes = 60            # 5~720
 # web_require_otp = true              # OTP 를 켠 계정만 웹에 로그인하게 한다
+# web_keep_sessions = false           # 창구를 다시 시작하면 웹 로그인을 전부 끊는다. 기본은 이어 준다(/run/signet-ops, 서버를 다시 켜면 사라진다)
 # remote_admin = false                # 앱의 관리(계정·GitHub·서명 키·설정)를 받지 않는다. 기본은 admin 계정이 앱에서 관리한다
 # remote_rollback = true              # 앱에서 이전 배포본으로 되돌릴 수 있게 한다(admin 계정). 기본은 서버 명령으로만
 # rollback_depth = 5                  # 되돌릴 수 있는 최근 배포본 개수(1~20)
@@ -25,6 +26,9 @@ listen = "127.0.0.1:3300"        # 창구가 듣는 주소. 리버스 프록시�
 # [retention]
 # deploy_logs_days = 90
 # deploys_keep = 1000
+
+# [deploy]
+# parallel = 2                   # 스택을 이 수만큼 함께 배포한다(1~8). 기본 1: 차례로 하나씩. 빌드가 겹치는 만큼 메모리를 더 쓴다
 
 # 원격 스택 추가(계정·OTP 확인을 거친 요청). 적지 않으면 꺼져 있다.
 # 추가할 수 있는 저장소는 /etc/signet/gh-token 주인의 것뿐이고, 배포 폴더는 이 아래 <스택 이름> 이다.
@@ -64,6 +68,8 @@ disks = ["/"]
 # (sudo signet add-stack <이름> <소유자/저장소> 가 그 파일을 만든다. 거기서는 머리글 없이 적고 표는 [allow] 뿐이다).
 # [stacks.myapp]
 # repo = "owner/repo"            # GitHub 저장소. /etc/signet/watch/owner__repo_ed25519 (읽기 전용 배포 키) 필요
+# host = "git.example.com"       # 저장소가 GitHub 밖(Gitea, Forgejo, GitLab 등)에 있을 때. SSH 포트가 다르면 "git.example.com:2222".
+#                                # 그 호스트의 키를 /etc/signet/watch/known_hosts 에 더해야 한다. ci_workflow 와 같이 쓸 수 없다
 # branch = "main"
 # deploy_dir = "/srv/myapp"      # 파일을 반영할 폴더. 그 폴더 주인의 권한으로 쓴다
 # ci_workflow = "ci.yml"         # 적으면 이 워크플로 통과를 기다린다 (/etc/signet/gh-token 필요)

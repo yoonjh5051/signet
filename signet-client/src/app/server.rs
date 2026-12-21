@@ -1,0 +1,163 @@
+//! 서버에서 받은 것: 읽지 않은 알림, 낯선 커밋, 경보, 새 사건의 처리.
+
+use signet::api::{event_after, Event, Severity, SigStatus};
+use signet::util::{self, now_unix};
+
+use crate::tray::Level;
+use crate::win;
+
+use super::{Alert, App, Conn, EnrollPhase, View, WinKind};
+
+impl App {
+    // ── 서버 ──
+
+    pub fn unread(&self) -> usize {
+        match &self.state.seen_event {
+            Some(seen) => self.state.events.iter().filter(|e| event_after(&e.id, seen)).count(),
+            None => self.state.events.len(),
+        }
+    }
+
+    pub fn unread_critical(&self) -> usize {
+        let seen = self.state.seen_event.as_deref().unwrap_or("");
+        self.state.events.iter().filter(|e| e.severity == Severity::Critical && event_after(&e.id, seen)).count()
+    }
+
+    pub(super) fn mark_events_seen(&mut self) {
+        let last = self.state.events.last().map(|e| e.id.clone());
+        if last.is_some() && last != self.state.seen_event {
+            self.state.seen_event = last;
+            self.state.save();
+            self.update_tray();
+        }
+    }
+
+    /// 서버 정보가 오래됐는지 (`generated_at` 이 3분 넘게 지남). 지난 초를 돌려준다.
+    pub fn stale_secs(&self) -> Option<i64> {
+        let t = util::parse_utc(self.status.as_ref()?.generated_at.as_deref()?)?;
+        let age = now_unix() - t;
+        (age > 180).then_some(age)
+    }
+
+    /// 이 PC 의 키가 서버의 허용 목록에 있는지. 아직 모르면 `None`.
+    pub fn key_registered(&self) -> Option<bool> {
+        let fp = &self.key.as_ref()?.fingerprint;
+        Some(self.signers.as_ref()?.iter().any(|s| &s.fingerprint == fp))
+    }
+
+    /// 이 스택의 마지막 커밋이 이 PC 의 서명 기록에 없는지. `Some(true)` 면 내 키로 서명됐는데도 기록에 없다.
+    pub fn unknown_tip(&self, stack: &signet::api::Stack) -> Option<bool> {
+        let tip = stack.github_tip.as_ref()?;
+        if self.signed.contains(tip) {
+            return None;
+        }
+        let mine = stack.signature.status == SigStatus::Valid
+            && self.key.as_ref().is_some_and(|k| stack.signature.fingerprint.as_deref() == Some(k.fingerprint.as_str()));
+        Some(mine)
+    }
+
+    pub(super) fn check_unknown_commits(&mut self) {
+        let Some(st) = &self.status else { return };
+        let mut found = Vec::new();
+        for s in &st.stacks {
+            if self.unknown_tip(s) == Some(true) {
+                let tip = s.github_tip.clone().unwrap_or_default();
+                let key = format!("{}:{}", s.name, tip);
+                if !self.state.unknown_notified.contains(&key) {
+                    found.push((key, s.name.clone(), tip));
+                }
+            }
+        }
+        for (key, name, tip) in found {
+            self.state.unknown_notified.push(key);
+            let alert = Alert {
+                title: format!("낯선 커밋: {name}"),
+                detail: format!("{}: 내 키로 서명됐는데 이 PC의 서명 기록에 없습니다. 키가 다른 곳에서 쓰였을 수 있습니다.", util::short_hash(&tip)),
+                nav: None,
+            };
+            // 앱의 알림 창으로만 알린다 (Windows 알림과 겹치지 않게).
+            self.raise_alert(alert);
+        }
+        if self.state.unknown_notified.len() > 200 {
+            let cut = self.state.unknown_notified.len() - 200;
+            self.state.unknown_notified.drain(..cut);
+        }
+        self.state.save();
+    }
+
+    fn raise_alert(&mut self, a: Alert) {
+        self.alerts.push(a);
+        if let Some(h) = self.hwnd(WinKind::Alert) {
+            win::place_alert(h, 392.0, 176.0);
+            win::show(h, false);
+            win::invalidate(h);
+        }
+        self.update_tray();
+    }
+
+    pub(super) fn on_events(&mut self, events: Vec<Event>, cursor: Option<String>, backlog: bool) {
+        if matches!(self.conn, Conn::Connecting | Conn::Offline(_)) {
+            self.conn = Conn::Online;
+        }
+        if let Some(c) = cursor {
+            self.state.cursor = Some(c);
+        }
+        if events.is_empty() {
+            self.state.save();
+            return;
+        }
+        self.state.push_events(&events);
+        self.state.save();
+        // 이 PC 의 키 요청이 거부됐으면 승인 대기를 멈춘다 (서버 0.11).
+        let my_fp = self.key.as_ref().map(|k| k.fingerprint.clone());
+        let declined_mine = |e: &Event| e.kind == "signer_declined" && my_fp.is_some() && e.extra_str("fingerprint") == my_fp.as_deref();
+        if events.iter().any(declined_mine) {
+            self.net.awaiting_approval.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.declined = true;
+            if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Pending) {
+                ob.error = Some("요청이 거부되었습니다. 필요하면 다시 등록하세요.".into());
+            }
+        }
+        if backlog && events.len() > 3 {
+            // 꺼져 있던 동안의 사건은 하나씩 알리지 않고 요약한다.
+            let critical = events.iter().filter(|e| e.severity == Severity::Critical).count();
+            let warning = events.iter().filter(|e| e.severity == Severity::Warning).count();
+            let level = if critical > 0 { Level::Critical } else if warning > 0 { Level::Warning } else { Level::Info };
+            let text = format!("긴급 {critical}건 · 주의 {warning}건 · 기타 {}건", events.len() - critical - warning);
+            // 긴급이 있으면 앱의 알림 창으로만 알린다. Windows 알림까지 띄우면 같은 내용이 두 번 보인다.
+            if critical > 0 {
+                self.raise_alert(Alert { title: format!("꺼져 있는 동안 긴급 알림 {critical}건"), detail: text, nav: None });
+            } else {
+                self.tray.notify(&format!("꺼져 있는 동안 알림 {}건", events.len()), &text, level);
+            }
+        } else {
+            for e in &events {
+                if declined_mine(e) {
+                    self.tray.notify("요청이 거부되었습니다", "이 PC의 서명 키 등록 요청을 관리자가 거부했습니다.", Level::Warning);
+                    continue;
+                }
+                match e.severity {
+                    // 긴급은 닫을 때까지 떠 있는 앱의 알림 창으로 알린다 (Windows 알림은 띄우지 않는다: 중복).
+                    // 다른 PC 의 키가 승인을 기다리면 관리 화면의 서명 키로 바로 간다.
+                    Severity::Critical if e.kind == "signer_pending" => self.raise_alert(App::pending_alert(e)),
+                    Severity::Critical => self.raise_alert(Alert { title: e.title.clone(), detail: e.detail.clone(), nav: None }),
+                    Severity::Warning => self.tray.notify(&e.title, &e.detail, Level::Warning),
+                    _ => {
+                        if self.settings.notify_info {
+                            self.tray.notify(&e.title, &e.detail, Level::Info);
+                        }
+                    }
+                }
+            }
+        }
+        self.stack_result(&events);
+        self.manage_on_events(&events);
+        if self.view == View::Events && self.main_visible() && self.onboard.is_none() {
+            self.mark_events_seen();
+        }
+        self.update_tray();
+        // 사건이 왔으면 상태도 바뀌었을 가능성이 높다.
+        self.net.request_refresh();
+        self.invalidate(WinKind::Main);
+    }
+}

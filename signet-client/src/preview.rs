@@ -1,6 +1,8 @@
 //! 개발용 미리 보기: `signet --preview <폴더>` (디버그 빌드에만 있다).
 //!
-//! 앱을 띄우지 않고 관리 화면과 아이콘을 예시 자료로 그려 그림 파일(`.raw`)로 남긴다.
+//! 앱을 띄우지 않고 화면과 아이콘을 예시 자료로 그려 그림 파일(`.raw`)로 남긴다. 상태·배포·알림은
+//! `docs/examples` 의 응답 예시를 읽고, 그 시각을 지금 기준으로 옮겨서 "N분 전" 이 자연스럽게 나오게 한다.
+//! README 의 앱 사진(`docs/images`)은 이것으로 찍는다(`app-*.raw`, 1180×860).
 //! 이미 떠 있는 Signet 과 부딪치지 않고, 서버에 연결하지 않으며, 설정도 저장하지 않는다.
 
 use std::path::Path;
@@ -8,9 +10,13 @@ use std::path::Path;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
-use signet::api::{AccountInfo, AccountList, ManageCan, ManageMe, OtpBegin};
+use serde_json::Value;
+use signet::api::{AccountInfo, AccountList, DeployList, EventBatch, ManageCan, ManageMe, OtpBegin, RepoList, SignerList, Status};
+use signet::signlog::{Kind, Outcome, SignRecord};
+use signet::sshkey::KeyInfo;
+use signet::util::{iso_utc, now_unix, parse_utc, Secret};
 
-use crate::app::{App, View};
+use crate::app::{Alert, App, Conn, Prompt, StackDialog, View};
 use crate::gfx::{self, rgb, Gfx, Rect, Theme, BRAND, BRAND_DARK};
 use crate::tray::Tray;
 use crate::views;
@@ -180,4 +186,218 @@ pub fn run(dir: &str) {
         app.onboard = None;
         app.view = View::Manage;
     }
+    app_screens(&mut gfx, dir);
+}
+
+// ───────────────────────── README 의 앱 사진 ─────────────────────────
+
+const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/examples/");
+
+/// 값 안의 UTC 시각 문자열을 모두 `delta` 초 옮긴다.
+fn shift(v: &mut Value, delta: i64) {
+    match v {
+        Value::String(s) => {
+            if s.len() == 20 && s.ends_with('Z') {
+                if let Some(t) = parse_utc(s) {
+                    *s = iso_utc(t + delta);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| shift(x, delta)),
+        Value::Object(o) => o.values_mut().for_each(|x| shift(x, delta)),
+        _ => {}
+    }
+}
+
+fn example_value(name: &str) -> Value {
+    let text = std::fs::read_to_string(format!("{EXAMPLES}{name}")).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+fn example<T: serde::de::DeserializeOwned + Default>(name: &str, delta: i64) -> T {
+    let mut v = example_value(name);
+    shift(&mut v, delta);
+    serde_json::from_value(v).unwrap_or_else(|e| {
+        eprintln!("{name}: {e}");
+        T::default()
+    })
+}
+
+/// 예시 자료를 채운 앱: 키가 풀려 있고, 서버에 붙어 있다.
+fn sample_app(gfx: &mut Gfx, theme: Theme) -> App {
+    let now = now_unix();
+    let st = example_value("status.json");
+    let delta = now - 40 - st.get("generated_at").and_then(|v| v.as_str()).and_then(parse_utc).unwrap_or(now);
+
+    let tray = Tray::new(HWND::default(), gfx, theme);
+    let mut app = App::new([None, None, None], tray, theme);
+    app.onboard = None;
+    app.settings.device_name = "desk-pc".into();
+    app.settings.server_url = "https://example.com/ops/v1".into();
+    app.conn = Conn::Online;
+    app.status = Some(example::<Status>("status.json", delta));
+    app.deploys = example::<DeployList>("deploys.json", delta).deploys;
+    app.signers = Some(example::<SignerList>("signers.json", delta).signers);
+
+    // 알림: 예시 파일 여럿을 모아 시각 순서로 번호를 다시 매긴다. 가장 늦은 사건이 몇 분 전이 되게 옮긴다.
+    let mut events = Vec::new();
+    for f in ["events.json", "events-signer-added.json", "events-stack.json", "events-deploy.json", "events-stack-paused.json"] {
+        events.extend(example::<EventBatch>(f, 0).events);
+    }
+    events.sort_by_key(|e| parse_utc(&e.at).unwrap_or(0));
+    let last = events.last().and_then(|e| parse_utc(&e.at)).unwrap_or(now);
+    for (i, e) in events.iter_mut().enumerate() {
+        e.id = format!("{:06}", i + 1);
+        e.at = iso_utc(parse_utc(&e.at).unwrap_or(last) + now - 420 - last);
+    }
+    app.state.seen_event = events.iter().rev().nth(2).map(|e| e.id.clone());
+    app.state.events = events;
+
+    // 서명 키: 예시의 alice 키. 비밀 키 파일은 없다(그림만 그린다).
+    let fp = app.signers.as_ref().and_then(|s| s.first()).map(|s| s.fingerprint.clone()).unwrap_or_default();
+    app.key = Some(KeyInfo {
+        fingerprint: fp.clone(),
+        key_type: "ssh-ed25519".into(),
+        comment: "desk-pc".into(),
+        public_line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample desk-pc".into(),
+    });
+    app.settings.key_path = r"C:\Users\alice\.ssh\id_ed25519".into();
+    app.settings.auto_lock_minutes = 60;
+    app.settings.lock_on_session_lock = true;
+    app.settings.lock_on_sleep = true;
+    app.vault.unlock(Secret::new("preview".into()));
+    app.last_use = now - 300;
+    // git 은 이 앱의 서명 중계 프로그램을 쓰도록 등록돼 있고, 자동 서명이 켜져 있다.
+    let relay = signet::paths::to_git_path(&signet::paths::relay_exe());
+    app.settings.git.global = Some(signet::settings::Registration { previous: None, program: relay.clone() });
+    app.git.loaded = true;
+    app.git.available = true;
+    app.git.global_program = Some(relay);
+    app.git.format = Some("ssh".into());
+    app.git.signing_key = Some(format!("{}.pub", app.settings.key_path));
+    app.git.commit_sign = Some("true".into());
+    app.git.tag_sign = Some("true".into());
+
+    // 서명 기록: 스택의 끝 커밋들(이 PC 에서 서명한 것)과 그 밖의 것 몇 개.
+    let tips: Vec<(String, String, String, String)> = app
+        .status
+        .iter()
+        .flat_map(|s| s.stacks.iter())
+        .filter_map(|s| Some((s.repo.clone()?, s.branch.clone().unwrap_or_default(), s.github_tip.clone()?, s.github_tip_subject.clone().unwrap_or_default())))
+        .collect();
+    app.signed = tips.iter().map(|t| t.2.clone()).collect();
+    let rec = |ago: i64, repo: &str, branch: &str, kind: Kind, subject: &str, object: Option<&str>, outcome: Outcome| SignRecord {
+        at: iso_utc(now - ago),
+        repo: repo.into(),
+        branch: Some(branch.into()),
+        kind,
+        subject: subject.into(),
+        object: object.map(str::to_string),
+        fingerprint: Some(fp.clone()),
+        outcome,
+    };
+    let mut log = vec![
+        rec(86400 * 3, "octocat/shop", "dev", Kind::Tag, "v1.4.0", Some("9c2e4a6b8d0f1e3c5a7b9d1f3e5c7a9b1d3f5e7c"), Outcome::Signed),
+        rec(9000, "octocat/shop", "main", Kind::Commit, "결제 화면 정리", None, Outcome::Denied),
+    ];
+    for (i, (repo, branch, tip, subject)) in tips.iter().enumerate().rev() {
+        log.push(rec(1500 + 3600 * i as i64, repo, branch, Kind::Commit, subject, Some(tip), Outcome::Signed));
+    }
+    log.sort_by(|a, b| a.at.cmp(&b.at));
+    app.sign_log = log;
+    app
+}
+
+fn shot_with(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, dir: &Path, name: &str, draw: impl FnOnce(&mut crate::gfx::Ui)) {
+    if let Err(e) = gfx::render_raw(gfx, w, h, theme, &dir.join(format!("{name}.raw")), draw) {
+        eprintln!("{name}: {e}");
+    }
+}
+
+fn app_screens(gfx: &mut Gfx, dir: &Path) {
+    for (theme, sfx) in [(Theme::light(), ""), (Theme::dark(), "-dark")] {
+        let mut app = sample_app(gfx, theme);
+        app.view = View::Overview;
+        shot(gfx, &app, theme, dir, &format!("app-overview{sfx}"));
+    }
+    let theme = Theme::light();
+    let mut app = sample_app(gfx, theme);
+
+    // 배포: 스택마다 (목록과 상세).
+    app.view = View::Stacks;
+    let n = app.status.as_ref().map_or(0, |s| s.stacks.len());
+    for i in 0..n {
+        app.selected.insert(View::Stacks, i);
+        shot(gfx, &app, theme, dir, &format!("app-deploy-{i}"));
+    }
+    app.selected.insert(View::Stacks, 0);
+    // 배포 단계의 시간 막대가 보이게 상세를 아래로 내린 것: 스택마다 몇 군데.
+    for i in 0..n {
+        app.selected.insert(View::Stacks, i);
+        for off in [1000.0, 1150.0] {
+            let mut input = crate::gfx::Input::default();
+            input.scroll.insert(crate::app::ScrollId::Detail, off);
+            let path = dir.join(format!("app-deploy-{i}-{off}.raw"));
+            let theme = app.theme;
+            let _ = gfx::render_raw_input(gfx, W, H, theme, theme.bg, input, &path, |ui| views::main(ui, &app));
+        }
+    }
+    app.selected.insert(View::Stacks, 0);
+
+    // 알림: 사건마다.
+    app.view = View::Events;
+    let n = app.state.events.len();
+    for i in 0..n {
+        app.selected.insert(View::Events, i);
+        shot(gfx, &app, theme, dir, &format!("app-alerts-{i}"));
+    }
+
+    // 서명 기록.
+    app.view = View::SignLog;
+    for i in 0..app.sign_log.len() {
+        app.selected.insert(View::SignLog, i);
+        shot(gfx, &app, theme, dir, &format!("app-signlog-{i}"));
+    }
+
+    // 서명 키, 설정.
+    app.view = View::Keys;
+    shot(gfx, &app, theme, dir, "app-keys");
+    app.view = View::Settings;
+    app.deps = Some(signet::deps::Report {
+        git: signet::deps::Tool { health: signet::deps::Health::Ok, path: None, version: Some("2.47.1".into()) },
+        ssh: signet::deps::Tool { health: signet::deps::Health::Ok, path: None, version: Some("9.5p1".into()) },
+        winget: true,
+    });
+    shot(gfx, &app, theme, dir, "app-settings");
+
+    // 서버 등록(첫 실행 안내).
+    app.view = View::Overview;
+    let mut ob = app.new_onboard(crate::app::ObStep::Enroll, false);
+    ob.ask_server = false;
+    app.onboard = Some(ob);
+    shot(gfx, &app, theme, dir, "app-enroll");
+    app.onboard = None;
+
+    // 스택 등록 창: 저장소를 고르고 브랜치를 고른 상태.
+    // 예시의 저장소에는 브랜치 목록이 없다. 고른 저장소에만 브랜치를 붙여 브랜치 고르기가 보이게 한다.
+    let mut repos = example::<RepoList>("repos.json", 0).repos;
+    let pick = repos.iter().position(|r| r.stacks.is_empty()).unwrap_or(0);
+    if let Some(r) = repos.get_mut(pick) {
+        r.branches = Some(vec!["main".into(), "dev".into(), "release".into()]);
+    }
+    app.stack_dlg = Some(StackDialog::preview_add(repos, Some(pick), "main"));
+    shot_with(gfx, W, H, theme, dir, "app-stack-add", |ui| crate::dialogs::stack(ui, &app));
+    app.stack_dlg = None;
+
+    // 잠금 해제 창, 긴급 알림 창 (각자 크기의 작은 창).
+    app.vault.lock();
+    app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false });
+    shot_with(gfx, 440, 336, theme, dir, "app-unlock", |ui| crate::dialogs::prompt(ui, &app));
+    app.prompt = None;
+    app.alerts.push(Alert {
+        title: "blog 배포 거부".into(),
+        detail: "서명 없음 · c0740cf 글 목록에 태그 필터 추가".into(),
+        nav: Some(View::Events),
+    });
+    shot_with(gfx, 392, 176, theme, dir, "app-alert-window", |ui| crate::dialogs::alert(ui, &app));
 }

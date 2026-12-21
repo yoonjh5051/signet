@@ -470,6 +470,7 @@ impl<'a> Ui<'a> {
         self.text_wrap_aligned(x, y, w, s, f, c, Align::Left)
     }
 
+    #[allow(clippy::too_many_arguments)] // 그리기 함수: 위치·크기·내용·모양을 한 줄에 받는다
     pub fn text_wrap_aligned(&mut self, x: f32, y: f32, w: f32, s: &str, f: Font, c: Color, align: Align) -> f32 {
         if s.is_empty() || w <= 0.0 {
             return 0.0;
@@ -855,6 +856,22 @@ pub fn render_raw(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, path: &std::path:
 /// `render_raw` 와 같되 바탕을 `clear` 로 채운다. 투명(알파 0)이면 아이콘 파일을 만들 때 쓴다 (화소는 premultiplied).
 #[cfg(debug_assertions)]
 pub fn render_raw_on(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, clear: Color, path: &std::path::Path, draw: impl FnOnce(&mut Ui)) -> std::io::Result<()> {
+    render_raw_input(gfx, w, h, theme, clear, Input::default(), path, draw)
+}
+
+/// `render_raw_on` 과 같되 입력(스크롤 위치 등)을 정해서 그린다. 아래로 내린 화면을 찍을 때 쓴다.
+#[cfg(debug_assertions)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_raw_input(
+    gfx: &mut Gfx,
+    w: i32,
+    h: i32,
+    theme: Theme,
+    clear: Color,
+    input: Input,
+    path: &std::path::Path,
+    draw: impl FnOnce(&mut Ui),
+) -> std::io::Result<()> {
     unsafe {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -886,7 +903,7 @@ pub fn render_raw_on(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, clear: Color, 
                 if let Ok(base) = dc.cast::<ID2D1RenderTarget>() {
                     base.BeginDraw();
                     base.Clear(Some(&clear.d2d()));
-                    if let Some(mut ui) = Ui::new(gfx, base.clone(), theme, w as f32, h as f32, Input::default()) {
+                    if let Some(mut ui) = Ui::new(gfx, base.clone(), theme, w as f32, h as f32, input) {
                         draw(&mut ui);
                     }
                     if base.EndDraw(None, None).is_ok() && !bits.is_null() {

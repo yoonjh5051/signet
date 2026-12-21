@@ -1,0 +1,394 @@
+"""signetctl 을 명세(docs/ops-api-spec.md)대로 답하는 가짜 창구에 붙여 돌려 본다. 표준 라이브러리만 쓴다."""
+import contextlib
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import signetctl as cli  # noqa: E402
+
+EXAMPLES = os.path.join(HERE, "..", "..", "docs", "examples")
+TOKEN = "sgt_" + "t" * 43
+SESSION = "sgs_" + "s" * 43
+PW = "correct horse battery"
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ8l2xkP3mZr0e1yXx0X0m4m0m0m0m0m0m0m0m0m0m0m"
+SHA = "c" * 40
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def example(name):
+    with open(os.path.join(EXAMPLES, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+class Fake(BaseHTTPRequestHandler):
+    """요청을 적어 두고, 명세에 있는 응답만 돌려준다."""
+    protocol_version = "HTTP/1.1"
+    state = None        # 테스트마다 새로 넣는다
+
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, obj, headers=()):
+        raw = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def note(self, body=None):
+        self.state["seen"].append({"method": self.command, "path": self.path, "auth": self.headers.get("Authorization"),
+                                   "body": body})
+
+    def do_GET(self):
+        s = self.state
+        self.note()
+        if self.path.startswith("/moved/"):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if not self.path.startswith("/ops/v1/"):
+            return self.reply(404, {"error": "not_found"})
+        path = self.path[len("/ops/v1"):]
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            return self.reply(401, {"error": s.get("token_error", "unauthorized")})
+        if path == "/status":
+            return self.reply(200, s["status"])
+        if path.startswith("/deploys?"):
+            return self.reply(200, example("deploys.json"))
+        if path.startswith("/deploys/"):
+            return self.reply(200, s["detail"]) if path == "/deploys/" + s["detail"]["id"] else self.reply(404, {"error": "not_found"})
+        if path == "/signers":
+            return self.reply(200, s["signers"])
+        if path.startswith("/events"):
+            return self.reply(200, example("events.json"))
+        return self.reply(404, {"error": "not_found"})
+
+    def login(self, b):
+        """5절·6.1절의 순서: 비밀번호 → (켰으면) OTP."""
+        s = self.state
+        if b.get("username") != "alice" or b.get("password") != PW:
+            self.reply(401, {"error": "invalid_credentials"})
+            return False
+        if s.get("otp"):
+            if "otp" not in b:
+                self.reply(401, {"error": "otp_required"})
+                return False
+            if b["otp"] != s["otp"]:
+                self.reply(401, {"error": "otp_invalid"})
+                return False
+        return True
+
+    def do_POST(self):
+        s = self.state
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            b = json.loads(self.rfile.read(n).decode()) if 0 < n <= 4096 else None
+        except ValueError:
+            b = None
+        self.note(b)
+        path = self.path[len("/ops/v1"):] if self.path.startswith("/ops/v1/") else ""
+        if path == "/session/end":
+            s["ended"] = self.headers.get("Authorization") == f"Bearer {SESSION}"
+            return self.reply(200, {"status": "ok"})
+        if not isinstance(b, dict):
+            return self.reply(400, {"error": "bad_request"})
+        if path == "/signers/check":
+            if s.get("old_server"):
+                return self.reply(404, {"error": "not_found"})
+            if b.get("username") != "alice" or b.get("password") != PW:
+                return self.reply(401, {"error": "invalid_credentials"})
+            return self.reply(200, {"name": b.get("name"), "in_use": b.get("name") in s.get("devices", ()),
+                                    "pending": False, "same_key": False})
+        if path == "/signers":
+            if not self.login(b):
+                return
+            if not cli.KEY_RE.match(b.get("public_key") or ""):
+                return self.reply(400, {"error": "invalid_key"})
+            s["signers"] = {"signers": [{"principal": b["name"], "key_type": "ssh-ed25519", "fingerprint": "SHA256:abc", "comment": ""}]}
+            res = {"status": "accepted", "principal": b["name"], "fingerprint": "SHA256:abc", "token": TOKEN}
+            if s.get("approval"):
+                res["approval"] = "pending"
+            return self.reply(202, res)
+        if path == "/session":
+            if s.get("locked"):
+                return self.reply(429, {"error": "otp_locked"}, [("Retry-After", "1200")])
+            if not self.login(b):
+                return
+            return self.reply(200, {"status": "ok", "session": SESSION, "expires_in": 600, "account": "alice", "role": "deployer",
+                                    "can": {"signer": True, "redeploy": True, "stacks": False},
+                                    "otp_setup_required": bool(s.get("otp_setup"))})
+        if path in ("/stacks/pause", "/stacks/resume", "/stacks/redeploy", "/deploys/approve"):
+            if self.headers.get("Authorization") != f"Bearer {SESSION}":
+                return self.reply(401, {"error": "session_required"})
+            if s.get("forbidden"):
+                return self.reply(403, {"error": "forbidden"})
+            return self.reply(202, {"status": "accepted", "name": b.get("name")})
+        return self.reply(404, {"error": "not_found"})
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        status = example("status.json")
+        self.state = Fake.state = {"seen": [], "status": status, "signers": example("signers.json"),
+                                   "detail": example("deploy-detail.json")}
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.base = f"http://127.0.0.1:{self.srv.server_port}/ops/v1"
+        self.cfg = os.path.join(self.tmp.name, "cfg", "config.json")
+        saved = {k: os.environ.get(k) for k in ("SIGNETCTL_CONFIG", "SIGNET_SERVER", "SIGNET_TOKEN")}
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in saved.items()])
+        os.environ["SIGNETCTL_CONFIG"] = self.cfg
+        os.environ.pop("SIGNET_SERVER", None)
+        os.environ.pop("SIGNET_TOKEN", None)
+        self.pub = os.path.join(self.tmp.name, "id_ed25519.pub")
+        write(self.pub, KEY + " me@pc\n")
+        self.answers, self.secrets, self.asked = [], [], []
+        orig = (cli.ask, cli.ask_secret, cli.time.sleep)
+        self.addCleanup(lambda: (setattr(cli, "ask", orig[0]), setattr(cli, "ask_secret", orig[1]), setattr(cli.time, "sleep", orig[2])))
+        cli.ask = lambda prompt: (self.asked.append(prompt), self.answers.pop(0))[1]
+        cli.ask_secret = lambda prompt: (self.asked.append(prompt), self.secrets.pop(0))[1]
+        cli.time.sleep = lambda s: None
+
+    def enrolled(self):
+        cli.save_config({"server": self.base, "token": TOKEN, "name": "dev-pc", "account": "alice", "key": self.pub})
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def posts(self, path):
+        return [x for x in self.state["seen"] if x["method"] == "POST" and x["path"] == "/ops/v1" + path]
+
+    # ── 조회 ──
+    def test_status(self):
+        self.enrolled()
+        code, out, err = self.run_cli("status")
+        self.assertEqual((code, err), (0, ""))
+        for st in self.state["status"]["stacks"]:
+            self.assertIn(st["name"], out)
+        self.assertIn("signet 0.12.0", out)
+        self.assertIn("확인됨 (alice)", out)                          # signature.status 와 principal
+        self.assertIn("오래됐습니다", out)                            # 예시의 generated_at 은 지난 시각이다
+        self.state["status"]["generated_at"] = cli.time.strftime("%Y-%m-%dT%H:%M:%SZ", cli.time.gmtime())
+        self.assertNotIn("오래됐습니다", self.run_cli("status")[1])
+        code, out, _ = self.run_cli("status", "--json")
+        self.assertEqual(json.loads(out), self.state["status"])
+        self.assertTrue(all(x["auth"] == f"Bearer {TOKEN}" for x in self.state["seen"]))
+
+    def test_other_views(self):
+        self.enrolled()
+        code, out, _ = self.run_cli("deploys", "--limit", "5")
+        self.assertEqual(code, 0)
+        self.assertIn(example("deploys.json")["deploys"][0]["id"], out)
+        self.assertEqual(self.state["seen"][-1]["path"], "/ops/v1/deploys?limit=5")
+        code, out, _ = self.run_cli("deploy", self.state["detail"]["id"])
+        self.assertEqual(code, 0)
+        self.assertIn(self.state["detail"]["stack"], out)
+        code, out, _ = self.run_cli("events")
+        self.assertEqual(code, 0)
+        self.assertIn(example("events.json")["events"][0]["title"], out)
+        code, out, _ = self.run_cli("signers")
+        self.assertIn(example("signers.json")["signers"][0]["fingerprint"], out)
+        code, _, err = self.run_cli("deploy", "../status")           # 경로로 읽힐 id 는 보내지 않는다
+        self.assertEqual(code, 1)
+        self.assertNotIn("/ops/v1/deploys/..", [x["path"] for x in self.state["seen"]][-1])
+
+    def test_no_server_and_bad_token(self):
+        code, _, err = self.run_cli("status")
+        self.assertEqual(code, 1)
+        self.assertIn("enroll", err)
+        cli.save_config({"server": self.base, "token": "sgt_" + "x" * 43})
+        self.state["token_error"] = "signer_pending"
+        code, _, err = self.run_cli("status")
+        self.assertEqual(code, 1)
+        self.assertIn("승인", err)
+
+    def test_server_text_is_not_sent_to_the_terminal_raw(self):
+        self.enrolled()
+        self.state["status"]["stacks"][0]["github_tip_subject"] = "x"
+        self.state["status"]["server_name"] = "ho\x1b[31mme\x07"
+        self.state["detail"]["log"] = "12:00:00 ok\n12:00:01 \x1b]0;title\x07 \x1b[2J done\r\n"
+        _, out, _ = self.run_cli("status")
+        self.assertNotIn("\x1b", out)
+        _, out, _ = self.run_cli("deploy", self.state["detail"]["id"])
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+        self.assertNotIn("\r", out)
+        self.assertIn("12:00:00 ok\n", out)
+
+    # ── 주소 ──
+    def test_only_https_except_this_pc(self):
+        self.assertEqual(cli.check_base("https://example.com/ops/v1/"), "https://example.com/ops/v1")
+        self.assertEqual(cli.check_base("http://127.0.0.1:8787/ops/v1"), "http://127.0.0.1:8787/ops/v1")
+        for bad in ("http://example.com/ops/v1", "https://example.com", "https://user:pw@example.com/ops/v1",
+                    "ftp://example.com/ops/v1", "https://example.com/ops/v1?x=1", "example.com/ops/v1",
+                    "http://127.0.0.1.example.com/ops/v1"):
+            with self.assertRaises(cli.Fail, msg=bad):
+                cli.check_base(bad)
+
+    def test_redirects_are_not_followed(self):
+        """다른 주소로 넘기는 응답을 따라가면 토큰이 그쪽으로 간다."""
+        base = f"http://127.0.0.1:{self.srv.server_port}/moved/ops/v1"
+        cli.save_config({"server": base, "token": TOKEN})
+        code, _, err = self.run_cli("status")
+        self.assertEqual(code, 1)
+        self.assertIn("따라가지 않습니다", err)
+        self.assertEqual([x["path"] for x in self.state["seen"]], ["/moved/ops/v1/status"])
+
+    # ── 등록 ──
+    def test_enroll(self):
+        self.state["otp"] = "123456"
+        self.answers, self.secrets = ["123456"], [PW]
+        code, out, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
+        self.assertEqual((code, err), (0, ""))
+        sent = self.posts("/signers")
+        self.assertEqual(len(sent), 2)                                  # OTP 없이 한 번, 코드를 넣어 한 번
+        self.assertNotIn("otp", sent[0]["body"])
+        self.assertEqual(sent[1]["body"], {"username": "alice", "password": PW, "otp": "123456", "name": "dev-pc", "public_key": KEY})
+        self.assertEqual(len(self.posts("/signers/check")), 1)          # OTP 코드는 한 번만 쓸 수 있어 확인은 한 번만
+        self.assertNotIn("otp", self.posts("/signers/check")[0]["body"])
+        cfg = json.loads(read(self.cfg))
+        self.assertEqual((cfg["server"], cfg["token"], cfg["account"]), (self.base, TOKEN, "alice"))
+        self.assertNotIn(PW, read(self.cfg))    # 비밀번호는 어디에도 적지 않는다
+        self.assertNotIn(PW, out)
+        self.assertNotIn(TOKEN, out)
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(self.cfg).st_mode), 0o600)
+        self.assertIn("반영됐습니다", out)
+        self.assertEqual(self.run_cli("status")[0], 0)                   # 받은 토큰으로 바로 조회된다
+
+    def test_enroll_asks_before_replacing_a_device(self):
+        self.state["devices"] = ["dev-pc"]
+        self.answers, self.secrets = ["n"], [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.posts("/signers"), [])
+        self.assertFalse(os.path.exists(self.cfg))
+        self.answers, self.secrets = ["y"], [PW]
+        self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")[0], 0)
+        self.state["old_server"] = True                                  # 확인 경로가 없는 옛 서버: 묻지 않고 등록한다
+        self.answers, self.secrets = [], [PW]
+        self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")[0], 0)
+
+    def test_enroll_pending_and_refusals(self):
+        self.state["approval"] = True
+        self.secrets = [PW]
+        code, out, _ = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
+        self.assertEqual(code, 0)
+        self.assertIn("승인을 기다립니다", out)
+        self.secrets = ["wrong"]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
+        self.assertEqual(code, 1)
+        self.assertIn("비밀번호", err)
+        # 비밀 키 파일은 열지 않는다. 다른 종류의 키도 보내지 않는다
+        before = len(self.state["seen"])
+        priv = self.pub[:-4]
+        write(priv, "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", priv, "--user", "alice")[0], 1)
+        write(self.pub, "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 me@pc\n")
+        self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")[0], 1)
+        self.assertEqual(self.run_cli("enroll", self.base, "--name=-bad", "--key", self.pub, "--user", "alice")[0], 1)
+        self.assertEqual(self.run_cli("enroll", "http://example.com/ops/v1", "--name", "pc", "--key", self.pub)[0], 1)
+        self.assertEqual(len(self.state["seen"]), before)
+
+    # ── 배포 조작 ──
+    def test_pause_resume_redeploy(self):
+        self.enrolled()
+        self.secrets = [PW]
+        code, out, err = self.run_cli("pause", "shop", "--reason", "DB 점검")
+        self.assertEqual((code, err), (0, ""))
+        login = self.posts("/session")[0]
+        self.assertEqual(login["body"], {"username": "alice", "password": PW})
+        self.assertEqual(login["auth"], f"Bearer {TOKEN}")              # 등록한 기기는 조회 토큰을 같이 보낸다
+        sent = self.posts("/stacks/pause")[0]
+        self.assertEqual((sent["auth"], sent["body"]), (f"Bearer {SESSION}", {"name": "shop", "reason": "DB 점검"}))
+        self.assertTrue(self.state["ended"])                             # 세션은 명령이 끝나면 닫는다
+        self.assertNotIn(SESSION, out + read(self.cfg))
+        for cmd in ("resume", "redeploy"):
+            self.secrets = [PW]
+            self.assertEqual(self.run_cli(cmd, "shop")[0], 0)
+            self.assertEqual(self.posts(f"/stacks/{cmd}")[0]["body"], {"name": "shop"})
+        self.assertEqual(self.run_cli("pause", "Bad/Name")[0], 1)
+
+    def test_session_is_closed_when_the_request_is_refused(self):
+        self.enrolled()
+        self.state["forbidden"] = True
+        self.secrets = [PW]
+        code, _, err = self.run_cli("redeploy", "shop")
+        self.assertEqual(code, 1)
+        self.assertIn("할 수 없는 일", err)
+        self.assertTrue(self.state["ended"])
+        self.state.update(forbidden=False, otp_setup=True, ended=False)  # OTP 필수 서버의 OTP 없는 계정: 요청을 보내지 않는다
+        self.secrets = [PW]
+        before = len(self.posts("/stacks/redeploy"))
+        code, _, err = self.run_cli("redeploy", "shop")
+        self.assertEqual(code, 1)
+        self.assertIn("OTP", err)
+        self.assertEqual(len(self.posts("/stacks/redeploy")), before)
+        self.assertTrue(self.state["ended"])
+        self.state["locked"] = True
+        self.secrets = [PW]
+        code, _, err = self.run_cli("redeploy", "shop")
+        self.assertIn("20분", err)
+
+    def test_approve(self):
+        self.enrolled()
+        code, _, err = self.run_cli("approve", "shop", "--yes")          # 기다리는 커밋이 없으면 로그인도 하지 않는다
+        self.assertEqual(code, 1)
+        self.assertEqual(self.posts("/session"), [])
+        st = self.state["status"]["stacks"][0]
+        st.update(name="shop", state="waiting_approval", github_tip=SHA,
+                  approval={"required": True, "state": "pending", "commit": SHA, "since": "2026-12-19T06:00:00Z",
+                            "by": None, "approvers": None})
+        self.answers, self.secrets = ["n"], []
+        self.assertEqual(self.run_cli("approve", "shop")[0], 1)          # 되물어서 아니라고 하면 보내지 않는다
+        self.assertEqual(self.posts("/session"), [])
+        self.answers, self.secrets = ["y"], [PW]
+        code, out, err = self.run_cli("approve", "shop")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(SHA[:12], out)
+        self.assertIn("서명: 확인됨 (alice)", out)
+        self.assertEqual(self.posts("/deploys/approve")[0]["body"], {"name": "shop", "commit": SHA, "action": "approve"})
+        self.secrets = [PW]
+        self.assertEqual(self.run_cli("reject", "shop", "-y")[0], 0)
+        self.assertEqual(self.posts("/deploys/approve")[1]["body"]["action"], "reject")
+        self.assertEqual(self.run_cli("approve", "nope", "-y")[0], 1)
+
+    def test_git_config_only_prints(self):
+        self.enrolled()
+        code, out, _ = self.run_cli("git-config")
+        self.assertEqual(code, 0)
+        self.assertIn("gpg.format ssh", out)
+        self.assertIn(self.pub, out)
+
+
+if __name__ == "__main__":
+    unittest.main()

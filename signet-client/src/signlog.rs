@@ -8,13 +8,32 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
-/// git 이 넘긴 인자에서 서명 요청을 읽는다: `-Y sign -n git -f <키> [-U] <파일>`.
-#[derive(Debug, PartialEq)]
+/// git 이 넘긴 인자에서 읽어 낸 서명 요청.
+///
+/// 받는 모양은 git 이 보내는 `-Y sign -n <용도> -f <키> [-U] <파일>` 하나뿐이다. 순서가 다르거나,
+/// 같은 옵션이 두 번 오거나, 다른 옵션이 섞인 요청은 서명 요청으로 보지 않는다. `ssh-keygen` 은 같은
+/// 옵션이 여러 번 오면 마지막 값을 쓰므로, 느슨하게 읽으면 앱이 본 값과 실제로 쓰이는 값이 달라질 수 있다
+/// (`-n git … -n signet-approve` 로 승인 서명을 꾸미는 길).
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignArgs {
     pub key: String,
     pub file: String,
     /// `-n` 의 값. git 은 늘 `git` 이다.
-    pub namespace: Option<String>,
+    pub namespace: String,
+    /// `-U`: `-f` 의 파일이 공개 키이고 개인 키는 ssh-agent 에 있다.
+    pub agent: bool,
+}
+
+impl SignArgs {
+    /// `file` 을 서명하는 `ssh-keygen` 인자. 받은 인자를 그대로 넘기지 않고, 읽어 낸 값으로 새로 만든다.
+    pub fn argv(&self, file: &str) -> Vec<String> {
+        let mut out: Vec<String> = ["-Y", "sign", "-n", &self.namespace, "-f", &self.key].map(str::to_string).into();
+        if self.agent {
+            out.push("-U".into());
+        }
+        out.push(file.to_string());
+        out
+    }
 }
 
 pub fn is_sign(args: &[String]) -> bool {
@@ -22,16 +41,17 @@ pub fn is_sign(args: &[String]) -> bool {
 }
 
 pub fn parse_sign_args(args: &[String]) -> Option<SignArgs> {
-    if !is_sign(args) {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (namespace, key, agent, file) = match a.as_slice() {
+        ["-Y", "sign", "-n", ns, "-f", key, file] => (*ns, *key, false, *file),
+        ["-Y", "sign", "-n", ns, "-f", key, "-U", file] => (*ns, *key, true, *file),
+        _ => return None,
+    };
+    // 값 자리에 옵션이 온 것(`-f -U buf` 등)은 받지 않는다.
+    if [namespace, key, file].iter().any(|v| v.is_empty() || v.starts_with('-')) || file == key {
         return None;
     }
-    let key = args.iter().position(|a| a == "-f").and_then(|i| args.get(i + 1))?.clone();
-    let file = args.last()?.clone();
-    if file.starts_with('-') || file == key {
-        return None;
-    }
-    let namespace = args.iter().position(|a| a == "-n").and_then(|i| args.get(i + 1)).cloned();
-    Some(SignArgs { key, file, namespace })
+    Some(SignArgs { key: key.into(), file: file.into(), namespace: namespace.into(), agent })
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
@@ -177,16 +197,46 @@ mod tests {
     #[test]
     fn sign_args() {
         let a = v(&["-Y", "sign", "-n", "git", "-f", "C:/k/git_signing.pub", r"C:\Temp/.git_signing_buffer_tmpX"]);
+        let sa = parse_sign_args(&a).unwrap();
         assert_eq!(
-            parse_sign_args(&a),
-            Some(SignArgs { key: "C:/k/git_signing.pub".into(), file: r"C:\Temp/.git_signing_buffer_tmpX".into(), namespace: Some("git".into()) })
+            sa,
+            SignArgs { key: "C:/k/git_signing.pub".into(), file: r"C:\Temp/.git_signing_buffer_tmpX".into(), namespace: "git".into(), agent: false }
         );
+        assert_eq!(sa.argv(&sa.file), a);
         let u = v(&["-Y", "sign", "-n", "git", "-f", "k.pub", "-U", "buf"]);
-        assert_eq!(parse_sign_args(&u).unwrap().file, "buf");
+        let su = parse_sign_args(&u).unwrap();
+        assert!(su.agent);
+        assert_eq!(su.file, "buf");
+        assert_eq!(su.argv("copy"), v(&["-Y", "sign", "-n", "git", "-f", "k.pub", "-U", "copy"]));
         let approve = v(&["-Y", "sign", "-n", "signet-approve", "-f", "k.pub", "buf"]);
-        assert_eq!(parse_sign_args(&approve).unwrap().namespace.as_deref(), Some("signet-approve"));
+        assert_eq!(parse_sign_args(&approve).unwrap().namespace, "signet-approve");
         assert!(parse_sign_args(&v(&["-Y", "verify", "-n", "git", "-f", "allowed", "-s", "sig"])).is_none());
         assert!(parse_sign_args(&v(&["-Y", "sign", "-n", "git", "-f", "k.pub"])).is_none());
+    }
+
+    /// git 이 보내는 모양이 아니면 서명 요청으로 보지 않는다. `ssh-keygen` 은 겹친 옵션의 마지막 값을 쓴다.
+    #[test]
+    fn sign_args_reject_other_shapes() {
+        for bad in [
+            // 용도를 두 번: 앱은 git 으로 보고 ssh-keygen 은 signet-approve 로 서명하게 하려는 것
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "-n", "signet-approve", "buf"][..],
+            &["-Y", "sign", "-n", "git", "-n", "signet-approve", "-f", "k.pub", "buf"],
+            // 키를 두 번
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "-f", "other", "buf"],
+            // 붙여 쓴 옵션, 다른 옵션, 순서가 다른 것
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "-nsignet-approve", "buf"],
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "-O", "hashalg=sha256", "buf"],
+            &["-Y", "sign", "-f", "k.pub", "-n", "git", "buf"],
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "-U", "-U", "buf"],
+            // 값 자리에 옵션
+            &["-Y", "sign", "-n", "git", "-f", "-U", "buf"],
+            &["-Y", "sign", "-n", "-f", "-f", "k.pub", "buf"],
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "-U"],
+            &["-Y", "sign", "-n", "git", "-f", "k.pub", "k.pub"],
+            &["-Y", "sign", "-n", "", "-f", "k.pub", "buf"],
+        ] {
+            assert!(parse_sign_args(&v(bad)).is_none(), "{bad:?}");
+        }
     }
 
     #[test]

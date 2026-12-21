@@ -1,4 +1,5 @@
 """서버 준비·스택 관리 명령 시험: 설정 고치기, 스택별 파일, add-stack/remove-stack, 허락 목록 제안."""
+import json
 import os
 import pwd
 import sys
@@ -60,6 +61,59 @@ class SetupTest(unittest.TestCase):
             f.write('repo = "me/old"\n')                     # 양쪽에 같은 이름
         with self.assertRaises(ValueError):
             c.load_config()
+
+    def test_stack_host(self):
+        """host 를 적은 스택은 그 호스트에서 읽는다. 적지 않으면 전처럼 GitHub 이다."""
+        os.makedirs(c.STACKS_D)
+
+        def load(extra, name="blog", repo="me/blog"):
+            with open(f"{c.STACKS_D}/{name}.toml", "w") as f:
+                f.write(f'repo = "{repo}"\ndeploy_dir = "/srv/{name}"\n{extra}')
+            return c.load_config()["stacks"][name]
+
+        self.assertEqual(c.git_url(load("")), "git@github.com:me/blog.git")
+        self.assertEqual(c.git_url(c.load_config()["stacks"]["old"]), "git@github.com:me/old.git")
+        st = load('host = "github.com"\n')
+        self.assertNotIn("host", st)
+        self.assertEqual(c.git_url(load('host = "git.example.com"\n')), "git@git.example.com:me/blog.git")
+        self.assertEqual(c.git_url(load('host = "git.example.com:2222"\n')), "ssh://git@git.example.com:2222/me/blog.git")
+        self.assertEqual(c.git_url(load('host = "10.0.0.5"\n')), "git@10.0.0.5:me/blog.git")
+        # 주소에 그대로 들어가는 값이다. 호스트 이름과 포트 말고는 받지 않는다(ssh 옵션으로 읽힐 값 포함)
+        for bad in ('"-oProxyCommand=x"', '"git.example.com/x"', '"a b"', '"GIT.example.com"', '"git.example.com:0"',
+                    '"git.example.com:70000"', '"git.example.com:22:22"', '"user@git.example.com"', '""', "5",
+                    '".example.com"', '"ex..com"'):
+            with self.assertRaises(ValueError, msg=bad):
+                load(f"host = {bad}\n")
+        with self.assertRaises(ValueError) as e:             # CI 기다리기는 GitHub 저장소에서만 된다
+            load('host = "git.example.com"\nci_workflow = "ci.yml"\n')
+        self.assertIn("ci_workflow", str(e.exception))
+        # 같은 이름의 저장소를 두 호스트에서 읽지 못한다(보관소와 배포 키가 저장소 이름으로 나뉜다)
+        load('host = "git.example.com"\n')
+        with self.assertRaises(ValueError):
+            load('branch = "dev"\n', name="blog2", repo="Me/Blog")
+        self.assertEqual(c.stack_host(load('branch = "dev"\nhost = "git.example.com"\n', name="blog2")), "git.example.com")
+        # 앱에서 추가한 스택은 host 를 정하지 못한다
+        with open(f"{c.STACKS_D}/app.json", "w") as f:
+            json.dump({"repo": "me/app", "branch": "main", "deploy_dir": "/srv/app", "host": "evil.example.com"}, f)
+        st = c.load_config()["stacks"]["app"]
+        self.assertNotIn("host", st)
+        self.assertEqual(c.git_url(st), "git@github.com:me/app.git")
+
+    def test_add_stack_on_other_host(self):
+        out = setup.add_stack(["wiki", "me/wiki", "--host", "git.example.com:2222"])
+        st = c.load_config()["stacks"]["wiki"]
+        self.assertEqual((st["host"], c.git_url(st)), ("git.example.com:2222", "ssh://git@git.example.com:2222/me/wiki.git"))
+        self.assertIn("ssh-keyscan -p 2222 git.example.com", out)
+        self.assertNotIn("github.com", out)
+        for argv in (["w2", "me/w2", "--host", "git.example.com", "--ci", "ci.yml"],       # CI 는 GitHub 에서만
+                     ["w3", "me/w3", "--host", "git.example.com/x"],
+                     ["w4", "me/wiki", "--branch", "dev"]):                                # 같은 저장소를 GitHub 에서
+            with self.assertRaises(setup.Fail, msg=argv):
+                setup.add_stack(argv)
+        self.assertNotIn("host", c.load_config()["stacks"].get("old", {}))
+        out = setup.add_stack(["w5", "me/w5", "--host", "github.com"])                     # GitHub 를 적은 것은 적지 않은 것과 같다
+        self.assertIn("https://github.com/me/w5/settings/keys/new", out)
+        self.assertNotIn("host", c.load_config()["stacks"]["w5"])
 
     def test_add_and_remove_stack(self):
         out = setup.add_stack(["blog", "me/blog", "--url", "https://blog.example.com", "--ci", "ci.yml"])

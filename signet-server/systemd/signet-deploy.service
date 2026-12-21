@@ -6,7 +6,9 @@ After=docker.service signet-verify.service
 Type=oneshot
 WorkingDirectory=/usr/local/lib/signet
 ExecStart=/usr/bin/python3 -I -B /usr/local/lib/signet/run.py deploy
-TimeoutStartSec=3000
+# 배포 절차 하나의 한도는 40분이다(deploy.py). 스택 여럿이 이어서 돌거나 함께 도는 동안에는 이 유닛이
+# 계속 살아 있으므로 넉넉히 둔다(함께 돌릴 때 새 일을 받는 창 60분 + 마지막 배포 40분 + 되돌림).
+TimeoutStartSec=7200
 KillMode=control-group
 ProtectSystem=full
 PrivateTmp=yes
