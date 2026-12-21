@@ -454,9 +454,46 @@ class AccountsTest(unittest.TestCase):
                 serve._web[k] = (time.time() - 1,) + serve._web[k][1:]
         self.assertEqual(self.web("GET", "/status", cookie=vc).status, 401)
 
-        # OTP 를 요구하는 서버: 켜지 않은 계정은 웹에 들어오지 못한다
+        # OTP 가 필수인 서버: 켜지 않은 계정은 로그인은 되지만 OTP 를 켜는 데 필요한 것만 쓸 수 있다
         serve.WEB["require_otp"] = True
-        self.assertEqual(self.web("POST", "/web/login", {"username": "vera", "password": PW}).json, {"error": "otp_setup_required"})
+        self.addCleanup(serve.WEB.update, require_otp=False)
+        lc = self.web_login("vera")[0]
+        me = self.web("GET", "/web/me", cookie=lc).json
+        self.assertEqual((me["otp_required"], me["otp"]), (True, False))
+        self.assertEqual(self.web("GET", "/status", cookie=lc).json, {"error": "otp_setup_required"})
+        self.assertEqual(self.web("POST", "/stacks/redeploy", {"name": "shop"}, cookie=lc).status, 403)
+        self.assertEqual(self.web("POST", "/web/otp", {"op": "begin", "current": PW}, cookie=lc).status, 200)
+        self.assertEqual(self.post("/session", {"username": "vera", "password": PW})[1], {"error": "otp_setup_required"})
+
+    def test_web_site_settings(self):
+        """설정 탭의 보안 항목: admin 이 바꾸고, 끄는 것은 OTP 로 로그인한 admin 만 한다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False, admin=True)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        enroll.ENROLL = f"{self.d}/enroll"
+        open(f"{self.d}/projects.toml", "w").write("[ops]\nweb = true\n")
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("boss", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        sec = a.new_secret()
+        admin.set_otp("boss", code=self.code(sec, -1), secret=sec)
+        rc, dc = self.web_login("root1")[0], self.web_login("dan")[0]
+        bc = self.web("POST", "/web/login", {"username": "boss", "password": PW, "otp": self.code(sec)}).headers["Set-Cookie"].split(";")[0]
+        put = lambda k, v, ck: self.web("POST", "/web/settings", {"key": k, "value": v}, cookie=ck)    # noqa: E731
+        self.assertEqual(self.web("GET", "/web/me", cookie=rc).json["settings"], {"signer_approval": True, "require_otp": False})
+        self.assertIsNone(self.web("GET", "/web/me", cookie=dc).json["settings"])
+        self.assertEqual(put("signer_approval", False, dc).status, 403)
+        self.assertEqual(put("signer_approval", False, rc).json, {"error": "otp_setup_required"})
+        self.assertEqual(put("nope", True, bc).status, 400)
+        self.assertEqual(put("signer_approval", False, bc).status, 202)
+        self.assertEqual(put("require_otp", True, rc).status, 202)          # 조이는 것은 OTP 없이도 된다
+        with open(f"{self.d}/enroll/x.json", "w") as f:                     # 창구를 건너뛴 요청: OTP 없는 admin 이 끈다
+            json.dump({"action": "web_admin", "op": "setting", "key": "require_otp", "value": False, "account": "root1", "otp": True}, f)
+        os.chmod(f.name, 0o640)
+        enroll.main()
+        self.assertEqual(a.site_settings(self.d), {"signer_requires": "otp", "require_otp": True})
+        self.assertEqual(self.web("GET", "/web/me", cookie=bc).json["settings"], {"signer_approval": False, "require_otp": True})
+        self.assertEqual(self.web("GET", "/status", cookie=rc).json, {"error": "otp_setup_required"})
 
     def test_web_admin(self):
         """웹 화면의 관리: 창구는 세션·역할·형식만 보고 내려놓고, root 부품이 다시 검사해 반영한다."""
@@ -678,7 +715,7 @@ class AccountsTest(unittest.TestCase):
         self.assertIn(key, open(enroll.ALLOWED).read())
         ev = [json.loads(line) for line in open(c.EVENTS)]
         self.assertEqual(ev[-1]["type"], "signer_added")
-        self.assertIn("승인 계정 boss", ev[-1]["detail"])
+        self.assertIn("boss 계정이 승인했습니다", ev[-1]["detail"])
 
         # 거부는 OTP 없이도 된다(키가 늘지 않는다)
         enroll.apply({"principal": "pc3", "key_type": "ssh-ed25519", "key": key[:-3] + "CCC", "token_sha256": "f" * 64,
@@ -687,6 +724,25 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web("POST", "/web/signers/approve", {"action": "reject", "fingerprint": fp3}, cookie=rc).status, 202)
         enroll.main()
         self.assertEqual(enroll.pending(), [])
+
+    def test_device_name_check(self):
+        """등록 전에 기기 이름이 쓰이는지 묻는다. 비밀번호만 보고, OTP 코드를 쓰지 않는다."""
+        import hashlib
+        admin.add_account("alice", PW)
+        admin.add_account("vic", PW, role="viewer")
+        sec = a.new_secret()
+        admin.set_otp("alice", code=self.code(sec, -1), secret=sec)
+        with open(serve.TOKENS, "w") as f:
+            f.write(hashlib.sha256(b"x").hexdigest() + " pc1 alice\n")
+        c.write_json(f"{c.STATE}/signers.json", {"signers": [{"principal": "old-pc"}], "pending": [{"principal": "pc9"}]})
+        ask = lambda name, user="alice", pw=PW: self.post("/signers/check", {"username": user, "password": pw, "name": name})    # noqa: E731
+        self.assertEqual(ask("pc1"), (200, {"name": "pc1", "in_use": True, "pending": False, "same_key": False}))
+        self.assertEqual(ask("old-pc")[1]["in_use"], True)
+        self.assertEqual(ask("pc9")[1], {"name": "pc9", "in_use": False, "pending": True, "same_key": False})
+        self.assertEqual(ask("new-pc")[1]["in_use"], False)
+        self.assertEqual(ask("pc1", pw="wrong")[0], 401)
+        self.assertEqual(ask("pc1", user="vic")[0], 403)
+        self.assertEqual(ask("bad name")[0], 400)
 
     def test_web_otp_setup(self):
         """웹에서 자기 OTP 켜기: 비밀번호를 다시 묻고, 코드가 맞아야 저장한다. root 부품이 코드를 다시 맞춰 본다."""
@@ -704,6 +760,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(otp({"op": "begin", "current": "wrong"}).status, 403)
         got = otp({"op": "begin", "current": PW}).json
         self.assertTrue(a.SECRET_RE.match(got["secret"]) and got["uri"].startswith("otpauth://totp/Signet:vic?"))
+        self.assertEqual(len(got["qr"]), len(got["qr"][0]))
         bad = "000000" if self.code(got["secret"]) != "000000" else "111111"
         self.assertEqual(otp({"op": "confirm", "code": bad}).json, {"error": "otp_invalid"})
         self.assertEqual(otp({"op": "confirm", "code": self.code(got["secret"])}).status, 202)

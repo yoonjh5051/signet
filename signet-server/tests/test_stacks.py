@@ -113,7 +113,7 @@ class StacksTest(unittest.TestCase):
         with open(c.EVENTS) as f:
             ev = [json.loads(l) for l in f][-1]
         self.assertEqual((ev["type"], ev["account"], ev["ip"]), ("stack_added", "alice", "1.2.3.4"))
-        self.assertIn("계정 alice", ev["detail"])
+        self.assertIn("alice 계정이", ev["detail"])
         stacks.remove({"name": "app", "ip": "1.2.3.4", "account": "bad name!"})     # 형식이 틀린 이름은 싣지 않는다
         with open(c.EVENTS) as f:
             self.assertIsNone([json.loads(l) for l in f][-1].get("account"))

@@ -18,9 +18,9 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 
 # 창구가 받는 POST 경로(PREFIX 뒤). 창구와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
 OPS_PREFIX = "/ops/v1"
-OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
+OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
             "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout",
-            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove", "/web/signers/approve", "/web/otp")
+            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove", "/web/signers/approve", "/web/otp", "/web/settings")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -411,12 +411,12 @@ def gh_note(state):
                 return
             if state == "rejected":
                 emit("gh_token_rejected", "warning", "GitHub 토큰 거부됨",
-                     "만료 또는 폐기 · CI 를 기다리는 스택은 배포 보류")
+                     "토큰이 만료됐거나 폐기됐습니다. CI를 기다리는 스택은 새 토큰을 넣을 때까지 배포되지 않습니다.")
             elif state == "invalid":
                 emit("gh_token_rejected", "warning", "GitHub 토큰 형식 오류",
-                     "gh-token 파일에 토큰 한 줄만 있어야 함")
+                     "gh-token 파일에는 토큰 한 줄만 있어야 합니다.")
             elif was:
-                emit("gh_token_ok", "info", "GitHub 토큰 정상", "")
+                emit("gh_token_ok", "info", "GitHub 토큰 정상", "토큰이 다시 통합니다.")
             write_json(path, {"token": state, "since": now()}, 0o600)
     except OSError:
         return                # 기록할 수 없는 자리에서 불렸다. 조회 결과에는 영향을 주지 않는다
@@ -446,6 +446,16 @@ def ci_workflow_state(repo, workflow, sha):
     if run0.get("status") != "completed":
         return "pending"
     return "passed" if run0.get("conclusion") == "success" else "failed"
+
+
+def actor(by):
+    """알림 문장의 주어. by: "서버 명령" | "관리 화면" | "계정 alice" | 계정 이름 | None"""
+    by = str(by or "").strip()
+    if by in ("", "?", "서버 명령"):
+        return "서버에서"
+    if by == "관리 화면":
+        return "관리 화면에서"
+    return (by[3:] if by.startswith("계정 ") else by) + " 계정이"
 
 
 def event_no(v):

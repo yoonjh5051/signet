@@ -314,6 +314,20 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 - 비밀번호·OTP 는 앱이 저장하지 않는다. 요청을 보내고 바로 메모리에서 지운다.
 - **OTP 등록·비밀번호 변경은 앱에서 하지 않는다.** 서버 관리자가 `signet set-otp <이름>`·`signet set-password <이름>` 으로 하거나, 그 서버가 따로 둔 관리 화면에서 한다. OTP 는 선택이다(v0.7).
 
+### 5.1 `POST /signers/check` — 기기 이름이 쓰이는지 (v0.11)
+
+등록 요청을 보내기 전에 묻는다. 같은 이름의 기기가 있으면 등록이 허락될 때 그 기기의 조회 토큰이 바뀌므로, 앱은 덮어쓸지 먼저 묻는다.
+
+요청 `{"username", "password", "name", "public_key"?}`. 비밀번호만 본다. OTP 코드는 한 번만 쓸 수 있어서 여기서 받지 않는다(바로 이어지는 등록에 써야 한다). 틀린 시도는 로그인과 같이 센다.
+
+응답 `200 {"name", "in_use", "pending", "same_key"}`
+
+- `in_use`: 그 이름의 기기(조회 토큰)나 서명 키가 이미 있다. 등록하면 기존 기기는 다시 등록해야 한다
+- `pending`: 그 이름으로 승인을 기다리는 키가 있다
+- `same_key`: 보낸 `public_key` 가 이미 허용된 키다(토큰만 다시 받는 등록이다. 덮어쓰기를 물을 필요가 없다)
+
+오류: `401 invalid_credentials`, `403 forbidden`(viewer), `400 invalid_name`, `429 rate_limited`. 옛 서버는 `404` 다(그때는 묻지 않고 등록하고 응답의 `replaces` 를 본다).
+
 ## 6. 스택 추가·제외
 
 자동 배포 대상(스택)을 늘리거나 뺀다. 순서는 **로그인 → 저장소 고르기 → 브랜치 고르기 → 등록**이다.
@@ -532,7 +546,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
   - `GET /web/accounts` → `{"accounts": [{"name", "role", "otp", "created_at", "me"}], "max"}`
   - `POST /web/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove", "name", "password"?, "role"?}`. 자기 계정의 `role`·`remove` 는 `400 self`, 비밀번호가 10자 미만이면 `400 weak_password`
   - `POST /web/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다
-  - `POST /web/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri"}`(키는 10분 동안 창구의 메모리에만 있다), `{"op": "confirm", "code"}` → 코드가 맞으면 `202`, 틀리면 `400 otp_invalid`(5번까지). 이미 켠 계정은 OTP 로 로그인한 세션에서만 다시 시작할 수 있다(`403 otp_setup_required`). `GET /web/me` 에 `otp_set`(계정에 OTP 가 있는가)이 온다. `otp` 는 지금처럼 이 세션이 OTP 로 로그인했는가다
+  - `POST /web/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(키는 10분 동안 창구의 메모리에만 있다), `{"op": "confirm", "code"}` → 코드가 맞으면 `202`, 틀리면 `400 otp_invalid`(5번까지). 이미 켠 계정은 OTP 로 로그인한 세션에서만 다시 시작할 수 있다(`403 otp_setup_required`). `GET /web/me` 에 `otp_set`(계정에 OTP 가 있는가)이 온다. `otp` 는 지금처럼 이 세션이 OTP 로 로그인했는가다
   - `POST /web/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. 사건 `gh_token_changed`·`owners_changed`(warning)
   - `POST /web/signers/remove` `{"name"}`
   - `POST /web/signers/approve` `{"action": "approve"|"reject", "fingerprint"}` — 대기 중인 키. 승인은 OTP 를 켠 `admin` 이 OTP 로 로그인한 세션에서만 받는다(아니면 `403 otp_setup_required`). root 부품도 같은 조건을 다시 본다. 사건: `signer_added`, 거부는 `signer_declined`(warning)
@@ -622,4 +636,8 @@ v0.11: 형식은 더하기만 했다.
 - `POST /signers` 응답에 `replaces`(5절). `GET /signers` 의 `pending[]` 에 `account`·`ip`·`replaces`. 사건 `signer_pending` 에 `replaces: true`, `signer_added` 에 `replaced: true` 가 붙을 수 있다(같은 이름의 기존 기기는 조회가 끊긴다).
 - 계정별 저장소 범위. 범위를 정한 계정(웹 세션, 그 계정으로 등록한 기기의 조회 토큰)에는 `/status` 의 `stacks`, `/deploys`, `/events`, `/repos` 가 그 저장소 것만 온다. 범위 밖 스택에 보낸 요청은 `403 forbidden` 이다.
 - `admin` 이 아닌 계정에는 계정·로그인·GitHub 토큰·SSH 차단·외부 알림 사건이 오지 않고, 사건의 `ip` 가 빠진다. 계정이 적혀 있지 않은 예전 조회 토큰은 그대로 전부 받는다.
-- 사건의 `title`·`detail` 을 짧게 고쳤다. 서버 명령을 적지 않는다. 분기는 지금처럼 `type` 으로 한다.
+- 사건의 `detail` 을 사람이 읽는 문장으로 고쳤다(예: `alice 계정이 OTP 없이 요청했습니다. 지문은 SHA256:…입니다.`). `title` 은 짧은 표기 그대로다. 서버 명령과 주소를 적지 않는다. 분기는 지금처럼 `type` 으로 한다.
+- `POST /signers/check` 추가(5.1). OTP 켜기 응답에 `qr`(0/1 문자열의 줄들)이 온다.
+- 새 서명 키는 기본으로 전부 승인을 기다린다(`"approval": "pending"`). 서버가 `signer_requires = "otp"` 일 때만 OTP 를 확인한 요청이 바로 등록된다.
+- OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다. 앱은 "웹 화면에서 OTP를 설정하세요"로 안내한다. 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
+- `POST /web/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`(admin). 끄는 것은 OTP 로 로그인한 세션만(`403 otp_setup_required`). 사건 `settings_changed`. `/web/me` 의 `settings` 로 지금 값을 준다.

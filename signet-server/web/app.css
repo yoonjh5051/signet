@@ -203,3 +203,7 @@ td .inline { flex-wrap: wrap; justify-content: flex-end; white-space: normal; }
   .inline input { width: 150px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+.qr { display: block; width: 196px; height: 196px; margin: 0 0 12px; border-radius: 6px; }
+.who .me { background: none; border: 0; padding: 4px 6px; border-radius: 6px; color: var(--text-2); font: inherit; cursor: pointer; }
+.who .me:hover, .who .me.on { background: var(--sunken); }
+.check.setting { display: flex; padding: 6px 0; }

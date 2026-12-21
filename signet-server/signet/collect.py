@@ -212,7 +212,7 @@ def stacks(cfg, prev):
                     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 os.chmod(f"{c.STATE}/deploys.jsonl", 0o640)
             c.emit("deploy_observed", "info", f"{name} 배포 감지",
-                   f"{old['deployed_commit'][:7]} → {deployed[:7]}", stack=name, commit=deployed)
+                   f"배포본이 바뀌었습니다({old['deployed_commit'][:7]} → {deployed[:7]}).", stack=name, commit=deployed)
         in_sync = bool(tip and deployed and tip == deployed)
         res.append({
             "name": name, "repo": st["repo"], "branch": st["branch"],
@@ -269,12 +269,12 @@ def notify_note():
     was = c.cache_get("notify_ok", 10 ** 9)[0]
     if was is not None and was != h["ok"]:
         if h["ok"]:
-            c.emit("notify_ok", "info", "외부 알림 복구", "")
+            c.emit("notify_ok", "info", "외부 알림 복구", "알림이 다시 나갑니다.")
         else:
             c.emit("notify_failed", "warning", "외부 알림 실패",
-                   f"{h.get('error') or '?'}")
+                   f"알림을 보내지 못했습니다({h.get('error') or '?'}).")
     elif was is None and not h["ok"]:
-        c.emit("notify_failed", "warning", "외부 알림 실패", f"{h.get('error') or '?'}")
+        c.emit("notify_failed", "warning", "외부 알림 실패", f"알림을 보내지 못했습니다({h.get('error') or '?'}).")
     c.cache_put("notify_ok", h["ok"])
     return {"ok": h["ok"], "last_sent_at": h.get("last_sent_at"), "since": h.get("since")}
 
@@ -326,13 +326,14 @@ def main():
         pu, nu = (prev.get("host") or {}).get("ups") or {}, st["host"]["ups"] or {}
         if nu.get("status") == "on_battery" and pu.get("status") != "on_battery":
             c.emit("ups_on_battery", "critical", "UPS 배터리 전환",
-                   f"잔량 {nu.get('charge_pct')}% · 예상 {nu.get('runtime_s')}초")
+                   f"배터리 잔량은 {nu.get('charge_pct')}%입니다."
+                   + (f" 약 {nu['runtime_s'] // 60}분 버틸 수 있습니다." if isinstance(nu.get("runtime_s"), int) else ""))
         if nu.get("status") == "online" and pu.get("status") == "on_battery":
-            c.emit("ups_restored", "info", "전원 복구", f"잔량 {nu.get('charge_pct')}%")
+            c.emit("ups_restored", "info", "전원 복구", f"배터리 잔량은 {nu.get('charge_pct')}%입니다.")
 
         pb = set((prev.get("host") or {}).get("ssh_banned") or [])
         for ip in sorted(set(st["host"]["ssh_banned"]) - pb):
-            c.emit("ssh_ban", "warning", "SSH 접근 차단", ip, ip=ip)
+            c.emit("ssh_ban", "warning", "SSH 접근 차단", f"{ip}에서 온 접속을 차단했습니다.", ip=ip)
 
         if st["host"]["reboot_required"] and not (prev.get("host") or {}).get("reboot_required"):
             c.emit("reboot_required", "info", "재부팅 필요", "")
@@ -341,9 +342,9 @@ def main():
             ob = (prev.get("backups") or {}).get(name) or {}
             if b["last_result"] != "ok" and ob.get("last_result") == "ok":
                 c.emit("backup_failed", "warning", f"백업 지연: {name}",
-                       f"마지막 성공 {b['last_ok_at']}", backup=name)
+                       f"마지막으로 성공한 백업은 {b['last_ok_at']}입니다.", backup=name)
             if b["last_ok_at"] and b["last_ok_at"] != ob.get("last_ok_at") and ob:
-                c.emit("backup_ok", "info", f"백업 완료: {name}", b["last_ok_at"], backup=name)
+                c.emit("backup_ok", "info", f"백업 완료: {name}", f"{b['last_ok_at']}에 끝났습니다.", backup=name)
 
         ce = st["host"]["cert_expires_at"]
         if ce:
@@ -351,7 +352,7 @@ def main():
                     - datetime.now(timezone.utc)).days
             v, fresh = c.cache_get("cert_warned", 86400)
             if days < 14 and not fresh:
-                c.emit("cert_expiring", "warning", "인증서 만료 임박", f"{days}일 남음")
+                c.emit("cert_expiring", "warning", "인증서 만료 임박", f"{days}일 남았습니다.")
                 c.cache_put("cert_warned", True)
 
         # ── 하루 한 번 요약 (07:00 KST 이후 첫 실행) ──
@@ -359,13 +360,13 @@ def main():
         v, _ = c.cache_get("daily", 10 ** 9)
         if datetime.now(KST).hour >= 7 and v != today:
             n = st["containers"] or {}
-            parts = [f"컨테이너 {n.get('running')}/{n.get('total')}"]
-            parts += [f"백업 {k}: {b['last_result']}" for k, b in st["backups"].items()]
+            parts = [f"컨테이너 {n.get('total')}개 중 {n.get('running')}개가 실행 중입니다."]
+            parts += [f"{k} 백업은 {'정상입니다' if b['last_result'] == 'ok' else '확인이 필요합니다'}." for k, b in st["backups"].items()]
             u = st["host"]["updates"] or {}
-            parts.append(f"보안 업데이트 {u.get('security')}건")
+            parts.append(f"보안 업데이트가 {u.get('security')}건 있습니다." if u.get("security") else "보안 업데이트는 없습니다.")
             if st["host"]["reboot_required"]:
-                parts.append("재부팅 필요")
-            c.emit("daily_summary", "info", f"일일 요약 {today}", " · ".join(parts))
+                parts.append("재부팅이 필요합니다.")
+            c.emit("daily_summary", "info", f"일일 요약 {today}", " ".join(parts))
             c.cache_put("daily", today)
 
     sg = signers()

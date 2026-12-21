@@ -105,7 +105,7 @@ def confirm_account(name, path=None):
     if not acc[name].pop("unconfirmed", None):
         return f"{name} 계정은 이미 확인돼 있습니다."
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"계정 확인: {name}", CLI, account=name)
+    c.emit("account_changed", "warning", f"계정 확인: {name}", "서버에서 확인했습니다.", account=name)
     return f"{name} 계정을 확인했습니다. 이제 이 계정으로 등록하는 서명 키는 OTP 를 확인하면 바로 허락됩니다."
 
 
@@ -131,7 +131,7 @@ def set_role(name, role, path=None, by=CLI, ask=None):
     acc[name]["role"] = role
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"역할 변경: {name}", f"{old} → {role} · {by}",
+    c.emit("account_changed", "warning", f"역할 변경: {name}", f"{c.actor(by)} 역할을 바꿨습니다({old} → {role}).",
            account=name, role=role)
     return f"{name} 계정의 역할을 {role} 로 바꿨습니다. 로그인해 있던 세션에도 바로 반영됩니다."
 
@@ -150,7 +150,7 @@ def set_repos(name, repos, path=None, by=CLI):
         acc[name]["repos"] = repos
     _commit(acc, path)
     what = "전체" if repos is None else (", ".join(repos) or "없음")
-    c.emit("account_changed", "warning", f"저장소 범위 변경: {name}", f"{what[:160]} · {by}", account=name)
+    c.emit("account_changed", "warning", f"저장소 범위 변경: {name}", f"{c.actor(by)} 보이는 저장소를 바꿨습니다({what[:160]}).", account=name)
     return f"{name} 계정에 보이는 저장소: {what}"
 
 
@@ -169,7 +169,7 @@ def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
     acc[name] = {"pw": pw, "otp": None, "role": role, "created_at": c.now()}
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_added", "critical", f"새 계정: {name}", f"역할 {role} · {by}",
+    c.emit("account_added", "critical", f"새 계정: {name}", f"{c.actor(by)} 만들었습니다. 역할은 {role}입니다.",
            account=name, role=role)
     return f"{name} 계정을 만들었습니다 (역할 {role}).\nOTP 를 켜려면: signet set-otp {name}"
 
@@ -180,7 +180,7 @@ def passwd(name, password=None, path=None, pw=None, by=CLI):
     acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", by, account=name)
+    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{c.actor(by)} 비밀번호를 바꿨습니다.", account=name)
     return f"{name} 계정의 비밀번호를 바꿨습니다."
 
 
@@ -204,7 +204,7 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
     if by == CLI or by == WEB:      # 웹에서 자기 OTP 를 켠 것은 확인 표시를 건드리지 않는다
         _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 켜짐: {name}", by, account=name)
+    c.emit("account_changed", "warning", f"OTP 켜짐: {name}", f"{c.actor(by)} OTP를 켰습니다.", account=name)
     return f"{name} 계정의 OTP 를 켰습니다."
 
 
@@ -214,7 +214,7 @@ def clear_otp(name, path=None, by=CLI):
     acc[name]["otp"] = None
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 꺼짐: {name}", by, account=name)
+    c.emit("account_changed", "warning", f"OTP 꺼짐: {name}", f"{c.actor(by)} OTP를 껐습니다.", account=name)
     return f"{name} 계정의 OTP 를 껐습니다. 이제 비밀번호만으로 로그인됩니다."
 
 
@@ -223,7 +223,7 @@ def remove_account(name, path=None, by=CLI):
     _need(acc, name)
     del acc[name]
     _commit(acc, path)
-    c.emit("account_removed", "warning", f"계정 삭제: {name}", by, account=name)
+    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{c.actor(by)} 계정을 삭제했습니다.", account=name)
     return f"{name} 계정을 삭제했습니다." + ("" if acc else "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다.")
 
 

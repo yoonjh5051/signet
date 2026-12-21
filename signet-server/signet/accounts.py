@@ -195,12 +195,33 @@ def settings(etc="/etc/signet"):
     except (OSError, ValueError):
         acc = None
     acc = acc if isinstance(acc, dict) else {}
-    return {"signer_requires": "approve" if acc.get("signer_requires") == "approve" else "otp",
+    site = site_settings(etc)
+    # 새 서명 키: 기본은 전부 승인을 받는다. "otp" 로 두면 OTP 를 확인한 요청은 바로 허락한다.
+    # 웹 설정에서 고른 값(settings.json)이 projects.toml 보다 먼저다.
+    req = site.get("signer_requires") or acc.get("signer_requires")
+    return {"signer_requires": "otp" if req == "otp" else "approve",
+            "require_otp": site.get("require_otp"),
             "web_requests": acc.get("web_requests") is True,
             # 새 계정의 역할. 적지 않으면 admin(지금까지와 같다)
             "default_role": acc.get("default_role") if acc.get("default_role") in ROLES else "admin",
             # 관리 화면의 요청이 역할을 정하거나 바꿀 수 있는가. 기본은 못 한다
             "web_roles": acc.get("web_roles") is True}
+
+
+def site_settings(etc="/etc/signet"):
+    """웹 설정 탭에서 고른 값(root 부품이 settings.json 에 쓴다). 아는 키와 값만 읽는다."""
+    try:
+        with open(f"{etc}/settings.json", encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    if isinstance(d, dict):
+        if d.get("signer_requires") in ("approve", "otp"):
+            out["signer_requires"] = d["signer_requires"]
+        if isinstance(d.get("require_otp"), bool):
+            out["require_otp"] = d["require_otp"]
+    return out
 
 
 def signer_wait(otp_ok, rec, requires):

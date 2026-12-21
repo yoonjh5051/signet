@@ -316,7 +316,7 @@ def add_stack(argv):
     except Exception as e:
         os.unlink(path)
         raise Fail(f"설정을 읽지 못해 되돌렸습니다: {e}") from None
-    c.emit("stack_added", "critical", f"{a.name} 스택 추가", f"{a.repo}@{a.branch} → {dd} · 서버 명령",
+    c.emit("stack_added", "critical", f"{a.name} 스택 추가", f"서버에서 {a.repo}의 {a.branch} 브랜치를 추가했습니다.",
            stack=a.name, repo=a.repo, ip="local", deploy_key=pub)
     steps = [f"1. GitHub 에 배포 키를 등록합니다(읽기 전용, 'Allow write access' 는 끕니다).\n"
              f"   https://github.com/{a.repo}/settings/keys/new\n   {pub}",
@@ -348,7 +348,7 @@ def remove_stack(argv):
     else:
         raise Fail(f"{name} 은 {c.ETC}/projects.toml 에 적혀 있습니다. 그 파일에서 [stacks.{name}] 을 지워 주세요.")
     c.emit("stack_removed", "critical", f"{name} 스택 제외",
-           f"{st['repo']}@{st['branch']} · 폴더·컨테이너 유지 · 서버 명령",
+           "서버에서 자동 배포에서 뺐습니다. 폴더와 컨테이너는 그대로입니다.",
            stack=name, repo=st["repo"], ip="local")
     return f"스택 {name} 을 뺐습니다. {how}\n폴더 {st.get('deploy_dir')} 와 컨테이너는 그대로입니다."
 

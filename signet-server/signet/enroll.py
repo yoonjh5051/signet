@@ -37,7 +37,7 @@ def read_request(path):
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
-            raise ValueError("요청 파일이 올바르지 않다")
+            raise ValueError("요청 파일을 읽을 수 없습니다.")
         return json.loads(f.read().decode("utf-8"))
 
 
@@ -61,7 +61,7 @@ def fingerprint(ktype, key):
                        input=f"{ktype} {key}\n", timeout=10)
     parts = out.split()
     if rc != 0 or len(parts) < 2 or not parts[1].startswith("SHA256:"):
-        raise ValueError("ssh-keygen 이 키를 읽지 못했다")
+        raise ValueError("키를 읽을 수 없습니다.")
     return parts[1]
 
 
@@ -103,7 +103,7 @@ def _allow(name, ktype, key):
     lines = _lines(ALLOWED)
     cap = c.limits()["signers"]
     if len(_active(lines)) >= cap:
-        raise ValueError(f"허용 키가 이미 {cap}개다 (늘리려면 [limits] signers)")
+        raise ValueError(f"허용 키가 이미 {cap}개라서 더 등록할 수 없습니다.")
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
     lines.append(f'{name} namespaces="git" {ktype} {key} signet:{name} {c.now()[:10]}\n')
@@ -146,26 +146,24 @@ def apply(req):
     name, ktype, key = req.get("principal"), req.get("key_type"), req.get("key")
     tok = req.get("token_sha256")
     if not (isinstance(name, str) and NAME_RE.match(name)):
-        raise ValueError("이름이 올바르지 않다")
+        raise ValueError("이름 형식이 올바르지 않습니다.")
     if ktype not in KEY_TYPES or not (isinstance(key, str) and KEY_RE.match(key)):
-        raise ValueError("키가 올바르지 않다")
+        raise ValueError("키 형식이 올바르지 않습니다.")
     if not (isinstance(tok, str) and HEX64.match(tok)):
-        raise ValueError("토큰 해시가 올바르지 않다")
+        raise ValueError("토큰 형식이 올바르지 않습니다.")
     ip = req.get("ip") if isinstance(req.get("ip"), str) and IP_RE.match(req["ip"]) else "?"
     fp = fingerprint(ktype, key)
     if is_revoked(key):
-        raise ValueError(f"폐기한 키다: {fp}")
+        raise ValueError(f"폐기한 키라서 등록할 수 없습니다. 지문은 {fp}입니다.")
 
     who = req.get("account") if isinstance(req.get("account"), str) and NAME_RE.match(req["account"]) else None
-    otp = "OTP 확인됨" if req.get("otp") is True else "OTP 없이"
-    if who:
-        otp += f" · 계정 {who}"
+    asked = c.actor(who) if who else "알 수 없는 계정이"
     known = any(len(l.split()) >= 4 and key in l.split() for l in _active(_lines(ALLOWED)))
     if known:
         _set_token(name, tok, who)
         publish()
         c.emit("signer_token_renewed", "warning", f"조회 토큰 재발급: {name}",
-               f"{fp} · {otp}", principal=name, fingerprint=fp, ip=ip, account=who)
+               f"{asked} 조회 토큰을 다시 받았습니다. 지문은 {fp}입니다.", principal=name, fingerprint=fp, ip=ip, account=who)
         return
 
     why = accts.signer_wait(req.get("otp") is True, (accts.load().get(who) or {}) if who else {},
@@ -177,19 +175,19 @@ def apply(req):
         _set_token(name, tok, who)
         publish()
         c.emit("signer_added", "critical", f"서명 키 등록: {name}",
-               f"{fp} · {otp}" + (DUP_DONE if dup else ""), principal=name, fingerprint=fp, ip=ip,
+               f"{asked} 등록했습니다. 지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=name, fingerprint=fp, ip=ip,
                account=who, replaced=dup or None)
         return
     items = [p for p in pending() if p.get("key") != key]
     cap = c.limits()["pending_signers"]
     if len(items) >= cap:
-        raise ValueError(f"승인을 기다리는 키가 이미 {cap}개다")
+        raise ValueError(f"승인을 기다리는 키가 이미 {cap}개 있습니다.")
     items.append({"principal": name, "key_type": ktype, "key": key, "fingerprint": fp,
                   "token_sha256": tok, "account": who, "ip": ip, "at": c.now()})
     _save_pending(items)
     publish()
     c.emit("signer_pending", "critical", f"서명 키 승인 대기: {name}",
-           f"{fp} · {otp}" + (DUP_WARN if dup else ""),
+           f"{asked} 요청했습니다. 지문은 {fp}입니다." + (DUP_WARN if dup else ""),
            principal=name, fingerprint=fp, ip=ip, account=who, replaces=dup or None)
 
 
@@ -197,8 +195,8 @@ def _match(item_name, item_fp, who):
     return who == item_name or who == item_fp
 
 
-DUP_WARN = " · 같은 이름의 기기 있음: 승인하면 기존 기기는 조회 끊김"
-DUP_DONE = " · 같은 이름의 기존 기기는 조회 끊김"
+DUP_WARN = " 같은 이름의 기기가 이미 있어서, 승인하면 그 기기는 다시 등록해야 합니다."
+DUP_DONE = " 같은 이름을 쓰던 기존 기기는 다시 등록해야 합니다."
 
 
 def reject(fp, by):
@@ -206,10 +204,10 @@ def reject(fp, by):
     items = pending()
     hit = [p for p in items if p.get("fingerprint") == fp]
     if not hit:
-        raise ValueError("승인을 기다리는 키가 없음")
+        raise ValueError("승인을 기다리는 키가 없습니다.")
     _save_pending([p for p in items if p not in hit])
     publish()
-    c.emit("signer_declined", "warning", f"서명 키 요청 거부: {hit[0].get('principal')}", f"{fp} · {by}",
+    c.emit("signer_declined", "warning", f"서명 키 요청 거부: {hit[0].get('principal')}", f"{c.actor(by)} 요청을 거부했습니다. 지문은 {fp}입니다.",
            principal=hit[0].get("principal"), fingerprint=fp)
     return "요청 거부"
 
@@ -236,7 +234,7 @@ def approve(who, by="서버 명령"):
     _save_pending([x for x in items if x is not p])
     publish()
     c.emit("signer_added", "critical", f"서명 키 등록: {p['principal']}",
-           f"{fp} · 승인 {by}" + (DUP_DONE if dup else ""), principal=p["principal"], fingerprint=fp,
+           f"{c.actor(by)} 승인했습니다. 지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=p["principal"], fingerprint=fp,
            replaced=dup or None)
     return (f"{p['principal']} ({fp}) 키를 허락했습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
             + (f"\n같은 이름({p['principal']})의 기존 기기는 조회 토큰이 바뀌어 다시 등록해야 합니다." if dup else ""))
@@ -273,7 +271,7 @@ def remove_signer(who):
             if not any((_key_of(l) or [None])[0] == k[0] for l in _active(keep)):
                 _set_token(k[0], None)        # 같은 이름의 다른 키가 남아 있지 않으면 조회 토큰도 뺀다
             c.emit("signer_removed", "critical", f"서명 키 폐기: {k[0]}",
-                   f"{fp} · 이 키로 서명한 커밋은 배포 안 됨",
+                   f"이 키로 서명한 커밋은 더 배포되지 않습니다. 지문은 {fp}입니다.",
                    principal=k[0], fingerprint=fp)
             out.append(f"{k[0]} ({fp}) 키를 폐기했습니다.")
     if drop_p:
@@ -287,7 +285,7 @@ def revoke_token(device):
     if not any(len(l.split()) >= 2 and l.split()[1] == device for l in _lines(TOKENS)):
         raise ValueError(f"그런 기기의 조회 토큰이 없습니다: {device}")
     _set_token(device, None)
-    c.emit("token_revoked", "warning", f"조회 토큰 폐기: {device}", "서버 명령", principal=device)
+    c.emit("token_revoked", "warning", f"조회 토큰 폐기: {device}", "서버에서 폐기했습니다. 그 기기는 다시 등록해야 합니다.", principal=device)
     return f"{device} 의 조회 토큰을 폐기했습니다. 그 기기의 앱은 다시 등록해야 합니다."
 
 
@@ -317,12 +315,12 @@ def auth_report(req):
     n = req.get("count") if isinstance(req.get("count"), int) and 0 < req["count"] < 10000 else "?"
     if kind == "login":
         c.emit("login_failed", "warning", "로그인 실패 반복",
-               f"{'계정 ' + who if who else '없는 계정'} · {ip} · 10분간 {n}회", account=who, ip=ip)
+               f"{ip}에서 {who + ' 계정' if who else '없는 계정'}으로 10분 동안 {n}번 틀렸습니다.", account=who, ip=ip)
     elif kind in ("otp", "otp_locked"):
         c.emit("otp_failed", "critical", f"OTP 실패: {who or '?'}" + (" (잠금)" if kind == "otp_locked" else ""),
-               f"비밀번호는 맞음 · {ip} · {n}회", account=who, ip=ip)
+               f"{ip}에서 비밀번호는 맞히고 OTP를 {n}번 틀렸습니다.", account=who, ip=ip)
     else:
-        raise ValueError("알 수 없는 알림")
+        raise ValueError("알 수 없는 알림입니다.")
 
 
 def account_requests():
@@ -373,13 +371,13 @@ def authorize(req, what):
     """
     who = req.get("account")
     if not (isinstance(who, str) and accts.NAME_RE.match(who)):
-        raise ValueError("계정을 알 수 없는 요청")
+        raise ValueError("계정을 알 수 없는 요청입니다.")
     rec = accts.load().get(who)
     if rec is None:
-        raise ValueError(f"없는 계정의 요청: {who}")
+        raise ValueError(f"{who} 계정이 없습니다.")
     role = accts.role_of(rec)
     if not accts.can(role, what):
-        raise ValueError(f"권한 없음: {who} 계정({role})은 이 일을 할 수 없음 (필요한 역할: {accts.NEEDS[what]} 이상)")
+        raise ValueError(f"{who} 계정({role})에는 권한이 없습니다. {accts.NEEDS[what]} 이상이어야 합니다.")
     return who
 
 
@@ -390,7 +388,7 @@ def in_scope(req):
     """그 계정에 보이는 저장소의 스택인가(admin 은 전부). 창구가 봤더라도 여기서 다시 본다."""
     st = c.load_config()["stacks"].get(req.get("name")) if isinstance(req.get("name"), str) else None
     if st and not accts.sees(accts.load().get(req.get("account")), st.get("repo")):
-        raise ValueError("권한 없음: 이 계정에 보이지 않는 저장소")
+        raise ValueError("이 계정에 허용되지 않은 저장소입니다.")
 
 
 def web_admin(req):
@@ -403,13 +401,13 @@ def web_admin(req):
     who = req.get("account")
     web_on, admin_on = c.web_opts()
     if not web_on:
-        raise ValueError("웹 화면 꺼짐")
+        raise ValueError("웹 화면이 꺼져 있습니다.")
     mine = op in ("passwd", "set_otp") and name == who      # 자기 비밀번호·OTP: 역할과 무관
     if not admin_on and not mine:
-        raise ValueError("웹 관리 꺼짐")
+        raise ValueError("웹 관리가 꺼져 있습니다.")
     if mine:
         if who not in accts.load():
-            raise ValueError(f"없는 계정의 요청: {who}")
+            raise ValueError(f"{who} 계정이 없습니다.")
     else:
         who = authorize(req, "accounts")
     by = f"계정 {who}"
@@ -421,50 +419,67 @@ def web_admin(req):
 
     if op == "set_otp":
         if name != who:
-            raise ValueError("OTP 는 자기 계정에만 켤 수 있음")
+            raise ValueError("OTP는 자기 계정에만 켤 수 있습니다.")
         # 창구가 코드를 확인했더라도 여기서 다시 맞춰 본다
         return admin.set_otp(name, code=req.get("code") if isinstance(req.get("code"), str) else "",
                              secret=req.get("secret") if isinstance(req.get("secret"), str) else "x", by=by)
     if op in ("add", "passwd"):
         if not accts.valid_pw_record(req.get("pw")):
-            raise ValueError("비밀번호 형식 오류")
+            raise ValueError("비밀번호 형식이 올바르지 않습니다.")
         pw = {k: req["pw"][k] for k in ("salt", "hash", "n", "r", "p")}
         if op == "add":
             return admin.add_account(name, pw=pw, by=by, role=req.get("role"))
         return admin.passwd(name, pw=pw, by=by)
     if op == "role":
         if name == who or (req.get("role") != "admin" and last_admin(name)):
-            raise ValueError("마지막 admin 계정의 역할은 바꿀 수 없음" if name != who else "자기 역할은 바꿀 수 없음")
+            raise ValueError("마지막 admin 계정의 역할은 바꿀 수 없습니다." if name != who else "자기 역할은 바꿀 수 없습니다.")
         return admin.set_role(name, req.get("role"), by=by)
     if op == "clear_otp":
         return admin.clear_otp(name, by=by)
     if op == "remove":
         if name == who or last_admin(name):
-            raise ValueError("마지막 admin 계정은 지울 수 없음" if name != who else "자기 계정은 지울 수 없음")
+            raise ValueError("마지막 admin 계정은 지울 수 없습니다." if name != who else "자기 계정은 지울 수 없습니다.")
         return admin.remove_account(name, by=by)
+    if op == "setting":
+        key, val = req.get("key"), req.get("value")
+        if key not in ("signer_approval", "require_otp") or not isinstance(val, bool):
+            raise ValueError("처리할 수 없는 요청입니다.")
+        # 느슨하게 바꾸는 일은 OTP 를 켠 admin 이 OTP 로 로그인한 세션에서만 받는다
+        if val is False and (not (acc.get(who) or {}).get("otp") or req.get("otp") is not True):
+            raise ValueError("OTP를 켠 admin 계정만 이 설정을 끌 수 있습니다.")
+        cur = accts.site_settings(c.ETC)
+        if key == "signer_approval":
+            cur["signer_requires"] = "approve" if val else "otp"
+            what = "서명 키를 등록할 때 관리자 승인을 받도록" if val else "OTP를 확인한 서명 키는 승인 없이 등록되도록"
+        else:
+            cur["require_otp"] = val
+            what = "OTP를 필수로" if val else "OTP를 선택으로"
+        c.write_json(f"{c.ETC}/settings.json", cur, 0o644)
+        c.emit("settings_changed", "warning", "설정 변경", f"{c.actor(by)} {what} 바꿨습니다.", account=who)
+        return "설정 변경"
     if op in ("signer_approve", "signer_reject"):
         fp = req.get("fingerprint")
         if not (isinstance(fp, str) and FP_RE.match(fp)):
-            raise ValueError("지문 형식 오류")
+            raise ValueError("지문 형식이 올바르지 않습니다.")
         if op == "signer_reject":
             return reject(fp, by)
         # 서명 키를 늘리는 일이다. OTP 를 켠 admin 이 OTP 로 로그인한 세션에서만 받는다.
         if not (acc.get(who) or {}).get("otp") or req.get("otp") is not True:
-            raise ValueError("OTP 를 켠 admin 계정만 키를 승인할 수 있음")
+            raise ValueError("OTP를 켠 admin 계정만 키를 승인할 수 있습니다.")
         return approve(fp, by=by)
     if op == "repos":
         if accts.role_of(acc.get(name)) == "admin" and req.get("repos") is not None:
-            raise ValueError("admin 계정은 전체 저장소를 봄")
+            raise ValueError("admin 계정은 늘 전체 저장소를 봅니다.")
         return admin.set_repos(name, req.get("repos"), by=by)
     if op == "signer_remove":
         if not (isinstance(name, str) and c.SIGNER_NAME_RE.match(name)):
-            raise ValueError("키 이름 형식 오류")
+            raise ValueError("키 이름 형식이 올바르지 않습니다.")
         out = remove_signer(name)
         return out
     if op == "gh_token":
         tok = req.get("token")
         if not (isinstance(tok, str) and re.fullmatch(r"(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}", tok)):
-            raise ValueError("토큰 형식 오류")
+            raise ValueError("토큰 형식이 올바르지 않습니다.")
         tmp = f"{c.GH_TOKEN_FILE}.tmp.{os.getpid()}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as f:
@@ -472,31 +487,31 @@ def web_admin(req):
         os.replace(tmp, c.GH_TOKEN_FILE)
         fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
         os.close(fd)
-        c.emit("gh_token_changed", "warning", "GitHub 토큰 교체", by, account=who)
+        c.emit("gh_token_changed", "warning", "GitHub 토큰 교체", f"{c.actor(by)} 토큰을 바꿨습니다.", account=who)
         return "토큰 교체"
     if op in ("owner_add", "owner_remove"):
         o = req.get("owner")
         if not (isinstance(o, str) and c.OWNER_RE.match(o)):
-            raise ValueError("소유자 이름 형식 오류")
+            raise ValueError("소유자 이름 형식이 올바르지 않습니다.")
         cur = c.added_owners()
         low = [x.lower() for x in cur]
         if op == "owner_add":
             if o.lower() in [x.lower() for x in c.owners(c.load_config())]:
-                raise ValueError(f"이미 있는 소유자: {o}")
+                raise ValueError(f"{o} 소유자는 이미 있습니다.")
             if len(cur) >= 16:
-                raise ValueError("소유자는 16개까지")
+                raise ValueError("소유자는 16개까지 둘 수 있습니다.")
             cur.append(o)
         else:
             if o.lower() not in low:
-                raise ValueError(f"웹에서 더한 소유자가 아님: {o}")
+                raise ValueError(f"{o} 소유자는 웹에서 추가한 것이 아니라서 여기서 지울 수 없습니다.")
             cur = [x for x in cur if x.lower() != o.lower()]
         c.write_json(f"{c.ETC}/{c.OWNERS_FILE}", cur)
         os.chmod(f"{c.ETC}/{c.OWNERS_FILE}", 0o644)
         fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
         os.close(fd)
-        c.emit("owners_changed", "warning", "저장소 소유자 " + ("추가" if op == "owner_add" else "삭제"), f"{o} · {by}", account=who)
+        c.emit("owners_changed", "warning", "저장소 소유자 " + ("추가" if op == "owner_add" else "삭제"), f"{c.actor(by)} 소유자 {o} 항목을 {'추가' if op == 'owner_add' else '삭제'}했습니다.", account=who)
         return "소유자 변경"
-    raise ValueError("처리할 수 없는 요청")
+    raise ValueError("처리할 수 없는 요청입니다.")
 
 
 def main():
@@ -548,7 +563,7 @@ def main():
                     authorize(req, "signer")
                     apply(req)
                 else:
-                    raise ValueError("알 수 없는 요청")
+                    raise ValueError("알 수 없는 요청입니다.")
                 print(f"[{fn}] 처리: {action or 'signer'}")
             except Exception as e:
                 rc_all = 1

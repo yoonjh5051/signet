@@ -92,10 +92,12 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 ### 0.11.0 에서 더한 것 (2026-12-21, 사용자 요청)
 
 - 웹 화면의 서명 키 승인·거부(OTP 를 켠 `admin` 만 승인). 화면 표기는 `Signet`.
-- 웹에서 자기 OTP 켜기(`POST /web/otp`). **남은 일: `admin` 계정에 OTP 강제**(역할을 `admin` 으로 올리거나 `admin` 으로 로그인하면 OTP 를 켜기 전에는 설정 탭만 열리게). 지금은 `[ops] web_require_otp` 로 서버 전체에만 걸 수 있다.
+- 웹에서 자기 OTP 켜기(`POST /web/otp`). **남은 일: `admin` 계정에만 OTP 강제.** 지금은 "OTP 필수"가 서버 전체(모든 계정)에 걸린다. 같은 잠금 방식(`SETUP_*`)을 `admin` 역할에만 거는 선택지를 더하면 된다.
 - 같은 이름의 새 키: 요청·승인 사건, `approve-signer` 출력, `POST /signers` 응답(`replaces`)으로 기존 기기의 조회가 끊긴다고 알린다. 앱은 `replaces` 를 등록 화면에 보여야 한다(아직 안 됨).
 - 계정별 저장소 범위(`accounts.json` 의 `repos`, `signet set-repos`, 웹 설정 탭). 지금은 "보인다/안 보인다"뿐이다. 저장소마다 다른 권한을 주려면 `repos` 를 `{"소유자/저장소": 권한}` 꼴로 넓히고 `accounts.scope_of`·`sees` 와 `enroll.in_scope` 를 고친다. 스택별 `approvers` 와 겹치는 부분을 그때 정리한다.
-- 알림: 서버 명령과 주소를 문구에 적지 않는다. 관리 알림(`serve.ADMIN_EVENTS`)은 `admin` 에게만 나간다. 문구 규칙은 "무엇 · 누가"의 짧은 표기다.
+- 알림: 서버 명령과 주소를 문구에 적지 않는다. 관리 알림(`serve.ADMIN_EVENTS`)은 `admin` 에게만 나간다. 문구 규칙(같은 날 사용자가 다시 고쳐 줌): 제목은 짧게, 설명은 조각을 점으로 잇지 않고 사람이 쓰는 문장으로 적는다(`common.actor` 가 주어를 만든다). 거부 사건에 실리는 오류 문구도 같다.
+- 새 서명 키는 기본으로 전부 승인(`signer_requires` 기본이 `approve`). 웹 설정 탭의 보안 항목 둘(`/etc/signet/settings.json`, `accounts.site_settings`)이 `projects.toml` 보다 먼저다. OTP 필수는 로그인을 막지 않고 계정 화면만 열어 둔다(`serve.SETUP_GET`·`SETUP_POST`). 화면은 계정 화면(이름을 누르면)과 설정 탭(사이트 설정, admin 만)으로 나눴다.
+- `POST /signers/check`(등록 전에 기기 이름이 쓰이는지), OTP 설정 화면의 QR 코드(`signet/qr.py`, 표준 라이브러리만).
 
 ### 진행 상황 (2026-12-21)
 

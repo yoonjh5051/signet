@@ -135,7 +135,7 @@ def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, st
         "rejected": ("deploy_rejected", "critical", "배포 거부"),
         "skipped": ("deploy_skipped", "warning", "배포 건너뜀"),
     }[result]
-    c.emit(kind, severity or sev, f"{name} {title or label}", f"{why + ' · ' if why else ''}{short}",
+    c.emit(kind, severity or sev, f"{name} {title or label}", f"{why}: {short}" if why else short,
            stack=name, commit=tip, deploy_id=did)
     return rec
 
@@ -236,7 +236,7 @@ def rollback(name, st, cfg, d, s, path):
     target, who = req.get("commit"), str(req.get("by") or "?")[:80]
 
     def refuse(why):
-        c.emit("rollback_rejected", "warning", f"{name} 되돌리기 거부", f"{why} · {who}", stack=name)
+        c.emit("rollback_rejected", "warning", f"{name} 되돌리기 거부", f"{c.actor(who)} 요청했지만 되돌리지 않았습니다. {why}", stack=name)
 
     on, depth = c.rollback_opts(cfg)
     old = current_deployed(st, d)
@@ -261,7 +261,7 @@ def rollback(name, st, cfg, d, s, path):
     rc, out, _ = v.git(repo_dir, "log", "-1", "--format=%s", target)
     subject = out.strip()[:200] if rc == 0 else None
     set_paused(name, who, f"되돌림 {target[:7]}")
-    c.emit("deploy_rollback", "critical", f"{name} 되돌리기", f"{(old or '?')[:7]} → {target[:7]} · {who} · 일시정지됨",
+    c.emit("deploy_rollback", "critical", f"{name} 되돌리기", f"{c.actor(who)} {target[:7]} 배포본으로 되돌렸습니다. 배포는 일시정지 상태입니다.",
            stack=name, commit=target, account=req.get("account"))
     d["attempt"] = target
     d.pop("waiting", None)
@@ -912,7 +912,7 @@ def manual(argv):
         d["attempt"] = tip
         if a.pause:
             set_paused(a.stack, "서버 명령", f"되돌림 {tip[:7]}")
-            c.emit("stack_paused", "warning", f"{a.stack} 배포 일시정지", f"되돌림 {tip[:7]} · 서버 명령", stack=a.stack)
+            c.emit("stack_paused", "warning", f"{a.stack} 배포 일시정지", f"서버에서 {tip[:7]} 배포본으로 되돌리고 일시정지했습니다.", stack=a.stack)
         rec = execute(a.stack, st, d, s, tip, old, manual=True)
     print(f"{rec['result']}: {rec['id']}  (기록 {c.STATE}/deploy-logs/{rec['id']}.log)")
     return 0 if rec["result"] == "succeeded" else 1

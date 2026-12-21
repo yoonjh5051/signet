@@ -183,9 +183,10 @@
       }
       S.live = true;
       if (!first) evs.forEach(function (e) {        // 거부된 요청은 바로 알린다
-        if (/_rejected$/.test(e.type || "") && e.type !== "deploy_rejected") toast((e.title || "요청 거부") + (e.detail ? " · " + e.detail : ""), true);
+        if (/_rejected$/.test(e.type || "") && e.type !== "deploy_rejected") toast((e.title || "요청 거부") + (e.detail ? ": " + e.detail : ""), true);
       });
       if (S.tab === "settings") { if (evs.length && !first) loadAdmin(true); }   // 입력 중인 칸을 지우지 않는다
+      else if (S.tab === "account") { /* 입력 중인 칸을 지우지 않는다 */ }
       else if (S.tab === "events" || evs.length) draw();
       // 바로 빈 응답이 오면(기다리는 자리가 찼을 때) 1초 쉰다
       timers.events = setTimeout(pollEvents, !evs.length && Date.now() - started < 1000 ? 1000 : 0);
@@ -201,7 +202,7 @@
     if (!S.me || !S.me.can.admin) return;
     api("GET", "/web/accounts").then(function (res) {
       if (res.ok) S.accounts = res.data;
-      if (S.tab === "settings" && !(quiet && typing())) draw();
+      if ((S.tab === "settings" || S.tab === "account") && !(quiet && typing())) draw();
     });
     api("GET", "/repos").then(function (res) {
       var had = !!S.repos;
@@ -464,7 +465,7 @@
           if (S.asking && S.asking.key === key && !S.me.otp) {
             // 키 승인은 OTP 를 켠 계정으로 로그인했을 때만 된다. OTP 는 서버에서 켠다.
             acts = h("span", { class: "inline" }, h("span", { class: "muted", text: S.me.otp_set ? "OTP로 다시 로그인 필요" : "OTP 설정 필요" }),
-              S.me.otp_set ? null : h("button", { class: "btn", text: "설정", onclick: function () { S.asking = null; go("settings"); } }),
+              S.me.otp_set ? null : h("button", { class: "btn", text: "설정", onclick: function () { S.asking = null; go("account"); } }),
               h("button", { class: "btn quiet", text: "닫기", onclick: function () { S.asking = null; draw(); } }));
           } else if (S.asking && S.asking.key === key) {
             acts = h("span", { class: "inline" }, p.replaces ? h("span", { class: "muted", text: "기존 " + p.principal + " 기기는 조회가 끊깁니다" }) : null,
@@ -508,8 +509,27 @@
     return h("button", { class: "btn quiet", text: label, onclick: function () { S.asking = { key: key }; draw(); } });
   }
 
-  function settingsView() {
-    var out = [h("h1", { text: "설정" })], me = S.me, admin = me.can.admin;
+  // QR 코드: 서버가 준 0/1 줄들을 SVG 로 그린다. 어두운 화면에서도 흰 바탕에 그린다.
+  function qrSvg(rows) {
+    if (!Array.isArray(rows) || !rows.length) return null;
+    var NS = "http://www.w3.org/2000/svg", n = rows.length, q = 4, d = "";
+    rows.forEach(function (r, y) {
+      for (var x = 0; x < n; x++) if (r.charAt(x) === "1") d += "M" + (x + q) + " " + (y + q) + "h1v1h-1z";
+    });
+    var svg = document.createElementNS(NS, "svg"), bg = document.createElementNS(NS, "rect"), p = document.createElementNS(NS, "path");
+    svg.setAttribute("viewBox", "0 0 " + (n + 2 * q) + " " + (n + 2 * q));
+    svg.setAttribute("class", "qr"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "OTP QR 코드");
+    svg.setAttribute("shape-rendering", "crispEdges");
+    bg.setAttribute("width", "100%"); bg.setAttribute("height", "100%"); bg.setAttribute("fill", "#fff");
+    p.setAttribute("d", d); p.setAttribute("fill", "#000");
+    svg.appendChild(bg); svg.appendChild(p);
+    return svg;
+  }
+
+  // 계정 화면: 내 비밀번호와 OTP. 상단의 계정 이름을 누르면 열린다.
+  function accountView() {
+    var me = S.me, out = [h("h1", { text: me.account })];
+    if (me.otp_required && !me.otp) out.push(h("div", { class: "notice", text: me.otp_set ? "OTP로 다시 로그인하세요." : "이 서버는 OTP가 필수입니다. OTP를 설정한 뒤 다시 로그인하세요." }));
 
     // 내 비밀번호
     var cur = input({ type: "password", placeholder: "현재 비밀번호", autocomplete: "current-password" });
@@ -522,7 +542,7 @@
     var os = S.otpSetup, otpBody;
     if (os) {
       var code = input({ inputmode: "numeric", maxlength: "6", placeholder: "6자리 코드", autocomplete: "one-time-code" });
-      otpBody = [h("div", { class: "kv" }, h("span", { text: "키" }), h("span", { class: "mono fp", text: os.secret })),
+      otpBody = [qrSvg(os.qr), h("div", { class: "kv" }, h("span", { text: "키" }), h("span", { class: "mono fp", text: os.secret })),
         h("p", { class: "hint" }, h("a", { href: os.uri, text: "인증 앱으로 열기" })),
         row(code, h("button", { class: "btn primary", text: "확인", onclick: function () {
           api("POST", "/web/otp", { op: "confirm", code: code.value.trim() }).then(function (res) {
@@ -545,7 +565,31 @@
         } }))];
     }
     out.push(h("h2", { text: "OTP" }), h("div", { class: "panel pad" }, otpBody));
-    if (!admin) return out;
+    return out;
+  }
+
+  // 설정 탭: 사이트 설정(admin 만)
+  function settingsView() {
+    var out = [h("h1", { text: "설정" })], me = S.me, admin = me.can.admin;
+    if (!admin) return out.concat(h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "권한이 없습니다." }))));
+
+    // 보안
+    var st = me.settings || {};
+    function toggle(key, label, on) {
+      var cb = h("input", { type: "checkbox", "aria-label": label });
+      cb.checked = !!on;
+      cb.addEventListener("change", function () {
+        api("POST", "/web/settings", { key: key, value: cb.checked }).then(function (res) {
+          if (!res.ok) { cb.checked = !cb.checked; return toast(res.data && res.data.error === "otp_setup_required" ? "OTP로 로그인한 관리자만 끌 수 있습니다." : word(res), true); }
+          toast("설정 변경 요청됨");
+          setTimeout(function () { api("GET", "/web/me").then(function (r) { if (r.ok) { S.me = r.data; if (!typing()) draw(); } }); }, 3000);
+        }).catch(function () { cb.checked = !cb.checked; toast("서버에 연결할 수 없습니다.", true); });
+      });
+      return h("label", { class: "check setting" }, cb, h("span", { text: label }));
+    }
+    out.push(h("h2", { text: "보안" }), h("div", { class: "panel pad" },
+      toggle("signer_approval", "서명 키 등록 시 관리자 승인", st.signer_approval),
+      toggle("require_otp", "OTP 필수", st.require_otp)));
 
     // 계정
     var acc = S.accounts;
@@ -678,15 +722,19 @@
     var keepY = window.scrollY, view;
     if (!S.me) { root.replaceChildren(loginView()); return; }
     var body = S.tab === "deploys" ? deploysView() : S.tab === "events" ? eventsView() : S.tab === "signers" ? signersView() :
-      S.tab === "settings" ? settingsView() : overview();
+      S.tab === "settings" ? settingsView() : S.tab === "account" ? accountView() : overview();
+    var locked = S.me.otp_required && !S.me.otp;      // OTP 필수인 서버에서 OTP 없이 들어온 계정: 계정 화면만
+    if (locked) body = accountView();
+    var tabs = locked ? [] : TABS.filter(function (t) { return t[0] !== "settings" || S.me.can.admin; });
     view = [
       h("header", { class: "top" }, h("div", { class: "top-in" },
         h("div", { class: "brand" }, "Signet", S.status && S.status.server_name ? h("small", { text: S.status.server_name }) : null),
-        h("nav", { class: "tabs", role: "tablist" }, TABS.map(function (t) {
+        h("nav", { class: "tabs", role: "tablist" }, tabs.map(function (t) {
           return h("button", { class: "tab", role: "tab", "aria-selected": S.tab === t[0] ? "true" : "false", onclick: function () { go(t[0]); } },
             t[1], t[0] === "events" && S.unseen ? h("span", { class: "count", text: String(S.unseen) }) : null);
         })),
-        h("div", { class: "who" }, h("span", null, h("b", { text: S.me.account }), " · " + (ROLE[S.me.role] || S.me.role)),
+        h("div", { class: "who" }, h("button", { class: "me" + (S.tab === "account" ? " on" : ""), title: "계정", onclick: function () { go("account"); } },
+            h("b", { text: S.me.account }), " · " + (ROLE[S.me.role] || S.me.role)),
           h("button", { class: "btn quiet", text: "로그아웃", onclick: function () {
             api("POST", "/web/logout").then(signedOut, signedOut);
           } })))),
@@ -712,7 +760,8 @@
       if (!res.ok) { S.me = null; draw(); return; }
       S.me = res.data;
       var parts = (location.hash || "").slice(1).split("/"), want = parts[0];
-      if (TABS.some(function (t) { return t[0] === want; })) S.tab = want;
+      if (want === "account" || TABS.some(function (t) { return t[0] === want; })) S.tab = want;
+      if (S.me.otp_required && !S.me.otp) { S.tab = "account"; draw(); return; }
       if (want === "deploys" && parts[1]) {          // 배포 하나를 가리키는 주소로 열었을 때
         try { S.open = decodeURIComponent(parts[1]); loadDetail(S.open); } catch (e) { S.open = null; }
       }

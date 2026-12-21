@@ -22,6 +22,8 @@ class EnrollTest(unittest.TestCase):
         self.d = d
         open(enroll.ALLOWED, "w").write("# 머리말\n")
         open(enroll.TOKENS, "w").close()
+        with open(f"{d}/projects.toml", "w") as f:        # 아래 시험들은 OTP 를 확인하면 바로 허락하는 서버를 본다
+            f.write('[accounts]\nsigner_requires = "otp"\n')
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/k"], check=True)
         t, k = open(f"{d}/k.pub").read().split()[:2]
         self.req = {"principal": "pc1", "key_type": t, "key": k, "token_sha256": "a" * 64,
@@ -70,7 +72,19 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + " pc1\n")
         self.assertEqual(enroll.pending(), [])
         self.assertEqual(self.events(), ["signer_pending", "signer_pending", "signer_added"])
-        self.assertIn("OTP 없이", open(c.EVENTS).readline())
+        self.assertIn("alice 계정이 요청했습니다", open(c.EVENTS).readline())
+
+    def test_default_is_approval_and_web_setting_overrides(self):
+        """적지 않은 서버는 OTP 를 확인했어도 승인을 받는다. 웹 설정에서 고른 값이 projects.toml 보다 먼저다."""
+        os.unlink(f"{self.d}/projects.toml")
+        self.assertEqual(accounts.settings(self.d)["signer_requires"], "approve")
+        enroll.apply(self.req)
+        self.assertEqual(len(enroll.pending()), 1)
+        self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
+        c.write_json(f"{self.d}/settings.json", {"signer_requires": "otp", "require_otp": True, "x": 1})
+        self.assertEqual(accounts.site_settings(self.d), {"signer_requires": "otp", "require_otp": True})
+        enroll.apply(self.req)
+        self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
 
     def test_same_name_warns_before_replacing_the_old_device(self):
         """같은 이름의 기기가 이미 있으면, 새 키의 요청·승인 사건과 승인 결과가 기존 기기의 조회가 끊긴다고 알린다."""
@@ -78,7 +92,7 @@ class EnrollTest(unittest.TestCase):
         enroll.apply(dict(self.req, otp=False, account="alice"))
         ev = [json.loads(l) for l in open(c.EVENTS)]
         self.assertEqual((ev[-1]["type"], ev[-1].get("replaces")), ("signer_pending", True))
-        self.assertIn("같은 이름의 기기 있음", ev[-1]["detail"])
+        self.assertIn("같은 이름의 기기가 이미 있어서", ev[-1]["detail"])
         s = json.load(open(f"{c.STATE}/signers.json"))
         self.assertEqual([(p["principal"], p["replaces"], p["account"]) for p in s["pending"]], [("pc1", True, "alice")])
         self.assertEqual(open(enroll.TOKENS).read(), "d" * 64 + " pc1\n")  # 승인 전에는 그대로다
@@ -105,7 +119,8 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(len(enroll.pending()), 1)
         enroll.remove_signer("pc1")                                       # 대기 중인 요청을 버린다
         self.assertEqual(enroll.pending(), [])
-        os.unlink(f"{self.d}/projects.toml")
+        with open(f"{self.d}/projects.toml", "w") as f:
+            f.write('[accounts]\nsigner_requires = "otp"\n')
         accounts.save({"web": {"pw": {}, "unconfirmed": True}, "cli": {"pw": {}}})
         enroll.apply(dict(self.req, account="web"))                       # 관리 화면에서 만든 뒤 확인하지 않은 계정
         self.assertEqual(len(enroll.pending()), 1)

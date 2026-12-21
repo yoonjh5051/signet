@@ -152,10 +152,10 @@ def process(name, st, cfg):
     tail = " (관찰 모드)" if mode == "observe" else ""
     if ff is False:
         c.emit("non_fast_forward", "critical", f"{name} 강제 푸시 감지",
-               f"{prev_tip[:7]} → {short}{tail}", stack=name, commit=tip)
+               f"끝 커밋이 {prev_tip[:7]}에서 이어지지 않습니다. 지금 끝 커밋: {short}{tail}", stack=name, commit=tip)
     if sig["status"] == "valid":
         c.emit("commit_seen", "info", f"{name} 서명 확인",
-               f"{sig['principal']} · {short}", stack=name, commit=tip, signature="valid")
+               f"{sig['principal']} 키로 서명됐습니다. {short}", stack=name, commit=tip, signature="valid")
     else:
         why = "서명 없음" if sig["status"] == "none" else (sig.get("note") or "등록되지 않은 서명 키")
         c.emit("signature_rejected", "warning" if mode == "observe" else "critical",
