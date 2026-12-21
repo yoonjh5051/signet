@@ -1,4 +1,4 @@
-//! 키 다루기. 암호화·서명은 직접 구현하지 않고 Windows 의 OpenSSH(`ssh-keygen.exe`)에 맡긴다.
+//! 키 다루기. 키 만들기와 서명은 Windows 의 OpenSSH(`ssh-keygen.exe`)에 맡긴다.
 //!
 //! 암호는 명령줄 인자로 넘기지 않는다. `SSH_ASKPASS` 로 중계 프로그램을 지정하고,
 //! 중계 프로그램이 한 번만 쓸 수 있는 번호표(nonce)로 트레이 앱에서 암호를 받아 간다.

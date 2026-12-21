@@ -132,7 +132,7 @@ Python 표준 라이브러리만 써서 따로 설치할 패키지가 없습니�
 
 <img src="docs/images/deploy-steps.png" alt="배포 상세: 마지막 배포의 결과와 단계별 시간 막대" width="820">
 
-Rust로 만들었고 직접 고른 의존성은 셋입니다. 서명은 직접 구현하지 않고 Windows에 든 OpenSSH에 맡깁니다. 계정 비밀번호의 scrypt 계산은 앱에 있습니다(서버 0.13에서 승인이 그 해시에 묶이기 때문입니다. 해시 함수는 Windows에 맡깁니다). 다른 화면은 [signet-client/README.md](signet-client/README.md#화면)에 모아 두었습니다.
+Rust로 만들었고 직접 고른 의존성은 셋입니다. 서명은 Windows에 든 OpenSSH에 맡깁니다. 계정 비밀번호의 scrypt 계산은 앱이 직접 합니다(서버 0.13에서 승인이 그 해시에 묶이기 때문입니다). 다른 화면은 [signet-client/README.md](signet-client/README.md#화면)에 모아 두었습니다.
 
 앱 없이도 서버는 똑같이 동작합니다. git의 SSH 서명만 켜 두면 됩니다.
 
@@ -261,7 +261,6 @@ signet/
 까닭은 [signet-client/HANDOVER.md](signet-client/HANDOVER.md)에 있습니다.
 
 - 실행 파일은 쓰는 PC에서 소스로 직접 빌드합니다. 릴리스 내려받기나 자동 업데이트 기능은 만들지 않습니다.
-- 암호화와 서명을 직접 구현하지 않습니다. Windows의 OpenSSH 도구에 맡깁니다.
 - `Cargo.lock`을 커밋하고, 의존성은 꼭 필요한 것만 둡니다.
 - 개인 키, 조회 토큰, 서명 기록은 저장소 밖(사용자 폴더)에 둡니다.
 - 특정 서버의 주소나 이름을 소스와 문서에 적지 않습니다.
