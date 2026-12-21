@@ -429,7 +429,7 @@ impl App {
             }
             Err(code) => {
                 let text = match code.as_str() {
-                    "otp_setup_required" => "OTP 필수 서버입니다. OTP를 켜고 OTP 코드로 다시 로그인하면 관리 기능을 쓸 수 있습니다.".to_string(),
+                    "otp_setup_required" => "이 계정은 OTP를 켜야 관리 기능을 쓸 수 있습니다. OTP를 켜고 OTP 코드로 다시 로그인하세요.".to_string(),
                     _ if what == ManageGet::Me => format!("계정 정보를 읽지 못했습니다. {}", net::manage_error_text(&code)),
                     _ => net::manage_error_text(&code),
                 };

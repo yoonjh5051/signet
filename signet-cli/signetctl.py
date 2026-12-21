@@ -48,7 +48,8 @@ ERRORS = {
     "invalid_credentials": "아이디나 비밀번호가 맞지 않습니다.",
     "otp_invalid": "OTP 코드가 틀렸거나 이미 쓴 코드입니다. 다음 코드가 뜬 뒤에 다시 해 주세요.",
     "otp_locked": "OTP 를 여러 번 틀려 잠겼습니다.",
-    "otp_setup_required": "이 서버는 OTP 가 필수입니다. 계정에 OTP 를 먼저 켜야 합니다(Windows 앱이나 서버의 signet set-otp).",
+    "otp_setup_required": "이 계정은 OTP 를 켜야 쓸 수 있습니다(관리 계정은 늘, 다른 계정은 OTP 필수 서버에서). "
+                          "Windows 앱이나 서버의 signet set-otp 로 켜 주세요.",
     "rate_limited": "시도가 너무 많습니다. 10분쯤 뒤에 다시 해 주세요.",
     "session_required": "세션이 끝났습니다. 다시 해 주세요.",
     "forbidden": "이 계정으로는 할 수 없는 일입니다(역할이나 저장소 범위).",

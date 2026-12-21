@@ -299,9 +299,10 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
     });
 }
 
-/// OTP 필수인 서버가 OTP 를 켜지 않은 계정을 거절했을 때 (`403 otp_setup_required`, 서버 0.11).
-/// 그 계정도 관리 화면에는 로그인되고, 거기서는 OTP 를 켜는 일만 된다(서버 0.12, `otp_setup_required` 세션).
-const OTP_SETUP_TEXT: &str = "OTP를 켜야 쓸 수 있는 서버입니다. 관리 화면의 내 계정에서 OTP를 켠 뒤 OTP 코드로 다시 하세요.";
+/// OTP 를 켜지 않은 계정을 거절했을 때 (`403 otp_setup_required`). 서버가 OTP 필수이거나(0.11),
+/// 관리 계정이면 서버 설정과 상관없이 그렇다(0.13). 그 계정도 관리 화면에는 로그인되고,
+/// 거기서는 OTP 를 켜는 일만 된다(서버 0.12, `otp_setup_required` 세션).
+const OTP_SETUP_TEXT: &str = "이 계정은 OTP를 켜야 쓸 수 있습니다. 관리 화면의 내 계정에서 OTP를 켠 뒤 OTP 코드로 다시 하세요.";
 
 /// 등록 오류 코드를 사람이 읽을 말로.
 pub fn enroll_error_text(code: &str) -> String {
