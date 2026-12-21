@@ -433,11 +433,13 @@ def gh_audit_path():
     return f"{STATE}/.gh-audit.json"
 
 
-def gh_audit(repo, force=False, call=None):
+def gh_audit(repo, force=False, call=None, private=True):
     """토큰이 필요한 것(읽기)보다 많은 권한을 가졌는지 본다. 토큰이 바뀌었거나 하루가 지났을 때만 한다.
 
     classic 토큰은 응답의 X-OAuth-Scopes 로 안다(읽기만 되는 classic 토큰은 없으므로 전부 과하다).
     fine-grained 토큰은 권한을 알려 주는 API 가 없어서, 저장소 하나에 빈 쓰기 요청을 보내 거절되는지 본다.
+    공개 저장소에서는 Issues 를 보지 않는다: 권한을 주지 않은 토큰도 자기 공개 저장소의 빈 이슈 요청에는
+    403 이 아니라 422 를 받아서(확인함) 권한이 있는 것처럼 보인다. 그래서 되도록 비공개 저장소로 본다.
     결과가 달라졌을 때만 사건을 낸다. call 은 시험에서 바꿔 끼운다: (method, path) → (상태 코드, 헤더 dict)
     """
     import urllib.error
@@ -478,6 +480,8 @@ def gh_audit(repo, force=False, call=None):
         excess = ["classic 토큰" + (f"({scopes.strip()})" if scopes.strip() else "")]
     elif repo:
         for label, path in GH_WRITE_PROBES:
+            if not private and path == "issues":
+                continue
             code, _ = call("POST", f"repos/{repo}/{path}")
             if code in (404, 409, 422) or 200 <= code < 300:
                 excess.append(label)

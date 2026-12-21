@@ -146,3 +146,10 @@ class TokenAuditTest(unittest.TestCase):
         self.assertIsNone(c.gh_audit("octocat/shop", call=lambda m, p: (0, {})))
         res = c.gh_audit("octocat/shop", call=lambda m, p: (200, {"x-oauth-scopes": "repo, workflow"}))
         self.assertEqual((res["kind"], res["excess"]), ("classic", ["classic 토큰(repo, workflow)"]))
+
+    def test_public_repo_skips_issues(self):
+        """공개 저장소의 빈 이슈 요청은 권한이 없어도 422 가 온다. 그것으로 과하다고 하지 않는다."""
+        res = c.gh_audit("octocat/site", private=False,
+                         call=lambda m, p: (200, {}) if m == "GET" else ((422 if p.endswith("/issues") else 403), {}))
+        self.assertEqual(res["excess"], [])
+        self.assertEqual(self.events(), [])
