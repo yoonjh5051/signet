@@ -482,6 +482,44 @@ fn repos_summary(a: &AccountInfo) -> String {
     }
 }
 
+const ACCT_ROW: f32 = 68.0;
+/// 펼친 계정의 설정 칸에서 왼쪽 이름 칸의 너비와 한 줄의 높이.
+const PANEL_LABEL_W: f32 = 150.0;
+const PANEL_ROW: f32 = 56.0;
+const REPO_ROW: f32 = 32.0;
+
+/// 이름 첫 글자를 넣은 동그라미. 관리자는 진한 파랑, 나머지는 옅은 파랑(펼친 줄에서는 카드 색).
+fn avatar(ui: &mut Ui, cx: f32, cy: f32, r: f32, name: &str, admin: bool, on_soft: bool) {
+    let t = ui.t;
+    let (fg, bg) = if admin {
+        (Color::WHITE, t.brand)
+    } else if on_soft {
+        // 옅은 파랑 줄 위에서는 바탕과 섞이지 않게 카드 색으로 채운다.
+        (ui.tone(Tone::Accent).0, t.card)
+    } else {
+        ui.tone(Tone::Accent)
+    };
+    ui.circle(cx, cy, r, bg);
+    let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    ui.text_aligned(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), &initial, font(r * 0.8).bold(), fg, Align::Center);
+}
+
+fn panel_height(app: &App, a: &AccountInfo, iw: f32) -> f32 {
+    let mg = &app.manage;
+    let admin = a.role.as_deref() == Some("admin");
+    let mut h = 8.0 + PANEL_ROW; // 역할
+    h += PANEL_ROW; // 보이는 저장소 (admin 은 안내 한 줄)
+    if !admin && mg.acct_repos.is_some() {
+        let n = match &mg.repo_names {
+            Some(Ok(v)) => v.len().max(1),
+            _ => 1,
+        };
+        let cols = if iw - PANEL_LABEL_W >= 360.0 { 2 } else { 1 };
+        h += n.div_ceil(cols) as f32 * REPO_ROW + 10.0;
+    }
+    h + PANEL_ROW * 2.0 + 8.0
+}
+
 fn accounts_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     let t = ui.t;
     let mg = &app.manage;
@@ -489,146 +527,176 @@ fn accounts_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     let Some(list) = &mg.accounts else {
         return banner(ui, x, y, w, Tone::Neutral, glyph::INFO, "계정 목록을 불러오는 중입니다…");
     };
-    let title = match list.max {
-        Some(max) => format!("계정 ({} / 최대 {max})", list.accounts.len()),
-        None => format!("계정 ({})", list.accounts.len()),
+
+    // 목록 카드: 머리 + 계정마다 한 줄 (펼치면 그 아래에 설정 칸).
+    let iw = w - 44.0;
+    let rows_h: f32 = list
+        .accounts
+        .iter()
+        .map(|a| ACCT_ROW + if mg.acct.as_deref() == Some(a.name.as_str()) { panel_height(app, a, iw) + 12.0 } else { 0.0 })
+        .sum();
+    let head = 80.0;
+    let card = Rect::new(x, y, w, head + rows_h + 10.0);
+    card_bg(ui, card, t.border);
+    let count = match list.max {
+        Some(max) => format!("{}개 / 최대 {max}개 · 계정을 누르면 역할, 저장소, 비밀번호를 고칩니다", list.accounts.len()),
+        None => format!("{}개 · 계정을 누르면 역할, 저장소, 비밀번호를 고칩니다", list.accounts.len()),
     };
-    y = section_title(ui, x, y, w, &title);
-    for a in &list.accounts {
+    card_head(ui, card, glyph::PEOPLE, Tone::Accent, "계정", &count, None);
+    let mut ry = y + head;
+    for (i, a) in list.accounts.iter().enumerate() {
         let open = mg.acct.as_deref() == Some(a.name.as_str());
-        let card = Rect::new(x, y, w, SET_ROW);
-        ui.fill_round(card, 10.0, if open { t.accent_soft } else { t.card });
-        ui.stroke_round(card, 10.0, if open { t.accent } else { t.border }, 1.0);
-        if !open && ui.hover(card) {
-            ui.fill_round(card, 10.0, t.text.alpha(0.03));
-        }
         let role = a.role.as_deref().unwrap_or("");
-        let desc = format!("{} · {}{}", role_label(role), repos_summary(a), a.created_at.as_ref().map(|_| format!(" · 만든 날 {}", when(&a.created_at))).unwrap_or_default());
-        set_row(ui, x, y, w, 150.0, &a.name, &desc);
-        let mut px = x + w - 18.0;
-        let (label, tone) = if a.otp { ("OTP", Tone::Ok) } else { ("OTP 없음", Tone::Warn) };
-        px -= ui.measure(label, font(11.5).semibold()) + 16.0;
-        ui.pill(px, y + 21.0, label, tone);
-        if a.me {
-            px -= ui.measure("나", font(11.5).semibold()) + 16.0 + 6.0;
-            ui.pill(px, y + 21.0, "나", Tone::Accent);
+        let row = Rect::new(x + 10.0, ry, w - 20.0, ACCT_ROW);
+        if i > 0 && !open && mg.acct.as_deref() != list.accounts.get(i - 1).map(|p| p.name.as_str()) {
+            ui.hline(x + 22.0, ry, w - 44.0, t.border);
         }
-        ui.hit(card, ma(MAct::AcctSelect(a.name.clone())));
-        y += SET_ROW + 8.0;
         if open {
-            y = account_panel(ui, app, a, x, y, w) + 8.0;
+            ui.fill_round(row, 10.0, t.accent_soft);
+        } else if ui.hover(row) {
+            ui.fill_round(row, 10.0, t.text.alpha(0.04));
+        }
+        avatar(ui, x + 22.0 + 20.0, ry + ACCT_ROW / 2.0, 20.0, &a.name, role == "admin", open);
+        let tx = x + 76.0;
+        let nw = ui.measure(&a.name, font(14.0).semibold());
+        ui.text(Rect::new(tx, ry + 14.0, nw + 4.0, 20.0), &a.name, font(14.0).semibold(), t.text);
+        if a.me {
+            ui.pill(tx + nw + 10.0, ry + 14.0, "나", Tone::Accent);
+        }
+        let created = a.created_at.as_ref().map(|_| format!(" · 만든 날 {}", when(&a.created_at))).unwrap_or_default();
+        let sub = format!("{} · {}{created}", role_label(role), repos_summary(a));
+        ui.text(Rect::new(tx, ry + 37.0, w - 76.0 - 150.0, 18.0), &sub, font(12.0), t.text2);
+        // 오른쪽: OTP 상태와 펼침 표시
+        ui.icon(Rect::new(x + w - 22.0 - 20.0, ry, 20.0, ACCT_ROW), if open { glyph::CHEVRON_UP } else { glyph::CHEVRON_DOWN }, 11.0, t.text3);
+        let (label, tone) = if a.otp { ("OTP", Tone::Ok) } else { ("OTP 없음", Tone::Warn) };
+        let pw = ui.measure(label, font(11.5).semibold()) + 16.0;
+        ui.pill(x + w - 22.0 - 20.0 - 10.0 - pw, ry + (ACCT_ROW - 20.0) / 2.0, label, tone);
+        ui.hit(row, ma(MAct::AcctSelect(a.name.clone())));
+        ry += ACCT_ROW;
+        if open {
+            ry = account_panel(ui, app, a, x + 22.0, ry + 4.0, iw) + 8.0;
         }
     }
-    y += 18.0;
+    y = card.bottom() + 20.0;
 
     // 계정 추가
-    y = section_title(ui, x, y, w, "계정 추가");
     let full = list.max.is_some_and(|m| list.accounts.len() as u32 >= m);
-    let fw = w.min(460.0);
-    let h = 18.0 + 74.0 * 2.0 + 30.0 + 40.0 + 50.0;
-    let card = Rect::new(x, y, fw, h);
-    ui.fill_round(card, 10.0, t.card);
-    ui.stroke_round(card, 10.0, t.border, 1.0);
-    let (ix, iw) = (x + 20.0, fw - 40.0);
-    let mut fy = y + 18.0;
-    fy = labeled_field(ui, ix, fy, iw, "이름 (영문, 숫자, . _ -)", EditId::MAddName);
-    fy = labeled_field(ui, ix, fy, iw, "비밀번호 (10자 이상)", EditId::MAddPass);
-    ui.text(Rect::new(ix + 2.0, fy, iw, 18.0), "역할", font(12.0).semibold(), t.text2);
-    fy += 24.0;
+    let two = w >= 620.0;
+    let fields_h = if two { 74.0 } else { 74.0 * 2.0 };
+    let h = 80.0 + fields_h + 4.0 + 32.0 + 24.0;
+    let card = Rect::new(x, y, w, h);
+    card_bg(ui, card, t.border);
+    let sub = if full { "계정 수가 최대입니다. 쓰지 않는 계정을 지운 뒤 추가하세요" } else { "만든 뒤 아이디와 비밀번호를 따로 알려 줍니다" };
+    let mut fy = card_head(ui, card, glyph::ADD, Tone::Neutral, "계정 추가", sub, None);
+    let (ix, iw) = (x + 22.0, w - 44.0);
+    if two {
+        let half = (iw - 16.0) / 2.0;
+        labeled_field(ui, ix, fy, half, "이름 (영문, 숫자, . _ -)", EditId::MAddName);
+        fy = labeled_field(ui, ix + half + 16.0, fy, half, "비밀번호 (10자 이상)", EditId::MAddPass);
+    } else {
+        fy = labeled_field(ui, ix, fy, iw, "이름 (영문, 숫자, . _ -)", EditId::MAddName);
+        fy = labeled_field(ui, ix, fy, iw, "비밀번호 (10자 이상)", EditId::MAddPass);
+    }
+    fy += 4.0;
+    ui.text(Rect::new(ix + 2.0, fy, 60.0, 32.0), "역할", font(12.0).semibold(), t.text2);
     let opts = ROLES.map(|r| (role_label(r), mg.add_role == Some(r), ma(MAct::AddRole(r))));
-    segmented(ui, ix + 3.0 * 100.0 + 6.0, fy, 100.0, &opts);
-    fy += 48.0;
-    let label = if full { "계정 수가 최대입니다" } else { "계정 추가" };
-    ui.button(Rect::new(ix, fy, iw, 36.0), label, Btn::Primary, go(Op::Account { op: "add", name: String::new(), role: None }), !busy && !full);
-    y + h + 26.0
+    segmented(ui, ix + 48.0 + 3.0 * 96.0 + 6.0, fy, 96.0, &opts);
+    let bw = ui.measure("계정 추가", font(13.0).semibold()) + 40.0;
+    ui.button(Rect::new(x + w - 22.0 - bw, fy, bw, 32.0), "계정 추가", Btn::Primary, go(Op::Account { op: "add", name: String::new(), role: None }), !busy && !full);
+    card.bottom() + 26.0
 }
 
-/// 펼친 계정에서 고칠 수 있는 것: 역할, 보이는 저장소, 비밀번호, OTP 해제, 삭제.
-fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, x: f32, mut y: f32, w: f32) -> f32 {
+/// 펼친 계정의 설정 칸: 왼쪽에 이름, 오른쪽에 조절하는 것. 역할, 보이는 저장소, 비밀번호 재설정, OTP 해제·삭제.
+fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, px: f32, y: f32, pw: f32) -> f32 {
     let t = ui.t;
     let mg = &app.manage;
     let busy = mg.busy();
     let role = a.role.as_deref().unwrap_or("");
     let admin = role == "admin";
-    let repo_names: &[String] = match &mg.repo_names {
-        Some(Ok(v)) => v,
-        _ => &[],
-    };
-    let picking = !admin && mg.acct_repos.is_some();
-    let list_h = if picking { (repo_names.len().max(1) as f32) * 30.0 + 12.0 } else { 0.0 };
-    let rows = 3.0 + if admin { 0.0 } else { 1.0 };
-    let h = rows * SET_ROW + list_h;
-    let card = Rect::new(x + 16.0, y, w - 16.0, h);
-    ui.fill_round(card, 10.0, t.card);
-    ui.stroke_round(card, 10.0, t.border, 1.0);
-    let (px, pw) = (card.x, card.w);
+    let h = panel_height(app, a, pw);
+    let panel = Rect::new(px, y, pw, h);
+    ui.fill_round(panel, 10.0, t.text.alpha(if t.dark { 0.04 } else { 0.025 }));
+    ui.stroke_round(panel, 10.0, t.border, 1.0);
+    let lx = px + 18.0;
+    let cx = px + PANEL_LABEL_W;
+    let cw = px + pw - 18.0 - cx;
+    let label = |ui: &mut Ui, y: f32, s: &str| ui.text(Rect::new(lx, y, PANEL_LABEL_W - 24.0, PANEL_ROW), s, font(12.5).semibold(), ui.t.text2);
+    let note = |ui: &mut Ui, x: f32, y: f32, w: f32, s: &str| ui.text(Rect::new(x, y, w, PANEL_ROW), s, font(12.0), ui.t.text3);
+    let mut ry = y + 8.0;
 
     // 역할
-    let row = set_row(ui, px, y, pw, 330.0, "역할", if a.me { "자기 역할은 바꿀 수 없습니다" } else { "admin 은 계정·키·GitHub·설정을 관리합니다" });
-    if !a.me {
+    label(ui, ry, "역할");
+    if a.me {
+        note(ui, cx, ry, cw, "자기 역할은 바꿀 수 없습니다");
+    } else {
         let opts = ROLES.map(|r| (role_label(r), role == r, go(Op::Account { op: "role", name: a.name.clone(), role: Some(r.to_string()) })));
-        segmented(ui, row.right() - 18.0, y + 15.0, 100.0, &opts);
+        segmented(ui, cx + 3.0 * 96.0 + 6.0, ry + 12.0, 96.0, &opts);
+        note(ui, cx + 3.0 * 96.0 + 20.0, ry, cw - 3.0 * 96.0 - 20.0, "관리자는 계정·키·GitHub·설정을 관리합니다");
     }
-    y += SET_ROW;
-    ui.hline(px + 18.0, y, pw - 36.0, t.border);
+    ry += PANEL_ROW;
+    ui.hline(lx, ry, pw - 36.0, t.border);
 
     // 보이는 저장소
-    if !admin {
+    label(ui, ry, "보이는 저장소");
+    if admin {
+        note(ui, cx, ry, cw, "관리자는 늘 모든 저장소를 봅니다");
+        ry += PANEL_ROW;
+    } else {
+        let all = mg.acct_repos.is_none();
+        let opts = [("전부", all, ma(MAct::AcctReposAll(true))), ("고른 것만", !all, ma(MAct::AcctReposAll(false)))];
+        segmented(ui, cx + 2.0 * 88.0 + 6.0, ry + 12.0, 88.0, &opts);
+        let bx = cx + 2.0 * 88.0 + 6.0 + 10.0;
+        let bw = ui.button_auto(bx, ry + 12.0, "저장", Btn::Primary, go(Op::Account { op: "repos", name: a.name.clone(), role: None }), !busy);
         let desc = match &mg.repo_names {
-            Some(Err(e)) => format!("저장소 목록을 받지 못했습니다. {e}"),
-            None => "저장소 목록을 받는 중…".into(),
-            _ if mg.acct_repos.is_none() => "모든 저장소의 스택과 알림이 보입니다".into(),
+            Some(Err(e)) => format!("목록을 받지 못했습니다. {e}"),
+            None => "목록을 받는 중…".into(),
+            _ if all => "모든 저장소의 스택과 알림이 보입니다".into(),
             _ => "고른 저장소의 스택과 알림만 보입니다".into(),
         };
-        let row = set_row(ui, px, y, pw, 300.0, "보이는 저장소", &desc);
-        let all = mg.acct_repos.is_none();
-        let save_w = ui.measure("저장", font(13.0).semibold()) + 28.0;
-        ui.button(Rect::new(row.right() - 18.0 - save_w, y + 15.0, save_w, 32.0), "저장", Btn::Primary, go(Op::Account { op: "repos", name: a.name.clone(), role: None }), !busy);
-        let opts = [("전부", all, ma(MAct::AcctReposAll(true))), ("고른 것만", !all, ma(MAct::AcctReposAll(false)))];
-        segmented(ui, row.right() - 18.0 - save_w - 10.0, y + 15.0, 80.0, &opts);
-        y += SET_ROW;
-        if picking {
+        note(ui, bx + bw + 14.0, ry, (px + pw - 18.0 - bx - bw - 14.0).max(0.0), &desc);
+        ry += PANEL_ROW;
+        if !all {
+            let names: &[String] = match &mg.repo_names {
+                Some(Ok(v)) => v,
+                _ => &[],
+            };
             let chosen = mg.acct_repos.as_deref().unwrap_or(&[]);
-            if repo_names.is_empty() {
-                ui.text(Rect::new(px + 18.0, y, pw - 36.0, 30.0), "고를 저장소가 없습니다", font(12.5), t.text3);
-                y += 30.0;
+            let cols = if pw - PANEL_LABEL_W >= 360.0 { 2 } else { 1 };
+            let colw = cw / cols as f32;
+            if names.is_empty() {
+                note(ui, cx, ry - 12.0, cw, "고를 저장소가 없습니다");
             }
-            for name in repo_names {
-                let rr = Rect::new(px + 18.0, y, pw - 36.0, 28.0);
+            for (i, name) in names.iter().enumerate() {
+                let (col, row) = (i % cols, i / cols);
+                let rr = Rect::new(cx + col as f32 * colw - 6.0, ry + row as f32 * REPO_ROW, colw - 8.0, REPO_ROW - 4.0);
                 if ui.hover(rr) {
-                    ui.fill_round(rr, 6.0, t.text.alpha(0.04));
+                    ui.fill_round(rr, 6.0, t.text.alpha(0.05));
                 }
-                checkbox(ui, rr.x + 6.0, y + 5.0, chosen.contains(name));
-                ui.text(Rect::new(rr.x + 34.0, y, rr.w - 40.0, 28.0), name, font(12.5), t.text);
+                checkbox(ui, rr.x + 6.0, rr.y + 5.0, chosen.contains(name));
+                ui.text(Rect::new(rr.x + 34.0, rr.y, rr.w - 40.0, rr.h), name, font(12.5), t.text);
                 ui.hit(rr, ma(MAct::AcctRepoToggle(name.clone())));
-                y += 30.0;
             }
-            y += 12.0;
+            ry += names.len().max(1).div_ceil(cols) as f32 * REPO_ROW + 10.0;
         }
-        ui.hline(px + 18.0, y, pw - 36.0, t.border);
     }
+    ui.hline(lx, ry, pw - 36.0, t.border);
 
     // 비밀번호 재설정
-    let row = set_row(ui, px, y, pw, 330.0, "비밀번호 재설정", "새 비밀번호를 정해 주고 따로 알려 줍니다 (10자 이상)");
-    let bw = ui.measure("바꾸기", font(13.0).semibold()) + 28.0;
-    ui.field(Rect::new(row.right() - 18.0 - bw - 8.0 - 200.0, y + 12.0, 200.0, 38.0), EditId::MAcctPass, false);
-    ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "바꾸기", Btn::Secondary, go(Op::Account { op: "passwd", name: a.name.clone(), role: None }), !busy);
-    y += SET_ROW;
-    ui.hline(px + 18.0, y, pw - 36.0, t.border);
+    label(ui, ry, "비밀번호 재설정");
+    let fw = (cw - 110.0).min(260.0);
+    ui.field(Rect::new(cx, ry + 9.0, fw, 38.0), EditId::MAcctPass, false);
+    let bw = ui.button_auto(cx + fw + 8.0, ry + 12.0, "바꾸기", Btn::Secondary, go(Op::Account { op: "passwd", name: a.name.clone(), role: None }), !busy);
+    note(ui, cx + fw + 8.0 + bw + 14.0, ry, (cw - fw - bw - 30.0).max(0.0), "10자 이상");
+    ry += PANEL_ROW;
+    ui.hline(lx, ry, pw - 36.0, t.border);
 
     // OTP 해제 · 삭제
-    let desc = if a.me { "자기 계정은 지울 수 없습니다" } else { "지워도 그 계정으로 등록한 서명 키는 남습니다" };
-    let row = set_row(ui, px, y, pw, 230.0, "OTP 해제 · 계정 삭제", desc);
-    buttons_right(
-        ui,
-        row.right() - 18.0,
-        y + 15.0,
-        &[
-            ("OTP 해제", Btn::Secondary, go(Op::Account { op: "clear_otp", name: a.name.clone(), role: None }), !busy && a.otp),
-            ("계정 삭제", Btn::Secondary, go(Op::Account { op: "remove", name: a.name.clone(), role: None }), !busy && !a.me),
-        ],
-    );
-    y + SET_ROW
+    label(ui, ry, "그 밖");
+    let w1 = ui.button_auto(cx, ry + 12.0, "OTP 해제", Btn::Secondary, go(Op::Account { op: "clear_otp", name: a.name.clone(), role: None }), !busy && a.otp);
+    let w2 = ui.button_auto(cx + w1 + 8.0, ry + 12.0, "계정 삭제", Btn::Secondary, go(Op::Account { op: "remove", name: a.name.clone(), role: None }), !busy && !a.me);
+    let hint = if a.me { "자기 계정은 지울 수 없습니다" } else { "지워도 그 계정으로 등록한 서명 키는 남습니다" };
+    note(ui, cx + w1 + w2 + 30.0, ry, (cw - w1 - w2 - 30.0).max(0.0), hint);
+    panel.bottom()
 }
 
 // ───────────────────────── GitHub ─────────────────────────

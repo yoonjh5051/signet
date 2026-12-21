@@ -8,7 +8,7 @@ use std::path::Path;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
-use signet::api::{ManageCan, ManageMe, OtpBegin};
+use signet::api::{AccountInfo, AccountList, ManageCan, ManageMe, OtpBegin};
 
 use crate::app::{App, View};
 use crate::gfx::{self, rgb, Gfx, Rect, Theme, BRAND, BRAND_DARK};
@@ -31,6 +31,10 @@ fn me(admin: bool, otp_set: bool) -> ManageMe {
         rollback: Some(true),
         server_id: Some("0123456789abcdef0123456789abcdef".into()),
     }
+}
+
+fn acct(name: &str, role: &str, otp: bool, repos: Option<Vec<String>>, me: bool) -> AccountInfo {
+    AccountInfo { name: name.into(), role: Some(role.into()), otp, repos, created_at: Some("2026-12-01T03:00:00Z".into()), me }
 }
 
 /// 찾는 무늬가 세 귀퉁이에 있는 25×25 예시 QR (읽히지는 않는다).
@@ -98,5 +102,27 @@ pub fn run(dir: &str) {
         app.manage.preview_login(me(false, true));
         app.manage.notice = Some((crate::manage::NoticeKind::Ok, "비밀번호를 바꿨습니다. 다음 로그인부터 새 비밀번호를 쓰세요.".into()));
         shot(&mut gfx, &app, theme, dir, &format!("5-me-user-{sfx}"));
+
+        // 계정 탭: 목록, 펼친 계정(저장소 고르기), 추가.
+        app.manage.notice = None;
+        app.manage.preview_login(me(true, true));
+        app.manage.tab = crate::manage::Tab::Accounts;
+        app.manage.accounts = Some(AccountList {
+            accounts: vec![
+                acct("admin", "admin", true, None, true),
+                acct("dev-kim", "deployer", true, Some(vec!["acme/shop".into(), "acme/api".into()]), false),
+                acct("viewer-lee", "viewer", false, Some(vec!["acme/shop".into()]), false),
+                acct("ops-park", "deployer", false, None, false),
+            ],
+            max: Some(20),
+        });
+        app.manage.repo_names = Some(Ok(vec!["acme/api".into(), "acme/shop".into(), "acme/web".into(), "acme/worker".into()]));
+        shot(&mut gfx, &app, theme, dir, &format!("6-accounts-{sfx}"));
+        app.manage.acct = Some("dev-kim".into());
+        app.manage.acct_repos = Some(vec!["acme/shop".into(), "acme/api".into()]);
+        app.manage.add_role = Some("deployer");
+        shot(&mut gfx, &app, theme, dir, &format!("7-accounts-open-{sfx}"));
+        app.manage.acct = None;
+        app.manage.tab = crate::manage::Tab::Me;
     }
 }
