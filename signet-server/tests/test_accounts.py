@@ -27,6 +27,8 @@ class AccountsTest(unittest.TestCase):
             os.makedirs(f"{d}/{p}")
         admin.LIST, enroll.ACCOUNT_REQUESTS = f"{d}/accounts/list.json", f"{d}/accounts/requests"
         c.STATE, c.EVENTS = f"{d}/state", f"{d}/state/events.jsonl"
+        # 쓴 승인의 기록은 import 할 때 c.STATE 로 정해진다. 시험의 폴더로 옮긴다.
+        enroll.USED = f"{d}/state/.approvals.json"
         a.FILE, serve.ENROLL, serve.STATE, serve.TOKENS = f"{d}/accounts.json", f"{d}/enroll", f"{d}/state", f"{d}/tok"
         c.ETC = d
         with open(f"{d}/projects.toml", "w") as f:
