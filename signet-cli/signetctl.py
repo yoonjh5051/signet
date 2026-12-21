@@ -4,7 +4,7 @@
     signetctl enroll <https://example.com/ops/v1> --name <기기 이름> [--key <.pub>] [--user <아이디>]
         이 PC 의 서명 키(공개 키)를 서버에 등록하고 조회 토큰을 받는다. 계정의 비밀번호를 묻는다.
     signetctl status | deploys [--limit N] | deploy <id> | events [--follow] | signers
-        조회. 등록할 때 받은 토큰을 쓴다. --json 을 붙이면 서버의 응답을 그대로 낸다.
+        조회. 등록할 때 받은 토큰을 쓴다. --json 을 붙이면 서버의 응답을 그대로 낸다(events --follow 는 늘 글로 낸다).
     signetctl pause <스택> [--reason <이유>] | resume <스택> | redeploy <스택> | approve <스택> | reject <스택>
         배포 조작. 할 때마다 계정으로 로그인한다(비밀번호, 켰으면 OTP). 세션은 명령이 끝나면 닫는다.
     signetctl git-config
@@ -369,7 +369,12 @@ def cmd_deploys(a):
 def cmd_deploy(a):
     if not re.match(r"^[A-Za-z0-9._-]{1,80}$", a.id):
         raise Fail("배포 id 가 올바르지 않습니다(signetctl deploys 의 첫 칸).")
-    d = view(f"/deploys/{quote(a.id, safe='')}")
+    try:
+        d = view(f"/deploys/{quote(a.id, safe='')}")
+    except Api as e:
+        if e.status == 404 and e.error == "not_found":
+            raise Fail(f"배포 기록이 없습니다: {a.id}") from None
+        raise
     if a.json:
         return dump(d)
     res = RESULT.get(d.get("result"), d.get("result") or "?")
@@ -395,22 +400,33 @@ def print_events(events):
 
 
 def cmd_events(a):
-    got = view(f"/events?wait=0&limit={a.limit}")
+    # since 없는 첫 요청에 서버는 지금 위치만 준다. tail=1 이면 마지막 limit 건도 같이 준다(명세 4절)
+    got = view(f"/events?wait=0&tail=1&limit={a.limit}")
     if a.json and not a.follow:
         return dump(got)
     print_events(got.get("events") or [])
     cursor = got.get("cursor")
+    delay = 5
     while a.follow:
         sys.stdout.flush()
+        start = time.monotonic()
         try:
             path = "/events?wait=25" + (f"&since={quote(str(cursor), safe='')}" if cursor else "")
             got = view(path, timeout=40)
-        except Fail as e:                      # 잠깐 끊긴 것은 넘어간다
-            print(f"({e})", file=sys.stderr)
-            time.sleep(10)
+        except (Api, Fail) as e:
+            # 끊김과 5xx(앞단 프록시의 502 포함)는 간격을 늘려 다시 받는다. 4xx 는 멈춘다
+            if isinstance(e, Api) and e.status < 500:
+                raise
+            print(f"({e.message() if isinstance(e, Api) else e} · {delay}초 뒤에 다시 받습니다)", file=sys.stderr)
+            time.sleep(delay)
+            delay = min(delay * 2, 300)
             continue
-        print_events(got.get("events") or [])
+        delay = 5
+        events = got.get("events") or []
+        print_events(events)
         cursor = got.get("cursor") or cursor
+        if not events and time.monotonic() - start < 5:
+            time.sleep(1)                       # 기다리는 연결이 넘쳐 바로 빈 답이 왔다
 
 
 def cmd_signers(a):
@@ -638,8 +654,8 @@ def parser():
     p.set_defaults(fn=cmd_deploy)
     p = sub.add_parser("events", help="최근 알림. --follow 로 계속 받는다")
     p.add_argument("--limit", type=int, choices=range(1, 501), default=30, metavar="1..500")
-    p.add_argument("--follow", "-f", action="store_true")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--follow", "-f", action="store_true", help="새 알림을 계속 받는다(Ctrl+C 로 끝낸다)")
+    p.add_argument("--json", action="store_true", help="서버의 응답을 그대로 낸다(--follow 일 때는 늘 글로 낸다)")
     p.set_defaults(fn=cmd_events)
 
     for name, fn, text in (("pause", cmd_pause, "스택의 배포를 멈춘다"), ("resume", cmd_resume, "멈춘 스택을 다시 돌린다"),

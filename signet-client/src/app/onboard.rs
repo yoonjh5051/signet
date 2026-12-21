@@ -238,6 +238,8 @@ impl App {
             match fresh {
                 Some(approval) => {
                     ob.phase = EnrollPhase::Sending;
+                    // 코드는 한 번만 쓸 수 있다. 보낸 코드는 칸에서 지운다.
+                    self.set_edit(m, EditId::Otp, "");
                     net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name, Some(approval));
                 }
                 None => {
@@ -257,6 +259,7 @@ impl App {
             }
         } else {
             ob.phase = EnrollPhase::Sending;
+            self.set_edit(m, EditId::Otp, "");
             net::enroll(self.net.clone(), user, password, need_otp.then_some(otp), key.public_line, name, None);
         }
         self.invalidate(m);

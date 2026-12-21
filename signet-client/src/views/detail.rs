@@ -160,7 +160,7 @@ fn local_key_detail(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     }
     ui.button_auto(bx, y, if app.settings.key_path.is_empty() { "키 설정" } else { "키 바꾸기" }, Btn::Secondary, Action::ChangeKey, true);
     y += 48.0;
-    y + ui.text_wrap(x + 2.0, y, w - 4.0, "등록한 키는 서버에서만 지울 수 있습니다.", font(12.0), ui.t.text3) + 8.0
+    y + ui.text_wrap(x + 2.0, y, w - 4.0, "등록한 키는 관리자가 관리 화면이나 서버에서 지웁니다.", font(12.0), ui.t.text3) + 8.0
 }
 
 fn signer_detail(ui: &mut Ui, app: &App, i: usize, x: f32, mut y: f32, w: f32) -> f32 {

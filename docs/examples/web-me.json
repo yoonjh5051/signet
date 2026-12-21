@@ -1,1 +1,1 @@
-{"account": "alice", "role": "deployer", "otp": false, "can": {"redeploy": true, "pause": true, "approve": true, "rollback": false, "admin": false}}
+{"account": "alice", "role": "deployer", "otp": true, "otp_required": false, "otp_set": true, "repos": null}

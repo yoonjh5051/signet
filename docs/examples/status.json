@@ -25,10 +25,7 @@
       "branch": "main",
       "managed": false,
       "url": "https://shop.example.com",
-      "hosts": [
-        "media.shop.example.com",
-        "shop.example.com"
-      ],
+      "hosts": [],
       "deploy_key": null,
       "mode": "enforce",
       "last_deploy": {
@@ -65,10 +62,7 @@
       "branch": "dev",
       "managed": false,
       "url": "https://shop-dev.example.com",
-      "hosts": [
-        "shop-dev.example.com",
-        "media.shop-dev.example.com"
-      ],
+      "hosts": [],
       "deploy_key": null,
       "mode": "enforce",
       "last_deploy": {
@@ -105,9 +99,7 @@
       "branch": "main",
       "managed": false,
       "url": "https://blog.example.com",
-      "hosts": [
-        "blog.example.com"
-      ],
+      "hosts": [],
       "deploy_key": null,
       "mode": "enforce",
       "last_deploy": {
@@ -144,9 +136,7 @@
       "branch": "main",
       "managed": false,
       "url": "https://wiki.example.com",
-      "hosts": [
-        "wiki.example.com"
-      ],
+      "hosts": [],
       "deploy_key": null,
       "mode": "enforce",
       "last_deploy": {

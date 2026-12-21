@@ -25,6 +25,11 @@
           "ok": true
         },
         {
+          "name": "정책 검사",
+          "seconds": 0,
+          "ok": true
+        },
+        {
           "name": "Compose 설정 확인",
           "seconds": 0,
           "ok": true
@@ -53,11 +58,6 @@
           "name": "이미지 정리",
           "seconds": 0,
           "ok": true
-        },
-        {
-          "name": "접속 확인",
-          "seconds": 0,
-          "ok": true
         }
       ],
       "manual": true
@@ -83,6 +83,11 @@
         },
         {
           "name": "파일 동기화",
+          "seconds": 0,
+          "ok": true
+        },
+        {
+          "name": "정책 검사",
           "seconds": 0,
           "ok": true
         },
@@ -118,11 +123,6 @@
         },
         {
           "name": "이미지 정리",
-          "seconds": 0,
-          "ok": true
-        },
-        {
-          "name": "접속 확인",
           "seconds": 0,
           "ok": true
         }
