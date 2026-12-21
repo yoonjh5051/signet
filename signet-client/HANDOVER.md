@@ -4,7 +4,7 @@
 
 ## 0. 이 문서
 
-앱에서 정해 두고 지키는 것과 그 까닭, 서버와 맞출 때 앱이 지킬 것, 남은 일을 적는다. 지금 코드(서버 0.13 에 맞춘 앱) 기준이다.
+앱에서 정해 두고 지키는 것과 그 까닭, 서버와 맞출 때 앱이 지킬 것, 남은 일을 적는다. 지금 코드(서버 0.14 에 맞춘 앱) 기준이다.
 
 - 쓰는 법과 화면은 [README.md](README.md), 서버와 주고받는 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)와 실제 응답 [../docs/examples/](../docs/examples/)에만 둔다. 여기에 옮겨 적지 않는다.
 - 무엇이 언제 왜 바뀌었는지는 [../CHANGELOG.md](../CHANGELOG.md). 서버 쪽에서 정한 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md).
@@ -93,6 +93,6 @@ README "정한 것들"에 없는 까닭만 적는다.
 
 ## 7. 남은 일
 
-- **서버 0.14(서버 인수인계 6절)에 맞춘 앱 쪽은 만들었다.** 이력 이어 받기(`StackOp::AcceptHistory`, 승인 `history_accept`, 대상 `<스택>:<커밋>`, `/status` 의 `stacks[].history_blocked`)와 GitHub 병합 커밋 표시(`signature.via`·`merge`, 낯선 커밋 판정은 `merge.head` 로 본다). 서버가 만들어지면 실제 응답으로 단추가 나오는지, 승인이 `check_approval` 을 통과하는지, 결과 사건 `history_accept_requested` 로 창이 닫히는지 확인한다. 형식이 바뀌면 `api.rs` 의 `v014_history_and_merge`·`history_accept_request` 시험부터 고친다.
+- **서버 0.14 와 실제로 붙여 보기.** 이력 이어 받기(`StackOp::AcceptHistory`, 승인 `history_accept`, 대상 `<스택>:<커밋>`, `/status` 의 `stacks[].history_blocked`, 명세 6.15)와 GitHub 병합 커밋 표시(`signature.via`·`merge`, 낯선 커밋 판정은 `merge.head` 로 본다)는 서버 시험이 같은 형식을 본다. 실제 서버에서 단추가 나오는지, 승인이 `check_approval` 을 통과하는지, 결과 사건 `history_accept_requested` 로 창이 닫히는지 확인한다. 형식이 바뀌면 `api.rs` 의 `v014_history_and_merge`·`history_accept_request` 시험부터 고친다.
 - **실제 0.13 서버에 붙여 본 기록이 없다.** 계정 만들기·`admin` 올리기·재설정·토큰 다시 받기의 승인 서명이 서버의 `check_approval` 을 통과하는지, 관리 화면의 배치가 실제 응답에서 맞는지 서버에서 확인한다. 형식은 시험 `approval_payload_is_six_lines` 가 본다.
 - **서버 여러 대와 묶음.** 서버는 `server_id`, `server_name`, `stacks[].group` 을 내보내지만 앱은 서버 한 대만 본다. 만들려면 서버 목록(이름, 주소, 묶음), 서버마다 따로 도는 조회와 커서, 모아 보는 알림이 필요하다. 빌드에 넣은 주소로 앱을 고정하는 것(6절)과 부딪치므로 어떻게 맞출지 사용자와 먼저 정한다.

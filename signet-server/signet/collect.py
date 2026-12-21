@@ -175,6 +175,23 @@ def approval(name, st, dep, tip):
     return out
 
 
+def history_blocked(name, dep, tip):
+    """끝 커밋이 배포본에서 이어지지 않아 거부된 상태면 {"commit", "deployed"(, "accepted_by")}, 아니면 None.
+
+    앱은 이 값이 있을 때만 "이력 이어 받기" 단추를 보인다. 서명한 승인을 이미 받았으면 accepted_by 가 붙는다.
+    """
+    deployed = dep.get("deployed_commit")
+    if not (tip and dep.get("attempt") == tip and dep.get("result") == "rejected" and dep.get("failed_step") == "이력"
+            and isinstance(deployed, str) and c.SHA_RE.match(deployed)):
+        return None
+    out = {"commit": tip, "deployed": deployed}
+    h = c.read_json(f"{c.STATE}/deploy/{name}.history")
+    if (isinstance(h, dict) and h.get("commit") == tip and isinstance(h.get("by"), str) and h["by"]
+            and isinstance(h.get("expires"), str) and h["expires"] >= c.now()):
+        out["accepted_by"] = h["by"]
+    return out
+
+
 def stacks(cfg, prev):
     res = []
     for name, st in cfg["stacks"].items():
@@ -214,6 +231,7 @@ def stacks(cfg, prev):
             c.emit("deploy_observed", "info", f"{name} 배포 감지",
                    f"배포본이 바뀌었습니다({old['deployed_commit'][:7]} → {deployed[:7]}).", stack=name, commit=deployed)
         in_sync = bool(tip and deployed and tip == deployed)
+        hb = history_blocked(name, dep, tip) if mode == "enforce" else None
         res.append({
             "name": name, "repo": st["repo"], "branch": st["branch"],
             "host": st.get("host"),                 # 저장소가 GitHub 밖에 있으면 그 호스트, 아니면 null
@@ -240,6 +258,8 @@ def stacks(cfg, prev):
             "github_tip_seen_at": s.get("processed_at"),
             "signature": s.get("signature"), "ci": s.get("ci"),
             "in_sync": in_sync,
+            # 이력이 바뀌어 거부된 끝 커밋(서명한 승인으로 이어 받을 수 있다). 그런 상태가 아니면 키를 넣지 않는다
+            **({"history_blocked": hb} if hb else {}),
             "state": ("deploying" if dep.get("running") else
                       "paused" if c.paused(name) and mode == "enforce" else
                       "waiting_approval" if (dep.get("waiting") or {}).get("approval") == "pending"

@@ -72,12 +72,8 @@ def check_signature(repo, sha):
     return res
 
 
-def stack_signature(repo, sha, st):
-    """check_signature 에 스택의 서명자 제한(signers)을 더한 판정. 배포·검증·사전 확인이 모두 이것을 쓴다.
-
-    서명은 유효하지만 그 스택에 허락된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 까닭을 적는다.
-    principal 과 fingerprint 는 그대로 둔다(누가 서명했는지는 보여야 한다).
-    """
+def _plain_signature(repo, sha, st):
+    """check_signature 에 스택의 서명자 제한(signers)을 더한 판정."""
     sig = check_signature(repo, sha)
     allowed = st.get("signers") if isinstance(st, dict) else None
     if sig["status"] == "valid" and allowed is not None and sig["principal"] not in allowed:
@@ -86,10 +82,132 @@ def stack_signature(repo, sha, st):
     return sig
 
 
+def stack_signature(repo, sha, st, base=None, memo=None):
+    """스택에서 이 커밋을 받을 수 있는가. 배포·검증·사전 확인·되돌리기가 모두 이것을 쓴다.
+
+    서명은 유효하지만 그 스택에 허락된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 까닭을 적는다.
+    principal 과 fingerprint 는 그대로 둔다(누가 서명했는지는 보여야 한다).
+
+    accept_merges 를 켠 스택이면, 서명으로 받지 못한 커밋이 GitHub 병합 커밋인지 본다(merge_signature).
+    base: 지금 배포본(없으면 None). memo: 한 실행 안에서 판정을 기억해 둘 dict.
+    """
+    memo = {} if memo is None else memo
+    sig = _signed(repo, sha, st, memo)
+    if sig["status"] == "valid" or not (isinstance(st, dict) and st.get("accept_merges") is True):
+        return dict(sig)
+    m = merge_signature(repo, sha, st, base, memo)
+    if m is None:                       # 병합 커밋이 아니다
+        return dict(sig)
+    if m["status"] == "valid":
+        return dict(m)
+    out = dict(sig)
+    out["note"] = m["note"]
+    return out
+
+
+MERGE_DEPTH = 20                        # 병합이 이어진 이력을 거슬러 볼 깊이
+MERGE_TREE_GIT = (2, 38)                # git merge-tree --write-tree
+
+
+def _signed(repo, sha, st, memo):
+    k = ("sig", sha)
+    if k not in memo:
+        memo[k] = _plain_signature(repo, sha, st)
+    return memo[k]
+
+
+def _git_version():
+    rc, out, _ = c.run(["git", "--version"], env=c.GIT_ENV, timeout=10)
+    m = re.search(r"(\d+)\.(\d+)", out) if rc == 0 else None
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def _parents(repo, sha):
+    rc, out, _ = git(repo, "rev-list", "--parents", "-n1", sha, timeout=30)
+    parts = out.split()
+    if rc != 0 or not parts or parts[0] != sha or not all(c.SHA_RE.match(p) for p in parts):
+        return None
+    return parts[1:]
+
+
+def _deployed_content(repo, p, base):
+    """이미 배포된 내용인가: 지금 배포본과 같거나 그 조상."""
+    if not base:
+        return False
+    if p == base:
+        return True
+    rc, _, _ = git(repo, "merge-base", "--is-ancestor", p, base, timeout=60)
+    return rc == 0
+
+
+def merge_signature(repo, sha, st, base, memo, depth=0):
+    """GitHub 병합 커밋을 서버가 다시 계산해 받을 수 있는지 본다(명세 9절 v0.14, 서버 README "GitHub에서 병합하기").
+
+    반환: 병합 커밋이 아니면 None. 받으면 {"status": "valid", ..., "via": "merge", "merge": {"base", "head"}},
+    받지 못하면 {"status": "untrusted", "note": 까닭}.
+    받는 조건: 부모가 정확히 둘이고, 둘 다 믿을 수 있는 커밋(허용 키의 서명, 이미 배포된 내용,
+    이 규칙으로 받을 수 있는 병합)이며, 적어도 하나는 서명으로 믿게 된 것이고,
+    git merge-tree 로 다시 계산한 병합의 트리가 그 커밋의 트리와 같다.
+    """
+    k = ("merge", sha)
+    if k in memo:
+        return memo[k]
+
+    def no(note):
+        memo[k] = {"status": "untrusted", "principal": None, "fingerprint": None, "kind": None, "note": note}
+        return memo[k]
+
+    parents = _parents(repo, sha)
+    if parents is None:
+        return no("커밋의 부모를 읽지 못함")
+    if len(parents) < 2:
+        memo[k] = None
+        return None
+    if len(parents) > 2:
+        return no("부모가 셋 이상인 병합")
+    signed = []                         # (부모, 그 부모를 믿게 한 서명 판정)
+    for p in parents:
+        sig = _signed(repo, p, st, memo)
+        if sig["status"] == "valid":
+            signed.append((p, sig))
+            continue
+        if _deployed_content(repo, p, base):
+            continue
+        if depth < MERGE_DEPTH:
+            m = merge_signature(repo, p, st, base, memo, depth + 1)
+            if m is not None and m["status"] == "valid":
+                signed.append((p, m))
+                continue
+        why = sig.get("note") if sig.get("note") else "서명 없는 부모" if sig["status"] == "none" else "모르는 키로 서명한 부모"
+        return no(f"{why}: {p[:7]}")
+    if not signed:
+        return no("이미 배포된 내용만 합친 병합")
+    if _git_version() < MERGE_TREE_GIT:
+        return no("병합 확인에는 git 2.38 이상이 필요")
+    rc, out, _ = git(repo, "merge-tree", "--write-tree", "--no-messages", parents[0], parents[1], timeout=300)
+    if rc == 1:
+        return no("충돌을 손으로 푼 병합")
+    tree = out.split("\n", 1)[0].strip()
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", tree):
+        return no("병합을 다시 계산하지 못함")
+    rc, out, _ = git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}", timeout=30)
+    if rc != 0 or out.strip() != tree:
+        return no("병합 결과가 서명한 커밋들을 합친 것과 다름")
+    by = next((sg for p, sg in signed if p == parents[1]), signed[0][1])
+    memo[k] = {"status": "valid", "principal": by.get("principal"), "fingerprint": by.get("fingerprint"),
+               "kind": "ssh", "via": "merge", "merge": {"base": parents[0], "head": parents[1]}}
+    return memo[k]
+
+
 def reject_reason(sig):
+    note = sig.get("note")
+    if note and sig.get("principal") and sig["status"] != "none":
+        return f"{note} ({sig['principal']})"
+    if note:
+        return note
     if sig["status"] == "none":
         return "서명 없음"
-    return f"{sig['note']} ({sig.get('principal')})" if sig.get("note") else "등록되지 않은 서명 키"
+    return "등록되지 않은 서명 키"
 
 
 def process(name, st, cfg):
@@ -131,7 +249,9 @@ def process(name, st, cfg):
 
     _, info, _ = git(repo_dir, "log", "-1", "--format=%s%x00%an%x00%cI", tip)
     subject, author, committed = (info.strip().split("\x00") + ["", "", ""])[:3]
-    sig = stack_signature(repo_dir, tip, st)
+    # 병합 받기(accept_merges)에서 "이미 배포된 내용"의 기준. 배포 부품이 남긴 배포본이다.
+    base = (c.read_json(f"{c.STATE}/deploy/{name}.json", {}) or {}).get("deployed_commit")
+    sig = stack_signature(repo_dir, tip, st, base if isinstance(base, str) and c.SHA_RE.match(base) else None)
 
     ff = None
     if prev_tip and c.SHA_RE.match(prev_tip) and prev_tip != tip:
@@ -153,7 +273,12 @@ def process(name, st, cfg):
     if ff is False:
         c.emit("non_fast_forward", "critical", f"{name} 강제 푸시 감지",
                f"끝 커밋이 {prev_tip[:7]}에서 이어지지 않습니다. 지금 끝 커밋: {short}{tail}", stack=name, commit=tip)
-    if sig["status"] == "valid":
+    if sig["status"] == "valid" and sig.get("via") == "merge":
+        head = (sig.get("merge") or {}).get("head") or ""
+        c.emit("commit_seen", "info", f"{name} 병합 확인",
+               f"{sig['principal']} 키로 서명한 {head[:7]}을 GitHub에서 병합했습니다. 서버가 다시 계산한 병합과 같습니다. {short}",
+               stack=name, commit=tip, signature="valid", via="merge")
+    elif sig["status"] == "valid":
         c.emit("commit_seen", "info", f"{name} 서명 확인",
                f"{sig['principal']} 키로 서명됐습니다. {short}", stack=name, commit=tip, signature="valid")
     else:

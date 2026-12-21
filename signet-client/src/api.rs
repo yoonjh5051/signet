@@ -185,7 +185,7 @@ pub struct Stack {
     pub history_blocked: Option<HistoryBlocked>,
 }
 
-/// `stacks[].history_blocked` (v0.14, 서버 인수인계 6.1).
+/// `stacks[].history_blocked` (v0.14, 명세 6.15).
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct HistoryBlocked {
@@ -587,7 +587,7 @@ pub struct StackRequest<'a> {
     pub approval: Option<&'a serde_json::Value>,
 }
 
-/// 이력 이어 받기 승인의 대상: `<스택>:<끝 커밋>` (서버 인수인계 6.1).
+/// 이력 이어 받기 승인의 대상: `<스택>:<끝 커밋>` (명세 6.15).
 pub fn history_target(stack: &str, commit: &str) -> String {
     format!("{stack}:{commit}")
 }
@@ -1124,6 +1124,17 @@ mod tests {
         let blog = &st.stacks[1];
         assert!(blog.history_blocked.is_none());
         assert!(!blog.signature.is_merge());
+    }
+
+    #[test]
+    fn v014_example() {
+        let s: Status = serde_json::from_str(&example("status-history.json")).unwrap();
+        let h = s.stacks[0].history_blocked.as_ref().unwrap();
+        assert_eq!(h.commit.as_deref(), s.stacks[0].github_tip.as_deref());
+        assert!(h.deployed.as_deref().is_some_and(|d| d.starts_with("9f2c1ab7")) && h.accepted_by.is_none());
+        let sig = &s.stacks[1].signature;
+        assert!(sig.is_merge());
+        assert!(sig.merge.as_ref().and_then(|m| m.head.as_deref()).is_some_and(|h| h.starts_with("6a7b8c9d")));
     }
 
     #[test]

@@ -1,0 +1,24 @@
+{
+  "server_version": {"version": "0.14.0"},
+  "stacks": [
+    {
+      "name": "shop",
+      "state": "rejected",
+      "deployed_commit": "9f2c1ab70000000000000000000000000000000b",
+      "github_tip": "41d07e3c1111111111111111111111111111111a",
+      "github_tip_subject": "결제 내역 화면을 다시 정리한다",
+      "signature": {"status": "valid", "principal": "alice", "fingerprint": "SHA256:Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg", "kind": "ssh"},
+      "last_deploy": {"id": "1797800000-shop", "commit": "41d07e3c1111111111111111111111111111111a", "result": "rejected", "failed_step": "이력", "reason": "배포본(9f2c1ab)의 후속 커밋이 아님", "finished_at": "2026-12-21T03:02:11Z"},
+      "history_blocked": {"commit": "41d07e3c1111111111111111111111111111111a", "deployed": "9f2c1ab70000000000000000000000000000000b"}
+    },
+    {
+      "name": "blog",
+      "state": "idle",
+      "deployed_commit": "5e6f70810000000000000000000000000000000c",
+      "github_tip": "5e6f70810000000000000000000000000000000c",
+      "github_tip_subject": "Merge pull request #12 from octocat/draft",
+      "signature": {"status": "valid", "principal": "alice", "fingerprint": "SHA256:Zm9vYmFyYmF6cXV4cXV1eHF1dXhxdXV4cXV1eHF1dXg", "kind": "ssh",
+                    "via": "merge", "merge": {"base": "2b3c4d5e0000000000000000000000000000000d", "head": "6a7b8c9d0000000000000000000000000000000e"}}
+    }
+  ]
+}

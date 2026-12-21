@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import time
 import types
 import sys
 import tempfile
@@ -828,3 +829,93 @@ class DeployTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryAndMergeTest(unittest.TestCase):
+    """0.14: 이력 이어 받기(.history)와 GitHub 병합 받기(accept_merges)."""
+    setUp, tearDown, script, commit = DeployTest.setUp, DeployTest.tearDown, DeployTest.script, DeployTest.commit
+    tick, events = DeployTest.tick, DeployTest.events
+
+    def rewrite(self):
+        """a 를 배포한 뒤 x 를 올렸다가, 강제 푸시로 x 를 버리고 b 를 올린 이력. 반환: (x, b)"""
+        a = self.commit({"a.txt": "1"})
+        x = self.commit({"a.txt": "2"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": x})
+        sh("git", "reset", "-q", "--hard", a, cwd=self.w)
+        b = self.commit({"a.txt": "3"})
+        return x, b
+
+    def accept(self, commit, hours=24, by="me"):
+        exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + hours * 3600))
+        c.write_json(deploy.history_path("s"), {"commit": commit, "by": by, "account": "dan", "at": c.now(), "expires": exp})
+
+    def row(self):
+        from signet import collect
+        return collect.stacks({"mode": "enforce", "stacks": {"s": self.st}}, {})[0]
+
+    def test_accept_history(self):
+        x, b = self.rewrite()
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "이력"))
+        self.assertEqual(self.row()["history_blocked"], {"commit": b, "deployed": x})
+        self.accept(b)
+        self.assertEqual(self.row()["history_blocked"]["accepted_by"], "me")
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
+        self.assertFalse(os.path.exists(deploy.history_path("s")))
+        self.assertNotIn("history_blocked", self.row())
+        self.assertEqual(self.events(), ["deploy_rejected", "history_accepted", "deploy_started", "deploy_succeeded"])
+        rec = [json.loads(line) for line in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual(rec["history_accepted_by"], "me")
+
+    def test_accept_history_refused(self):
+        x, b = self.rewrite()
+        self.tick()
+        for bad in ((x, 24), (b, -1)):                                    # 다른 커밋, 기한 지남
+            self.accept(*bad)
+            d = self.tick()
+            self.assertEqual((d["result"], d["deployed_commit"]), ("rejected", x))
+            self.assertFalse(os.path.exists(deploy.history_path("s")))
+        u = self.commit({"a.txt": "4"}, key=None)                         # 서명 없는 끝 커밋은 승인이 있어도 거부
+        self.accept(u)
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
+        self.assertNotIn("history_blocked", self.row())
+
+    def test_accept_history_waits_for_approval(self):
+        """배포 승인을 기다리는 동안에도 이어 받기 승인은 남는다."""
+        x, b = self.rewrite()
+        self.st["approval"] = "required"
+        self.tick()
+        self.accept(b)
+        self.assertEqual(self.tick()["waiting"]["approval"], "pending")
+        self.tick()
+        self.assertTrue(os.path.exists(deploy.history_path("s")))
+        c.write_json(c.approval_path("s"), {"commit": b, "decision": "approve", "by": "boss", "via": "session", "at": c.now()})
+        self.assertEqual(self.tick()["deployed_commit"], b)
+
+    def test_merge(self):
+        self.st["accept_merges"] = True
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        sh("git", "switch", "-q", "-c", "feat", cwd=self.w)
+        u = self.commit({"f.txt": "draft"}, key=None)                     # PR 안의 서명 없는 커밋
+        f = self.commit({"f.txt": "done"})
+        sh("git", "switch", "-q", "main", cwd=self.w)
+        sh("git", "merge", "-q", "--no-ff", "--no-edit", "feat", cwd=self.w)
+        sh("git", "-C", self.repo, "fetch", "-q", self.w, "+refs/heads/main:refs/signet/s")
+        m = sh("git", "rev-parse", "HEAD", cwd=self.w)
+        c.write_json(f"{c.STATE}/stacks/s.json", {"tip": m, "tip_subject": "merge"})
+        self.st["require_signed"] = "all"                                 # PR 안의 커밋도 보면 거부
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
+        self.assertIn(u[:7], d["reason"])
+        self.st.pop("require_signed")
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", m))
+        rec = [json.loads(line) for line in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual(rec["signer"], "me")
+        self.assertEqual(f, verify.stack_signature(self.repo, m, self.st, a)["merge"]["head"])
+        self.st["accept_merges"] = False                                  # 꺼 두면 지금처럼 거부
+        self.assertEqual(verify.stack_signature(self.repo, m, self.st, a)["status"], "none")

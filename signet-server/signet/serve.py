@@ -223,6 +223,15 @@ def rate_key(ip):
     return f"ip:{a}"
 
 
+def approval_of(b):
+    """요청 본문의 서명한 승인 {"payload", "signature"}. 모양과 길이만 본다. 없거나 틀리면 None."""
+    a = b.get("approval")
+    if (isinstance(a, dict) and isinstance(a.get("payload"), str) and isinstance(a.get("signature"), str)
+            and 0 < len(a["payload"]) <= 1000 and 0 < len(a["signature"]) <= 4000):
+        return {"payload": a["payload"], "signature": a["signature"]}
+    return None
+
+
 def drop(obj):
     """요청을 root 부품이 읽는 곳에 내려놓는다. 점으로 시작하는 이름에 다 쓴 뒤 옮긴다."""
     rid = f"{int(time.time() * 1000)}-{secrets.token_hex(6)}"
@@ -826,7 +835,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(403, {"error": "forbidden"})
         action = {"/stacks": "stack_add", "/stacks/remove": "stack_remove", "/stacks/redeploy": "stack_redeploy",
                   "/stacks/pause": "stack_pause", "/stacks/resume": "stack_resume",
-                  "/stacks/rollback": "stack_rollback", "/deploys/approve": "deploy_approve"}[path]
+                  "/stacks/rollback": "stack_rollback", "/stacks/accept-history": "history_accept",
+                  "/deploys/approve": "deploy_approve"}[path]
         if not STACK_RE.match(text("name")):
             return self.send(400, {"error": "invalid_name"})
         req = {"action": action, "name": text("name"), "ip": ip, "otp": who[1], "account": who[0], "at": at}
@@ -837,10 +847,16 @@ class H(BaseHTTPRequestHandler):
             if not BRANCH_RE.match(branch) or ".." in branch:
                 return self.send(400, {"error": "invalid_branch"})
             req.update(repo=repo, branch=branch, template="compose")
-        if action in ("stack_rollback", "deploy_approve"):
+        if action in ("stack_rollback", "deploy_approve", "history_accept"):
             if not c.SHA_RE.match(text("commit")):
                 return self.send(400, {"error": "invalid_commit"})
             req["commit"] = text("commit")
+        if action == "history_accept":
+            # 이 PC 의 서명 키로 서명한 승인. 서명은 root 부품이 확인한다(창구는 만들어 낼 수 없다)
+            ap = approval_of(b)
+            if not ap:
+                return self.send(400, {"error": "signature_required"})
+            req["approval"] = ap
         if action == "deploy_approve":
             if text("action") not in ("approve", "reject"):
                 return self.send(400, {"error": "bad_request"})
@@ -861,11 +877,7 @@ class H(BaseHTTPRequestHandler):
         승인(approval)이 붙어야 한다. 서명은 root 부품이 확인한다. 창구는 만들어 낼 수 없다.
         """
         def approval():
-            a = b.get("approval")
-            if (isinstance(a, dict) and isinstance(a.get("payload"), str) and isinstance(a.get("signature"), str)
-                    and 0 < len(a["payload"]) <= 1000 and 0 < len(a["signature"]) <= 4000):
-                return {"payload": a["payload"], "signature": a["signature"]}
-            return None
+            return approval_of(b)
         text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
         req = {"action": "manage", "account": who[0], "ip": self.peer(), "otp": who[1],
                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

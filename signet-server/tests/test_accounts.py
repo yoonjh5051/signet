@@ -252,6 +252,18 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.post("/stacks/remove", {"name": "app"}, auth=d["session"])[0], 403)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=d["session"])[0], 202)
         self.assertEqual(self.post("/stacks", add, auth=o["session"])[0], 202)
+        # 이력 이어 받기: deployer 부터, 서명한 승인이 붙어야 한다(서명은 root 부품이 확인한다)
+        hist = {"name": "app", "commit": "1" * 40}
+        ap = {"payload": "signet-approve v1\n", "signature": "-----BEGIN SSH SIGNATURE-----"}
+        self.assertEqual(self.post("/stacks/accept-history", dict(hist, approval=ap), auth=v["session"])[0], 403)
+        self.assertEqual(self.post("/stacks/accept-history", hist, auth=d["session"]), (400, {"error": "signature_required"}))
+        self.assertEqual(self.post("/stacks/accept-history", dict(hist, commit="x", approval=ap), auth=d["session"]),
+                         (400, {"error": "invalid_commit"}))
+        self.dropped()
+        self.assertEqual(self.post("/stacks/accept-history", dict(hist, approval=ap), auth=d["session"]),
+                         (202, {"status": "accepted", "action": "history_accept", "name": "app"}))
+        got = self.dropped()[-1]
+        self.assertEqual((got["action"], got["commit"], got["approval"], got["account"]), ("history_accept", "1" * 40, ap, "dan"))
         key = {"name": "pc", "public_key": KEY, "password": PW}
         self.assertEqual(self.post("/signers", dict(key, username="vera")), (403, {"error": "forbidden"}))
         self.assertEqual(self.post("/signers", dict(key, username="dan"))[0], 202)
