@@ -8,6 +8,13 @@
 - 창구의 요청·응답 형식이 바뀐 것: [docs/ops-api-spec.md 9절](docs/ops-api-spec.md#9-달라진-점)
 - 지금 정해 둔 것과 남은 일: [signet-server/HANDOVER.md](signet-server/HANDOVER.md), [signet-client/HANDOVER.md](signet-client/HANDOVER.md)
 
+## 0.14.1
+
+전수조사에서 서버 HANDOVER에 넘겨 둔 두 가지를 고쳤습니다.
+
+- 키 등록 응답의 첫 키 예측이 승인을 기다리는 키를 보지 않았습니다. root 부품은 허용·대기·폐기한 키가 모두 없어야 첫 키로 보는데, 창구는 허용·폐기한 키만 봤습니다. 이제 창구도 root 부품이 내보낸 `state/signers.json`의 대기 목록을 보고, 그 파일을 읽지 못하면 첫 키가 아니라고 답합니다. 승인 대기를 알리는 쪽이 안전하기 때문입니다.
+- `[ops] web_require_otp`로만 OTP 필수를 켠 서버에서 root 부품이 OTP 확인을 다시 보지 않았습니다. 이제 창구와 root 부품이 같은 함수(`accounts.require_otp`)로 봅니다. root 부품은 설정 파일을 읽지 못하면 OTP 필수로 봅니다.
+
 ## 0.14.0
 
 사용자가 프로젝트 평가의 사용성 제약 가운데 둘을 서버에서 풀기로 했습니다. 판단 기준은 "보안과 상관없는 것은 편한 쪽으로, 보안에 닿는 것은 서명 키를 믿는 원칙을 지키는 쪽으로"입니다. 다른 OS의 관리(명령줄 도구의 서명 승인)와 GitHub 밖 CI는 나중에 하고, 앱의 서버 주소 고정은 주소 입력을 건너뛰는 장치라 그대로 둡니다.

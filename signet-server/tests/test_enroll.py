@@ -70,6 +70,24 @@ class EnrollTest(unittest.TestCase):
         s = json.load(open(f"{c.STATE}/signers.json"))["signers"]
         self.assertEqual((len(s), s[0]["principal"]), (1, "pc1"))
 
+    def test_site_otp_from_ops_setting(self):
+        """[ops] web_require_otp 로만 OTP 필수를 켠 서버도 root 부품이 OTP 확인을 다시 본다(창구와 같은 값)."""
+        accounts.save({"boss": {"pw": {}, "role": "admin"}, "dan": {"pw": {}, "role": "deployer"}})
+        req = {"account": "dan", "otp": False}
+        self.assertEqual(enroll.authorize(req, "redeploy"), "dan")            # 설정이 없으면 OTP 는 선택
+        with open(f"{self.d}/projects.toml", "w") as f:
+            f.write("[ops]\nweb_require_otp = true\n")
+        with self.assertRaises(ValueError):
+            enroll.authorize(req, "redeploy")
+        self.assertEqual(enroll.authorize(dict(req, otp=True), "redeploy"), "dan")
+        c.write_json(f"{self.d}/settings.json", {"require_otp": False})      # 앱에서 고른 값이 먼저다
+        self.assertEqual(enroll.authorize(req, "redeploy"), "dan")
+        c.write_json(f"{self.d}/settings.json", {})
+        with open(f"{self.d}/projects.toml", "w") as f:                       # 읽지 못하는 설정은 켜진 것으로 본다
+            f.write("[ops\n")
+        with self.assertRaises(ValueError):
+            enroll.authorize(req, "redeploy")
+
     def test_rejects_bad_input(self):
         for bad in ({"principal": 'x namespaces="git"'}, {"principal": "a\nb"}, {"key": "AAAA" + "!" * 50},
                     {"key_type": "ssh-rsa"}, {"token_sha256": "zz"}, {"key": "AAAA" + "B" * 60}):

@@ -33,6 +33,7 @@ class AccountsTest(unittest.TestCase):
         c.ETC = d
         with open(f"{d}/projects.toml", "w") as f:
             f.write("")
+        c.write_json(f"{d}/state/signers.json", {"signers": [], "pending": []})     # collect 가 늘 써 두는 파일
         serve._sessions.clear(), serve._fails.clear(), serve._otp_used.clear()
         serve._otp_fails.clear(), serve._reported.clear()
         serve._last_refresh[0] = 0.0
@@ -154,6 +155,17 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.post("/signers", raw=b"x" * 5000)[0], 400)
         self.assertEqual(self.dropped(), [])
         self.assertNotIn("approval", self.post("/signers", b)[1])  # 이 서버의 첫 키(admin 계정): 승인 없이 들어간다고 알린다
+        self.dropped()
+        # 허용·폐기한 키가 없어도 승인을 기다리는 키가 있으면 첫 키가 아니다(root 부품의 판단과 같게)
+        c.write_json(f"{c.STATE}/signers.json", {"signers": [], "pending": [{"principal": "pc9"}]})
+        self.assertEqual(self.post("/signers", b)[1].get("approval"), "pending")
+        os.unlink(f"{c.STATE}/signers.json")                       # 읽지 못하면 첫 키라고 말하지 않는다
+        self.assertEqual(self.post("/signers", b)[1].get("approval"), "pending")
+        with open(f"{c.STATE}/signers.json", "w") as f:             # 깨진 파일도
+            f.write("{nope")
+        self.assertEqual(self.post("/signers", b)[1].get("approval"), "pending")
+        c.write_json(f"{c.STATE}/signers.json", {"signers": [], "pending": []})
+        self.assertNotIn("approval", self.post("/signers", b)[1])
         self.dropped()
         with open(f"{self.d}/allowed_signers", "w") as f:
             f.write('old namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + "B" * 43 + "\n")

@@ -421,7 +421,7 @@ def authorize(req, what):
     if req.get("otp") is not True:
         if accts.otp_due(role, False):
             raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 관리 계정은 OTP가 필수입니다.")
-        if accts.site_settings(c.ETC).get("require_otp"):
+        if accts.require_otp(c.ETC):
             raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 이 서버는 OTP가 필수입니다.")
     return who
 
