@@ -44,7 +44,11 @@ REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
 # ── 기본 웹 페이지([ops] web = true 일 때만). 꺼져 있으면 아래 경로는 전부 404 다 ──
-WEB = {"on": False, "ttl": 3600, "require_otp": False, "admin": True}    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
+WEB = {"on": False, "ttl": 3600, "require_otp": False}
+ADMIN = {"on": True}             # [ops] remote_admin: 앱의 관리 요청(계정·GitHub·키·설정)을 받는가
+DEV_COOKIE = "__Secure-signet_dev"       # "이 브라우저에서 OTP 요구 안 함" 표
+DEV_DAYS = 30
+#    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
 GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
 def require_otp():
     """OTP 필수인가. 웹 설정에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp."""
@@ -53,7 +57,7 @@ def require_otp():
 
 
 # OTP 필수인 서버에서 OTP 없이 로그인한 웹 세션이 쓸 수 있는 경로(OTP 를 켜는 데 필요한 것뿐)
-SETUP_GET, SETUP_POST = ("/web/me",), ("/web/otp", "/web/password", "/web/logout", "/web/login")
+SETUP_GET = ("/web/me",)
 
 ADMIN_EVENTS = ("settings_", "account_", "login_failed", "otp_failed", "admin_rejected", "gh_token_", "owners_changed",
                 "ssh_ban", "token_revoked", "notify_")      # admin 에게만 내보내는 알림(종류의 앞머리)
@@ -150,6 +154,15 @@ def otp_failed(name):
         rec[1] = time.time() + min(OTP_LOCK * 2 ** rec[2], OTP_LOCK_MAX)
         rec[0], rec[2] = 0, rec[2] + 1
         return True, OTP_TRIES
+
+
+def any_signer():
+    """허용된 서명 키가 하나라도 있는가. 판단은 root 부품이 한다. 여기서는 앱에 미리 알려 주려고 본다."""
+    try:
+        with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
+            return any(ln.strip() and not ln.lstrip().startswith("#") for ln in f)
+    except OSError:
+        return False
 
 
 def key_allowed(key):
@@ -401,7 +414,35 @@ class H(BaseHTTPRequestHandler):
             return None
         return obj if isinstance(obj, dict) else None
 
-    def login(self, acc, b):
+    @staticmethod
+    def device_mac(name, rec, exp):
+        """이 브라우저를 믿는다는 표의 서명. OTP 를 켜지 않은 계정에는 없다(None).
+
+        열쇠는 그 계정의 OTP 비밀 값과 비밀번호 기록에서 만든다. 둘 중 하나가 바뀌면 예전 표는 못 쓰게 된다.
+        """
+        otp, pw = (rec.get("otp") or {}).get("secret"), (rec.get("pw") or {}).get("hash")
+        if not (isinstance(otp, str) and otp and isinstance(pw, str) and pw):
+            return None
+        key = hashlib.sha256(f"signet-dev|{otp}|{pw}".encode()).digest()
+        return hmac.new(key, f"{name}|{exp}".encode(), hashlib.sha256).hexdigest()
+
+    def device_cookie(self, name, acc):
+        exp = int(time.time()) + DEV_DAYS * 86400
+        mac = self.device_mac(name, acc.get(name) or {}, exp)
+        if not mac:
+            return None
+        return f"{DEV_COOKIE}={name}.{exp}.{mac}; HttpOnly; Secure; SameSite=Strict; Path=/ops; Max-Age={DEV_DAYS * 86400}"
+
+    def device_ok(self, name, acc):
+        """이 브라우저가 그 계정으로 OTP 를 확인한 적이 있는가(30일 안, 그 뒤로 비밀번호·OTP 가 그대로일 때)."""
+        m = re.search(r"(?:^|;\s*)" + re.escape(DEV_COOKIE) + r"=([A-Za-z0-9._-]{1,32})\.([0-9]{9,11})\.([0-9a-f]{64})(?:;|$)",
+                      self.headers.get("Cookie", ""))
+        if not m or m.group(1) != name or not isinstance(acc.get(name), dict) or int(m.group(2)) < time.time():
+            return False
+        mac = self.device_mac(name, acc[name], int(m.group(2)))
+        return bool(mac) and hmac.compare_digest(mac, m.group(3))
+
+    def login(self, acc, b, trusted=False):
         """계정 확인. OTP 는 켠 계정에만 묻는다. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
         ip = self.peer()
         name = b.get("username") if isinstance(b.get("username"), str) else ""
@@ -432,6 +473,8 @@ class H(BaseHTTPRequestHandler):
         otp = (acc[name].get("otp") or {}).get("secret")
         if not otp:
             return name, False
+        if trusted:                      # 이 브라우저에서 OTP 를 확인한 적이 있다(웹 로그인만)
+            return name, True
         code = b.get("otp")
         if not (isinstance(code, str) and code):       # 아직 안 보낸 것은 틀린 시도로 세지 않는다
             self.send(401, {"error": "otp_required"})
@@ -503,12 +546,9 @@ class H(BaseHTTPRequestHandler):
             if b is None:
                 self.close_connection = True
                 return self.send(400, {"error": "bad_request"})
-            if path != "/web/login":
-                ws = self.web_session()
-                if ws and not ws[1] and path not in SETUP_POST and require_otp():
-                    return self.send(403, {"error": "otp_setup_required"})
-                return self.web_admin(path, acc, b)
-            got = self.login(acc, b)
+            # 웹 화면이 보내는 것은 로그인과 로그아웃뿐이다. 요청은 전부 앱에서 한다.
+            name = b.get("username") if isinstance(b.get("username"), str) else ""
+            got = self.login(acc, b, trusted=self.device_ok(name, acc))
             if not got:
                 return
             # OTP 필수인 서버에서도 로그인은 받는다. OTP 를 켜기 전에는 계정 화면만 열린다(아래 SETUP_*).
@@ -520,14 +560,13 @@ class H(BaseHTTPRequestHandler):
                 while len(_web) >= LIMITS["web_sessions"]:
                     del _web[next(iter(_web))]
                 _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1])
-            if WEB["admin"] and accounts.can(accounts.role_of(acc.get(got[0])), "stacks"):
-                try:                               # 스택을 추가할 때 고를 저장소 목록을 새로 받아 두게 한다
-                    drop({"action": "repos_refresh", "ip": self.peer(), "account": got[0],
-                          "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-                except OSError:
-                    pass
             # 세션 값은 쿠키로만 준다(스크립트가 읽지 못한다). 본문에는 싣지 않는다.
             self.extra_headers = [("Set-Cookie", self.cookie(token, WEB["ttl"]))]
+            # "이 브라우저에서 OTP 요구 안 함": OTP 코드를 넣어 로그인했을 때만 30일짜리 표를 준다
+            if b.get("remember") is True and got[1] and isinstance(b.get("otp"), str) and b.get("otp"):
+                dev = self.device_cookie(got[0], acc)
+                if dev:
+                    self.extra_headers.append(("Set-Cookie", dev))
             return self.send(200, {"status": "ok"})
 
         if path == "/session/end":
@@ -542,17 +581,11 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.send(404, {"error": "not_found"})
         if path.startswith("/stacks") or path == "/deploys/approve":
-            who = self.session()
-            # 웹 화면에서도 받는다. 스택 추가·제외는 웹 관리를 켠 서버에서만(기본은 켜져 있다).
-            if not who and (WEB["admin"] or path not in ("/stacks", "/stacks/remove")):
-                who = self.web_session()
-                if who and not self.web_post_ok():
-                    self.close_connection = True
-                    return self.send(403, {"error": "forbidden"})
+            who = self.session()           # 앱의 관리 세션으로만 받는다. 웹 화면은 보기만 한다
             if not who:
                 self.close_connection = True
                 return self.send(401, {"error": "session_required"})
-            via = "session" if self.session() else "web"
+            via = "session"
             if not who[1] and require_otp():
                 self.close_connection = True
                 return self.send(403, {"error": "otp_setup_required"})
@@ -566,6 +599,15 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, {"error": "bad_request"})
         ip, at = self.peer(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
+
+        if path.startswith("/manage/"):
+            who = self.session()
+            if not who:
+                return self.send(401, {"error": "session_required"})
+            # OTP 필수인 서버: OTP 없이 로그인한 세션은 OTP 를 켜는 것과 자기 비밀번호만 된다
+            if not who[1] and path not in ("/manage/otp", "/manage/password") and require_otp():
+                return self.send(403, {"error": "otp_setup_required"})
+            return self.manage(path, acc, b, who)
 
         if path == "/signers/check":
             # 등록하기 전에 그 기기 이름이 이미 쓰이는지 묻는다. 비밀번호만 본다(OTP 코드는 한 번만 쓸 수 있어서
@@ -619,7 +661,8 @@ class H(BaseHTTPRequestHandler):
             # 새 키가 서버의 승인을 기다리게 될 요청이면 앱에 미리 알려 준다(판단은 root 부품이 한다).
             # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
             if not key_allowed(m.group(2)):
-                if accounts.signer_wait(got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"]):
+                first = not any_signer() and accounts.role_of(acc.get(got[0])) == "admin"    # 첫 키는 승인 없이 등록된다
+                if not first and accounts.signer_wait(got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"]):
                     res["approval"] = "pending"
                 # 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀐다(앱이 미리 알린다).
                 if any(d == text("name") for d, _ in tokens().values()):
@@ -683,23 +726,27 @@ class H(BaseHTTPRequestHandler):
             return self.send(500, {"error": "unavailable"})
         return self.send(202, {"status": "accepted", "action": action, "name": text("name")})
 
-    def web_admin(self, path, acc, b):
-        """웹 화면의 관리 요청. 여기서는 세션·역할·형식만 보고 요청을 내려놓는다. 반영은 root 부품이 다시 검사한 뒤에 한다.
+    def manage(self, path, acc, b, who):
+        """앱의 관리 요청. 여기서는 세션·역할·형식만 보고 요청을 내려놓는다. 반영은 root 부품이 다시 검사한 뒤에 한다.
 
         비밀번호는 여기서 scrypt 로 계산한 값만 넘긴다(원문은 파일에 닿지 않는다).
+        믿는 범위를 넓히는 요청(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기)은 허용된 서명 키로 서명한
+        승인(approval)이 붙어야 한다. 서명은 root 부품이 확인한다. 창구는 만들어 낼 수 없다.
         """
-        who = self.web_session()
-        if not who:
-            self.close_connection = True
-            return self.send(401, {"error": "session_required"})
+        def approval():
+            a = b.get("approval")
+            if (isinstance(a, dict) and isinstance(a.get("payload"), str) and isinstance(a.get("signature"), str)
+                    and 0 < len(a["payload"]) <= 1000 and 0 < len(a["signature"]) <= 4000):
+                return {"payload": a["payload"], "signature": a["signature"]}
+            return None
         text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
-        req = {"action": "web_admin", "account": who[0], "ip": self.peer(),
+        req = {"action": "manage", "account": who[0], "ip": self.peer(),
                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
         def pw(value):
             return accounts.hash_password(value) if 10 <= len(value) <= 200 else None
 
-        if path == "/web/password":                # 자기 비밀번호: 역할과 무관하게 누구나
+        if path == "/manage/password":                # 자기 비밀번호: 역할과 무관하게 누구나
             if not accounts.check_password(acc, who[0], text("current")):
                 time.sleep(1)
                 return self.send(403, {"error": "invalid_credentials"})
@@ -707,7 +754,7 @@ class H(BaseHTTPRequestHandler):
             if not rec:
                 return self.send(400, {"error": "weak_password"})
             req.update(op="passwd", name=who[0], pw=rec)
-        elif path == "/web/otp":                   # 자기 OTP 켜기: 역할과 무관하게 누구나
+        elif path == "/manage/otp":                   # 자기 OTP 켜기: 역할과 무관하게 누구나
             now = time.time()
             if text("op") == "begin":
                 # 이미 켠 계정은 OTP 로 로그인한 세션에서만 새것으로 바꾼다
@@ -736,11 +783,11 @@ class H(BaseHTTPRequestHandler):
             with _lock:
                 _otp_setup.pop(who[0], None)
             req.update(op="set_otp", name=who[0], secret=hit[1], code=text("code"))
-        elif not WEB["admin"]:
+        elif not ADMIN["on"]:
             return self.send(404, {"error": "not_found"})
         elif not accounts.can(who[2], "accounts"):
             return self.send(403, {"error": "forbidden"})
-        elif path == "/web/accounts":
+        elif path == "/manage/accounts":
             op, name = text("op"), text("name")
             if op not in ("add", "role", "passwd", "clear_otp", "remove", "repos") or not accounts.NAME_RE.match(name):
                 return self.send(400, {"error": "invalid_name" if op else "bad_request"})
@@ -762,7 +809,7 @@ class H(BaseHTTPRequestHandler):
                 if not rec:
                     return self.send(400, {"error": "weak_password"})
                 req["pw"] = rec
-        elif path == "/web/github":
+        elif path == "/manage/github":
             op = text("op")
             if op == "token":
                 if not GH_TOKEN_RE.match(text("token")):
@@ -772,23 +819,29 @@ class H(BaseHTTPRequestHandler):
                 if not OWNER_RE.match(text("owner")):
                     return self.send(400, {"error": "invalid_name"})
                 req.update(op=op, owner=text("owner"))
+                if op == "owner_add":              # 믿는 저장소의 범위를 넓힌다: 서명한 승인이 필요하다
+                    req["approval"] = approval()
+                    if not req["approval"]:
+                        return self.send(400, {"error": "signature_required"})
             else:
                 return self.send(400, {"error": "bad_request"})
-        elif path == "/web/settings":              # 사이트 설정: 키 등록 승인, OTP 필수
+        elif path == "/manage/settings":              # 사이트 설정: 키 등록 승인, OTP 필수
             if text("key") not in ("signer_approval", "require_otp") or not isinstance(b.get("value"), bool):
                 return self.send(400, {"error": "bad_request"})
-            # 끄는 것(느슨하게 바꾸는 것)은 OTP 를 켠 계정이 OTP 로 로그인한 세션에서만 받는다
-            if b["value"] is False and not (who[1] and (acc.get(who[0]) or {}).get("otp")):
-                return self.send(403, {"error": "otp_setup_required"})
-            req.update(op="setting", key=text("key"), value=b["value"], otp=who[1])
-        elif path == "/web/signers/approve":       # 대기 중인 키의 승인·거부
+            req.update(op="setting", key=text("key"), value=b["value"])
+            if b["value"] is False:                # 끄는 것(느슨하게 바꾸는 것)은 서명한 승인이 필요하다
+                req["approval"] = approval()
+                if not req["approval"]:
+                    return self.send(400, {"error": "signature_required"})
+        elif path == "/manage/signers/approve":       # 대기 중인 키의 승인·거부
             if text("action") not in ("approve", "reject") or not FP_RE.match(text("fingerprint")):
                 return self.send(400, {"error": "bad_request"})
-            # 승인은 서명 키를 늘린다. OTP 를 켠 계정이 OTP 로 로그인한 세션에서만 받는다(거부는 그대로 받는다).
-            if text("action") == "approve" and not (who[1] and (acc.get(who[0]) or {}).get("otp")):
-                return self.send(403, {"error": "otp_setup_required"})
-            req.update(op="signer_" + text("action"), fingerprint=text("fingerprint"), otp=who[1])
-        else:                                      # /web/signers/remove
+            req.update(op="signer_" + text("action"), fingerprint=text("fingerprint"))
+            if text("action") == "approve":        # 서명 키를 늘린다: 이미 허용된 키로 서명한 승인이 필요하다
+                req["approval"] = approval()
+                if not req["approval"]:
+                    return self.send(400, {"error": "signature_required"})
+        else:                                      # /manage/signers/remove
             if not SIGNER_RE.match(text("name")):
                 return self.send(400, {"error": "invalid_name"})
             req.update(op="signer_remove", name=text("name"))
@@ -818,31 +871,41 @@ class H(BaseHTTPRequestHandler):
             if not web:
                 return self.send(401, {"error": "unauthorized"})
             sc = self.scope(web[0])
-            need = require_otp()
-            is_admin = WEB["admin"] and accounts.can(web[2], "accounts")
-            return self.send(200, {"account": web[0], "role": web[2], "otp": web[1],
-                                   "otp_required": need,
-                                   "settings": {"signer_approval": accounts.settings(c.ETC)["signer_requires"] == "approve",
-                                                "require_otp": need} if is_admin else None,
+            # 웹 화면은 보기만 한다. 요청은 앱에서 보낸다
+            return self.send(200, {"account": web[0], "role": web[2], "otp": web[1], "otp_required": require_otp(),
                                    "otp_set": bool((accounts.load().get(web[0]) or {}).get("otp")),
-                                   "repos": None if sc is None else sorted(sc),
-                                   "can": {"redeploy": accounts.can(web[2], "redeploy"),
-                                           "pause": accounts.can(web[2], "redeploy"),
-                                           "approve": accounts.can(web[2], "redeploy"),
-                                           "rollback": ROLLBACK["on"] and accounts.can(web[2], "stacks"),
-                                           "admin": WEB["admin"] and accounts.can(web[2], "accounts")}})
+                                   "repos": None if sc is None else sorted(sc)})
         if web and not web[1] and path not in SETUP_GET and require_otp():
             return self.send(403, {"error": "otp_setup_required"})
-        if path == "/web/accounts" and WEB["on"]:
-            if not (web and WEB["admin"] and accounts.can(web[2], "accounts")):
-                return self.send(403 if web else 401, {"error": "forbidden" if web else "unauthorized"})
-            return self.send(200, {"accounts": [
-                {"name": n, "role": accounts.role_of(r), "otp": bool(isinstance(r, dict) and r.get("otp")),
-                 "repos": r.get("repos") if isinstance(r, dict) and isinstance(r.get("repos"), list) else None,
-                 "created_at": r.get("created_at") if isinstance(r, dict) else None, "me": n == web[0]}
-                for n, r in sorted(accounts.load().items())], "max": LIMITS["accounts"]})
+        if path.startswith("/manage/"):            # 앱의 관리 세션으로 읽는 것들
+            who = self.session()
+            if not who:
+                return self.send(401, {"error": "session_required"})
+            mine = accounts.load().get(who[0]) or {}
+            need = require_otp()
+            if path == "/manage/me":
+                sc = self.scope(who[0])
+                return self.send(200, {"account": who[0], "role": who[2], "otp": who[1], "otp_required": need,
+                                       "otp_set": bool(mine.get("otp")), "repos": None if sc is None else sorted(sc),
+                                       "can": {k: accounts.can(who[2], k) for k in ("redeploy", "stacks", "accounts")},
+                                       "remote_admin": ADMIN["on"], "rollback": ROLLBACK["on"],
+                                       "server_id": c.server_id()})
+            if not who[1] and need:
+                return self.send(403, {"error": "otp_setup_required"})
+            if not (ADMIN["on"] and accounts.can(who[2], "accounts")):
+                return self.send(403, {"error": "forbidden"})
+            if path == "/manage/accounts":
+                return self.send(200, {"accounts": [
+                    {"name": n, "role": accounts.role_of(r), "otp": bool(isinstance(r, dict) and r.get("otp")),
+                     "repos": r.get("repos") if isinstance(r, dict) and isinstance(r.get("repos"), list) else None,
+                     "created_at": r.get("created_at") if isinstance(r, dict) else None, "me": n == who[0]}
+                    for n, r in sorted(accounts.load().items())], "max": LIMITS["accounts"]})
+            if path == "/manage/settings":
+                return self.send(200, {"signer_approval": accounts.settings(c.ETC)["signer_requires"] == "approve",
+                                       "require_otp": need})
+            return self.send(404, {"error": "not_found"})
         # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
-        if not self.authed() and not (web and (path != "/repos" or (WEB["admin"] and accounts.can(web[2], "stacks")))):
+        if not self.authed() and not (web and path != "/repos"):
             time.sleep(0.5)
             return self.send(401, {"error": self.token_wait() or "unauthorized"})
 
@@ -960,7 +1023,7 @@ def main():
         WEB["ttl"] = 60 * (wm if isinstance(wm, int) and not isinstance(wm, bool) and 5 <= wm <= 720 else 60)
         WEB["require_otp"] = ops.get("web_require_otp") is True
         ROLLBACK["on"] = ops.get("remote_rollback") is True
-        WEB["admin"] = ops.get("web_admin") is not False
+        ADMIN["on"] = ops.get("remote_admin", ops.get("web_admin")) is not False
         for t in ops.get("trusted_proxies", []) or []:
             try:
                 TRUSTED.append(ipaddress.ip_network(t, strict=False))

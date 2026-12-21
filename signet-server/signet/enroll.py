@@ -8,7 +8,9 @@ import json
 import os
 import re
 import stat
+import shutil
 import sys
+import tempfile
 import time
 
 from . import accounts as accts
@@ -194,6 +196,13 @@ def apply(req):
 
     why = accts.signer_wait(req.get("otp") is True, (accts.load().get(who) or {}) if who else {},
                             settings()["signer_requires"])
+    # 첫 키: 허용된 키도 기다리는 키도 없는 서버에서 admin 계정이 보낸 요청은 승인 없이 넣는다.
+    # 승인에 서명할 키가 아직 없기 때문이다. 둘째 키부터는 이미 있는 키의 서명이 필요하다.
+    first = (not _active(_lines(ALLOWED)) and not pending() and who is not None
+             and accts.role_of(accts.load().get(who) or {"role": "viewer"}) == "admin"
+             and not (accts.load().get(who) or {}).get("unconfirmed"))
+    if first:
+        why = None
     # 같은 이름의 기기가 이미 있으면, 이 키가 허락될 때 그 기기의 조회 토큰이 새것으로 바뀐다
     dup = name in token_devices()
     if why is None:
@@ -201,7 +210,8 @@ def apply(req):
         _set_token(name, tok, who)
         publish()
         c.emit("signer_added", "critical", f"서명 키 등록: {name}",
-               f"{asked} 등록했습니다. 지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=name, fingerprint=fp, ip=ip,
+               f"{asked} 등록했습니다. " + ("이 서버의 첫 키라서 승인 없이 넣었습니다. " if first else "")
+               + f"지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=name, fingerprint=fp, ip=ip,
                account=who, replaced=dup or None)
         return
     items = [p for p in pending() if p.get("key") != key]
@@ -238,7 +248,7 @@ def reject(fp, by):
     return "요청 거부"
 
 
-def approve(who, by="서버 명령"):
+def approve(who, by="서버 명령", signed=None):
     """대기 중인 키를 허락한다. who: 이름 또는 지문. by: 누가(서버 명령, 또는 웹 화면에서 승인한 계정)."""
     items = pending()
     hit = [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
@@ -260,8 +270,9 @@ def approve(who, by="서버 명령"):
     _save_pending([x for x in items if x is not p])
     publish()
     c.emit("signer_added", "critical", f"서명 키 등록: {p['principal']}",
-           f"{c.actor(by)} 승인했습니다. 지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=p["principal"], fingerprint=fp,
-           replaced=dup or None)
+           f"{c.actor(by)} 승인했습니다. " + (f"{signed} 키로 서명한 승인입니다. " if signed else "")
+           + f"지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=p["principal"], fingerprint=fp,
+           replaced=dup or None, signed_by=signed)
     return (f"{p['principal']} ({fp}) 키를 허락했습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
             + (f"\n같은 이름({p['principal']})의 기존 기기는 조회 토큰이 바뀌어 다시 등록해야 합니다." if dup else ""))
 
@@ -410,6 +421,105 @@ def authorize(req, what):
 FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 
 
+APPROVE_NS = "signet-approve"                  # 승인 서명의 용도(ssh-keygen -Y sign -n). 커밋 서명(git)과 섞이지 않는다
+USED = f"{c.STATE}/.approvals.json"            # 이미 쓴 승인(다시 쓰지 못하게). root 600
+APPROVE_TTL = 600                              # 서명한 승인은 10분 안에 써야 한다
+
+
+def approval_text(server, action, target, nonce, expires):
+    """서명하는 문장. 앱이 같은 글자를 만들어 서명한다(명세 6.14)."""
+    return f"signet-approve v1\nserver: {server}\naction: {action}\ntarget: {target}\nnonce: {nonce}\nexpires: {expires}\n"
+
+
+def check_approval(req, action, target):
+    """믿는 범위를 넓히는 요청에 붙은 승인 서명을 확인한다. 통과하면 서명한 키의 이름을 돌려준다.
+
+    창구는 계정과 세션을 확인하지만, 창구가 뚫리면 그 확인도 꾸며낼 수 있다. 이 서명은 PC 에만 있는
+    서명 키로 만든 것이라 창구가 만들어 낼 수 없다. 허용된(폐기하지 않은) 키의 서명이어야 하고,
+    이 서버, 이 일, 이 대상을 가리켜야 하며, 한 번만 쓸 수 있다.
+    """
+    a = req.get("approval")
+    if not (isinstance(a, dict) and isinstance(a.get("payload"), str) and isinstance(a.get("signature"), str)):
+        raise ValueError("서명 키로 서명한 승인이 필요합니다. 앱에서 승인해 주세요.")
+    m = re.fullmatch(r"signet-approve v1\nserver: ([0-9a-f]{32})\naction: ([a-z_]{1,32})\ntarget: ([^\n]{1,200})\n"
+                     r"nonce: ([0-9a-f]{32})\nexpires: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\n", a["payload"])
+    if not m:
+        raise ValueError("승인의 형식이 올바르지 않습니다.")
+    server, act, tgt, nonce, exp = m.groups()
+    if not c.server_id() or server != c.server_id():
+        raise ValueError("다른 서버에 낸 승인입니다.")
+    if act != action or tgt != target:
+        raise ValueError("승인한 내용이 요청과 다릅니다.")
+    now = c.now()
+    far = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + APPROVE_TTL + 120))
+    if exp < now or exp > far:
+        raise ValueError("승인의 기한이 지났거나 너무 깁니다. 다시 승인해 주세요.")
+    used = c.read_json(USED, {}) or {}
+    used = {k: v for k, v in used.items() if isinstance(v, str) and v >= now} if isinstance(used, dict) else {}
+    if nonce in used:
+        raise ValueError("이미 쓴 승인입니다.")
+    keys = [k for k in (_key_of(l) for l in _active(_lines(ALLOWED))) if k and not is_revoked(k[2])]
+    if not keys:
+        raise ValueError("허용된 서명 키가 없습니다. 첫 키는 앱에서 등록하거나 서버에서 signet add-signer 로 넣습니다.")
+    d = tempfile.mkdtemp(prefix="signet-approve-")
+    try:
+        with open(f"{d}/allowed", "w", encoding="utf-8") as f:
+            f.writelines(f'{n} namespaces="{APPROVE_NS}" {t} {k}\n' for n, t, k in keys)
+        with open(f"{d}/sig", "w", encoding="ascii", errors="replace") as f:
+            f.write(a["signature"] if a["signature"].endswith("\n") else a["signature"] + "\n")
+        env = {"PATH": c.GIT_ENV["PATH"]}
+        rc, out, _ = c.run(["ssh-keygen", "-Y", "find-principals", "-f", f"{d}/allowed", "-s", f"{d}/sig"], env=env, timeout=10)
+        who = out.split()[0] if rc == 0 and out.split() else None
+        if not (who and NAME_RE.match(who)):
+            raise ValueError("허용된 서명 키의 서명이 아닙니다.")
+        rc, _, _ = c.run(["ssh-keygen", "-Y", "verify", "-f", f"{d}/allowed", "-I", who, "-n", APPROVE_NS, "-s", f"{d}/sig"],
+                         env=env, timeout=10, input=a["payload"])
+        if rc != 0:
+            raise ValueError("승인의 서명이 맞지 않습니다.")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    used[nonce] = exp
+    c.write_json(USED, used, 0o600)
+    return who
+
+
+def add_signer(name, pubkey):
+    """서버에서 서명 키를 바로 넣는다(signet add-signer). pubkey: 공개 키 한 줄, 또는 그 파일의 경로.
+
+    조회 토큰은 만들지 않는다. 그 PC 의 앱에서 같은 키로 등록하면 토큰만 받는다(이미 허용된 키라 승인이 없다).
+    """
+    if not (isinstance(name, str) and NAME_RE.match(name)):
+        raise ValueError("이름 형식이 올바르지 않습니다.")
+    text = pubkey
+    if os.path.isfile(pubkey):
+        with open(pubkey, encoding="utf-8", errors="replace") as f:
+            text = f.read(4096)
+    parts = text.split()
+    i = next((n for n, p in enumerate(parts) if p in KEY_TYPES), None)
+    if i is None or i + 1 >= len(parts) or not KEY_RE.match(parts[i + 1]):
+        raise ValueError("공개 키를 읽을 수 없습니다. ssh-ed25519 로 시작하는 한 줄이나 .pub 파일을 주세요.")
+    ktype, key = parts[i], parts[i + 1]
+    fp = fingerprint(ktype, key)
+    if is_revoked(key):
+        raise ValueError(f"폐기한 키라서 넣을 수 없습니다. 지문은 {fp}입니다.")
+    have = [k for k in (_key_of(l) for l in _active(_lines(ALLOWED))) if k]
+    if any(k[2] == key for k in have):
+        raise ValueError(f"이미 허용된 키입니다. 지문은 {fp}입니다.")
+    if any(k[0] == name for k in have):
+        raise ValueError(f"{name} 이름의 키가 이미 있습니다. 다른 이름을 쓰거나 먼저 remove-signer 로 지워 주세요.")
+    _allow(name, ktype, key)
+    gone = [p for p in pending() if p.get("key") == key]
+    if gone:                                   # 같은 키가 승인을 기다리고 있었으면 그 요청으로 토큰까지 잇는다
+        p = gone[0]
+        if isinstance(p.get("token_sha256"), str) and HEX64.match(p["token_sha256"]):
+            _set_token(name, p["token_sha256"], p.get("account"))
+        _save_pending([x for x in pending() if x.get("key") != key])
+    publish()
+    c.emit("signer_added", "critical", f"서명 키 등록: {name}", f"서버에서 넣었습니다. 지문은 {fp}입니다.",
+           principal=name, fingerprint=fp)
+    return f"{name} ({fp}) 키를 넣었습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
+
+
 def in_scope(req):
     """그 계정에 보이는 저장소의 스택인가(admin 은 전부). 창구가 봤더라도 여기서 다시 본다."""
     st = c.load_config()["stacks"].get(req.get("name")) if isinstance(req.get("name"), str) else None
@@ -417,20 +527,19 @@ def in_scope(req):
         raise ValueError("이 계정에 허용되지 않은 저장소입니다.")
 
 
-def web_admin(req):
-    """웹 화면의 관리 요청. 요청한 계정이 지금도 admin 인지 여기서 다시 본다(자기 비밀번호 변경만 예외).
+def manage(req):
+    """앱의 관리 요청. 요청한 계정이 지금도 admin 인지 여기서 다시 본다(자기 비밀번호·OTP 만 예외).
 
     계정을 지우거나 역할을 내려 admin 이 하나도 남지 않게 되는 요청은 받지 않는다.
-    웹 화면이나 웹 관리를 꺼 둔 서버에서는 창구가 내려놓았더라도 반영하지 않는다(창구가 뚫려도 꺼 둔 것은 꺼진 채다).
+    원격 관리를 꺼 둔 서버에서는 창구가 내려놓았더라도 반영하지 않는다(창구가 뚫려도 꺼 둔 것은 꺼진 채다).
+    믿는 범위를 넓히는 세 가지(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기)는 서명한 승인을 확인한다.
     """
     op, name = req.get("op"), req.get("name")
     who = req.get("account")
-    web_on, admin_on = c.web_opts()
-    if not web_on:
-        raise ValueError("웹 화면이 꺼져 있습니다.")
+    _, admin_on = c.web_opts()
     mine = op in ("passwd", "set_otp") and name == who      # 자기 비밀번호·OTP: 역할과 무관
     if not admin_on and not mine:
-        raise ValueError("웹 관리가 꺼져 있습니다.")
+        raise ValueError("원격 관리가 꺼져 있습니다.")
     if mine:
         if who not in accts.load():
             raise ValueError(f"{who} 계정이 없습니다.")
@@ -470,9 +579,8 @@ def web_admin(req):
         key, val = req.get("key"), req.get("value")
         if key not in ("signer_approval", "require_otp") or not isinstance(val, bool):
             raise ValueError("처리할 수 없는 요청입니다.")
-        # 느슨하게 바꾸는 일은 OTP 를 켠 admin 이 OTP 로 로그인한 세션에서만 받는다
-        if val is False and (not (acc.get(who) or {}).get("otp") or req.get("otp") is not True):
-            raise ValueError("OTP를 켠 admin 계정만 이 설정을 끌 수 있습니다.")
+        if val is False:                       # 느슨하게 바꾸는 일은 서명한 승인이 있어야 한다
+            check_approval(req, "setting_off", key)
         cur = accts.site_settings(c.ETC)
         if key == "signer_approval":
             cur["signer_requires"] = "approve" if val else "otp"
@@ -489,10 +597,9 @@ def web_admin(req):
             raise ValueError("지문 형식이 올바르지 않습니다.")
         if op == "signer_reject":
             return reject(fp, by)
-        # 서명 키를 늘리는 일이다. OTP 를 켠 admin 이 OTP 로 로그인한 세션에서만 받는다.
-        if not (acc.get(who) or {}).get("otp") or req.get("otp") is not True:
-            raise ValueError("OTP를 켠 admin 계정만 키를 승인할 수 있습니다.")
-        return approve(fp, by=by)
+        # 서명 키를 늘리는 일이다. 이미 허용된 키로 서명한 승인이 있어야 한다.
+        signed = check_approval(req, "signer_approve", fp)
+        return approve(fp, by=by, signed=signed)
     if op == "repos":
         if accts.role_of(acc.get(name)) == "admin" and req.get("repos") is not None:
             raise ValueError("admin 계정은 늘 전체 저장소를 봅니다.")
@@ -522,6 +629,7 @@ def web_admin(req):
         cur = c.added_owners()
         low = [x.lower() for x in cur]
         if op == "owner_add":
+            check_approval(req, "owner_add", o)
             if o.lower() in [x.lower() for x in c.owners(c.load_config())]:
                 raise ValueError(f"{o} 소유자는 이미 있습니다.")
             if len(cur) >= 16:
@@ -529,7 +637,7 @@ def web_admin(req):
             cur.append(o)
         else:
             if o.lower() not in low:
-                raise ValueError(f"{o} 소유자는 웹에서 추가한 것이 아니라서 여기서 지울 수 없습니다.")
+                raise ValueError(f"{o} 소유자는 앱에서 추가한 것이 아니라서 여기서 지울 수 없습니다.")
             cur = [x for x in cur if x.lower() != o.lower()]
         c.write_json(f"{c.ETC}/{c.OWNERS_FILE}", cur)
         os.chmod(f"{c.ETC}/{c.OWNERS_FILE}", 0o644)
@@ -577,8 +685,8 @@ def main():
                 elif action == "stack_rollback":
                     authorize(req, "stacks")
                     stacks.rollback(req)
-                elif action == "web_admin":
-                    web_admin(req)
+                elif action == "manage":
+                    manage(req)
                 elif action == "repos_refresh":
                     # 로그인한 앱이 저장소 목록을 새로 달라고 한 것. 조회는 네트워크가 있는 부품이 한다.
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
@@ -597,7 +705,7 @@ def main():
                 # 어느 스택의 요청이었는지 실어 준다(앱과 웹 화면이 자기 요청의 답을 가려낸다)
                 nm = req.get("name") if isinstance(req, dict) else None
                 on = nm if isinstance(nm, str) and c.NAME_RE.match(nm) else None
-                if action == "web_admin":
+                if action == "manage":
                     c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200])
                 elif action == "deploy_approve":
                     c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200], stack=on)

@@ -133,6 +133,50 @@ class EnrollTest(unittest.TestCase):
         enroll.apply(dict(self.req, account="cli"))
         self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
 
+    def test_first_key_needs_no_approval(self):
+        """허용된 키가 하나도 없는 서버에서 admin 계정이 보낸 첫 키는 승인 없이 들어간다. 둘째부터는 기다린다."""
+        with open(f"{self.d}/projects.toml", "w") as f:
+            f.write('[accounts]\nsigner_requires = "approve"\n')
+        accounts.save({"boss": {"pw": {}, "role": "admin"}, "dan": {"pw": {}, "role": "deployer"},
+                       "newbie": {"pw": {}, "role": "admin", "unconfirmed": True}})
+        for who in ("dan", "newbie", None):                               # admin 이 아니거나 확인하지 않은 계정은 첫 키라도 기다린다
+            enroll.apply(dict(self.req, account=who, otp=False))
+            self.assertEqual(len(enroll.pending()), 1)
+            enroll.remove_signer("pc1")
+        enroll.apply(dict(self.req, account="dan", otp=False))            # 기다리는 키가 있으면 첫 키로 보지 않는다
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        k2 = open(f"{self.d}/k2.pub").read().split()[1]
+        enroll.apply(dict(self.req, principal="pc2", key=k2, account="boss", otp=False))
+        self.assertEqual(len(enroll.pending()), 2)
+        enroll.remove_signer("pc1"), enroll.remove_signer("pc2")
+        enroll.apply(dict(self.req, account="boss", otp=False))           # 첫 키
+        self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
+        ev = [json.loads(l) for l in open(c.EVENTS)][-1]
+        self.assertEqual(ev["type"], "signer_added")
+        self.assertIn("첫 키라서 승인 없이", ev["detail"])
+        enroll.apply(dict(self.req, principal="pc2", key=k2, account="boss", otp=True, token_sha256="b" * 64))
+        self.assertEqual([p["principal"] for p in enroll.pending()], ["pc2"])
+
+    def test_add_signer_command(self):
+        """signet add-signer: 서버에서 공개 키를 바로 넣는다. 줄로도, .pub 파일로도 받는다."""
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        line = open(f"{self.d}/k2.pub").read()
+        self.assertIn("넣었습니다", enroll.add_signer("pc1", f"{self.d}/k.pub"))
+        self.assertIn("넣었습니다", enroll.add_signer("pc2", line))
+        text = open(enroll.ALLOWED).read()
+        self.assertIn(f'pc1 namespaces="git" ssh-ed25519 {self.req["key"]}', text)
+        self.assertIn(f'pc2 namespaces="git" ssh-ed25519 {line.split()[1]}', text)
+        self.assertEqual(open(enroll.TOKENS).read(), "")                  # 조회 토큰은 앱에서 등록할 때 받는다
+        self.assertEqual(self.events(), ["signer_added", "signer_added"])
+        for name, key in (("pc1", line), ("pc3", line), ("a b", line), ("pc3", "ssh-rsa AAAA"), ("pc3", "nothing")):
+            with self.assertRaises(ValueError):
+                enroll.add_signer(name, key)
+        enroll.apply(dict(self.req, token_sha256="c" * 64))               # 그 PC 의 앱이 같은 키로 등록: 토큰만 받는다
+        self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + " pc1\n")
+        enroll.remove_signer("pc2")
+        with self.assertRaises(ValueError):                               # 폐기한 키는 다시 넣지 못한다
+            enroll.add_signer("pc2", line)
+
     def test_remove_and_revoke(self):
         enroll.apply(self.req)
         fp = json.load(open(f"{c.STATE}/signers.json"))["signers"][0]["fingerprint"]

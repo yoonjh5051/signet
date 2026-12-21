@@ -20,7 +20,9 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 OPS_PREFIX = "/ops/v1"
 OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
             "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout",
-            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove", "/web/signers/approve", "/web/otp", "/web/settings")
+            # 관리(앱의 관리 세션으로만 받는다. 웹 화면은 보기만 한다)
+            "/manage/password", "/manage/otp", "/manage/accounts", "/manage/github", "/manage/signers/remove",
+            "/manage/signers/approve", "/manage/settings")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -141,8 +143,8 @@ def web_opts():
     except (OSError, ValueError):
         ops = None
     ops = ops if isinstance(ops, dict) else {}
-    on = ops.get("web") is True
-    return on, on and ops.get("web_admin") is not False
+    # 관리(계정·GitHub·키·설정)는 앱이 한다. [ops] remote_admin = false 로 끈다(예전 이름 web_admin 도 읽는다).
+    return ops.get("web") is True, ops.get("remote_admin", ops.get("web_admin")) is not False
 
 
 def rollback_opts(cfg):

@@ -10,6 +10,7 @@
     signet list-accounts           계정 목록
     signet confirm-account <이름>  관리 화면에서 만들거나 바꾼 계정을 확인한다(그래야 그 계정으로 새 서명 키가 바로 등록된다)
     signet list-signers            서명 키(허용·대기)와 조회 토큰 목록
+    signet add-signer <이름> <공개 키|.pub 파일>   서명 키를 바로 넣는다(첫 키, 또는 앱 없이 넣을 때)
     signet approve-signer <이름|지문>   승인을 기다리는 서명 키를 허락한다
     signet remove-signer <이름|지문>    서명 키를 폐기한다(대기 중인 요청이면 버린다)
     signet revoke-token <기기>     그 기기의 조회 토큰을 폐기한다
@@ -201,7 +202,7 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
         if not a.totp_match(secret, code):
             raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
-    if by == CLI or by == WEB:      # 웹에서 자기 OTP 를 켠 것은 확인 표시를 건드리지 않는다
+    if by == CLI or by == WEB:      # 앱에서 자기 OTP 를 켠 것은 확인 표시를 건드리지 않는다
         _mark(acc[name], by)
     _commit(acc, path)
     c.emit("account_changed", "warning", f"OTP 켜짐: {name}", f"{c.actor(by)} OTP를 켰습니다.", account=name)
@@ -300,6 +301,16 @@ def main(argv=None):
         return 0
     if argv == ["list-signers"]:
         print(enroll.list_signers())
+        return 0
+    if argv[:1] == ["add-signer"] and len(argv) >= 3:
+        if os.geteuid() != 0:
+            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
+            return 1
+        try:
+            print(enroll.add_signer(argv[1], " ".join(argv[2:])))    # 공개 키 한 줄을 따옴표 없이 줘도 받는다
+        except (ValueError, OSError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
         return 0
     if argv[:1] == ["set-repos"] and len(argv) >= 3:
         if os.geteuid() != 0:

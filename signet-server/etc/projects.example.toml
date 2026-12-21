@@ -12,8 +12,8 @@ listen = "127.0.0.1:3300"        # 창구가 듣는 주소. 리버스 프록시�
 # web = true                          # 기본 웹 화면(/ops/ui/). HTTPS 에서만 된다
 # web_session_minutes = 60            # 5~720
 # web_require_otp = true              # OTP 를 켠 계정만 웹에 로그인하게 한다
-# web_admin = false                   # 웹에서 관리(계정·GitHub·스택·키)를 받지 않는다. 기본은 admin 계정이 웹에서 관리한다
-# remote_rollback = true              # 앱·웹에서 이전 배포본으로 되돌릴 수 있게 한다(admin 계정). 기본은 서버 명령으로만
+# remote_admin = false                # 앱의 관리(계정·GitHub·서명 키·설정)를 받지 않는다. 기본은 admin 계정이 앱에서 관리한다
+# remote_rollback = true              # 앱에서 이전 배포본으로 되돌릴 수 있게 한다(admin 계정). 기본은 서버 명령으로만
 # rollback_depth = 5                  # 되돌릴 수 있는 최근 배포본 개수(1~20)
 
 # [accounts]

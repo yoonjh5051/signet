@@ -534,25 +534,68 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 
 ### 6.13 기본 웹 화면의 경로
 
-서버가 `[ops] web = true` 일 때만 있다. 앱은 쓰지 않는다.
+서버가 `[ops] web = true` 일 때만 있다. 앱은 쓰지 않는다. 웹 화면은 보기만 한다(v0.12): 브라우저가 보내는 요청은 로그인과 로그아웃뿐이고, 웹 세션으로 온 그 밖의 `POST` 는 `401 session_required` 다.
 
 - `GET /ops/ui/`, `/ops/ui/app.js`, `/ops/ui/app.css` — 정적 파일. 그 밖의 경로는 404.
-- `POST /web/login` `{"username", "password", "otp"?}` → `200 {"status": "ok"}` 와 세션 쿠키(`__Secure-signet_web`, `HttpOnly`·`Secure`·`SameSite=Strict`·`Path=/ops`). 본문에 세션 값은 없다. 오류는 6.1절과 같고, 서버가 `web_require_otp` 인데 OTP 를 켜지 않은 계정이면 `403 otp_setup_required`.
+- `POST /web/login` `{"username", "password", "otp"?, "remember"?}` → `200 {"status": "ok"}` 와 세션 쿠키(`__Secure-signet_web`, `HttpOnly`·`Secure`·`SameSite=Strict`·`Path=/ops`). 본문에 세션 값은 없다. 오류는 6.1절과 같다. OTP 코드를 넣은 로그인에 `"remember": true` 가 있으면 30일짜리 쿠키 `__Secure-signet_dev` 를 같이 준다. 이 쿠키가 있는 브라우저는 그 계정의 웹 로그인에서 OTP 코드를 묻지 않는다(비밀번호는 묻는다). 계정의 비밀번호나 OTP 가 바뀌면 못 쓴다. `/session`·`/signers` 에는 통하지 않는다.
 - `POST /web/logout` → 쿠키를 지운다.
-- `GET /web/me` → `{"account", "role", "otp", "can": {"redeploy", "pause", "approve", "rollback", "admin"}}`, 세션이 없으면 401.
-- 쿠키가 있으면 3·4절의 조회를 Bearer 토큰 없이 받는다(`/repos` 는 제외). `POST /stacks/redeploy`·`/stacks/pause`·`/stacks/resume`·`/stacks/rollback`·`/deploys/approve` 도 받는다(본문에 `session` 없이).
-- 쿠키로 하는 `POST` 는 `X-Signet-Web: 1` 머리와 `Content-Type: application/json` 이 있어야 하고, `Origin` 이 있으면 `Host` 와 같아야 한다. 아니면 403.
-- 관리(`admin` 계정, 서버가 `web_admin = false` 면 404). 전부 `202 {"status": "accepted"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`). root 부품도 `[ops] web`·`web_admin` 을 다시 보고, 꺼 둔 서버에서는 반영하지 않는다(자기 비밀번호는 `web` 만 켜져 있으면 된다).
-  - `GET /web/accounts` → `{"accounts": [{"name", "role", "otp", "created_at", "me"}], "max"}`
-  - `POST /web/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove", "name", "password"?, "role"?}`. 자기 계정의 `role`·`remove` 는 `400 self`, 비밀번호가 10자 미만이면 `400 weak_password`
-  - `POST /web/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다
-  - `POST /web/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(키는 10분 동안 창구의 메모리에만 있다), `{"op": "confirm", "code"}` → 코드가 맞으면 `202`, 틀리면 `400 otp_invalid`(5번까지). 이미 켠 계정은 OTP 로 로그인한 세션에서만 다시 시작할 수 있다(`403 otp_setup_required`). `GET /web/me` 에 `otp_set`(계정에 OTP 가 있는가)이 온다. `otp` 는 지금처럼 이 세션이 OTP 로 로그인했는가다
-  - `POST /web/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. 사건 `gh_token_changed`·`owners_changed`(warning)
-  - `POST /web/signers/remove` `{"name"}`
-  - `POST /web/signers/approve` `{"action": "approve"|"reject", "fingerprint"}` — 대기 중인 키. 승인은 OTP 를 켠 `admin` 이 OTP 로 로그인한 세션에서만 받는다(아니면 `403 otp_setup_required`). root 부품도 같은 조건을 다시 본다. 사건: `signer_added`, 거부는 `signer_declined`(warning)
-  - `POST /web/accounts` 의 `{"op": "repos", "name", "repos": ["소유자/저장소", …] | null}` — 그 계정에 보일 저장소(`null` 은 전부). `GET /web/accounts` 의 계정과 `GET /web/me` 에 `repos` 가 온다
-  - `POST /stacks`·`/stacks/remove`, `GET /repos` 도 `admin` 의 쿠키로 받는다
-- `GET /events?tail=1&limit=N` — 과거를 건너뛰지 않고 마지막 N건과 지금의 `cursor` 를 준다(화면이 처음 열릴 때 쓴다).
+- `GET /web/me` → `{"account", "role", "otp", "otp_required", "otp_set", "repos"}`, 세션이 없으면 401.
+- 웹 세션으로 읽는 것: `/status`, `/deploys`, `/deploys/{id}`, `/events`, `/signers`. `/repos` 는 주지 않는다.
+- `Cookie` 로 온 `POST` 는 `X-Signet-Web: 1` 과 `Content-Type: application/json` 이 있어야 하고, `Origin` 이 있으면 `Host` 와 같아야 한다.
+
+### 6.14 관리 — `/manage/*` (v0.12)
+
+앱이 관리 세션(6.1절의 `Authorization: Bearer sgs_…`)으로 쓴다. 웹 세션으로는 받지 않는다. 세션이 없으면 `401 session_required`.
+
+읽기:
+
+- `GET /manage/me` → `{"account", "role", "otp", "otp_required", "otp_set", "repos", "can": {"redeploy", "stacks", "accounts"}, "remote_admin", "rollback", "server_id"}`. `otp` 는 이 세션이 OTP 로 로그인한 것인지, `otp_set` 은 계정에 OTP 가 켜져 있는지다. `server_id` 는 승인에 서명할 때 쓴다.
+- `GET /manage/accounts`(admin) → `{"accounts": [{"name", "role", "otp", "repos", "created_at", "me"}], "max"}`
+- `GET /manage/settings`(admin) → `{"signer_approval": true|false, "require_otp": true|false}`
+- 대기 중인 서명 키는 `GET /signers` 의 `pending[]`, GitHub 토큰 상태는 `/status` 의 `github` 에 있다(조회 토큰으로 읽는다).
+
+쓰기는 전부 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유). root 부품이 계정·역할을 다시 본다.
+
+- `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`, `400 weak_password`(10자 미만).
+- `POST /manage/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(`qr` 은 0/1 문자열의 줄들. 키는 10분 동안 창구의 메모리에만 있다). `{"op": "confirm", "code"}` → `202`. 코드가 틀리면 `400 otp_invalid`. 이미 켠 계정이 새것으로 바꾸는 `begin` 은 OTP 로 로그인한 세션에서만(`403 otp_setup_required`). 켠 뒤에는 다시 로그인해야 OTP 를 확인한 세션이 된다.
+- 아래는 `admin` 만(`403 forbidden`). 서버가 `[ops] remote_admin = false` 면 `404`.
+  - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "role"?, "repos"?}`. 자기 계정의 `role`·`remove` 는 `400 self`. `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부).
+  - `POST /manage/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. **`owner_add` 는 `approval` 필요.**
+  - `POST /manage/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.**
+  - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
+  - `POST /manage/signers/remove` `{"name"}`
+- OTP 필수인 서버에서 OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 다만 그런 서버는 OTP 가 없는 계정의 `POST /session` 자체를 `403 otp_setup_required` 로 거절하므로, 앱은 **OTP 가 필수가 되기 전에** 켜도록 이끌어야 한다(필수로 바뀐 뒤 OTP 가 없는 계정은 서버에서 `signet set-otp` 로 켠다).
+
+**서명한 승인(`approval`)**: 믿는 범위를 넓히는 세 가지에 붙인다. 계정과 OTP 만으로는 되지 않는다.
+
+```json
+"approval": {"payload": "signet-approve v1
+server: <server_id>
+action: <action>
+target: <target>
+nonce: <16바이트 hex>
+expires: 2026-12-21T02:10:00Z
+",
+             "signature": "-----BEGIN SSH SIGNATURE-----
+…
+-----END SSH SIGNATURE-----
+"}
+```
+
+| 요청 | `action` | `target` |
+|---|---|---|
+| 서명 키 승인 | `signer_approve` | 그 키의 지문(`SHA256:…`) |
+| 저장소 소유자 추가 | `owner_add` | 소유자 이름(요청의 `owner` 와 글자까지 같게) |
+| 설정 끄기 | `setting_off` | `signer_approval` 또는 `require_otp` |
+
+- `payload` 는 위 여섯 줄 그대로다(줄마다 `
+`, 마지막 줄 뒤에도). `server` 는 `/manage/me` 의 `server_id`, `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
+- `signature` 는 그 `payload` 바이트를 이 PC 의 서명 키로 서명한 것이다: `ssh-keygen -Y sign -f <키> -n signet-approve` 의 출력 전체. 네임스페이스는 `signet-approve` 다(`git` 으로 한 서명은 받지 않는다).
+- 확인은 root 부품이 한다. 허용 목록에 있고 폐기하지 않은 키의 서명이어야 하고, `server`·`action`·`target` 이 요청과 같아야 하며, 기한 안이고 처음 쓰는 `nonce` 여야 한다. 어긋나면 `admin_rejected` 사건이 온다.
+- `approval` 이 없거나 형식이 아니면 창구가 `400 signature_required` 로 돌려준다.
+- 이 PC 의 키가 아직 허용되지 않았으면 서명해도 통하지 않는다. 앱은 그때 "이 PC 의 키가 승인된 뒤에 할 수 있습니다"로 알린다.
+
+**첫 키**: 허용된 키도 대기 중인 키도 없는 서버에서 `admin` 계정이 보낸 `POST /signers` 는 승인 없이 등록된다(응답에 `approval` 이 없다). 서버에서 `signet add-signer` 로 넣을 수도 있다.
 
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
 
@@ -639,7 +682,17 @@ v0.11: 형식은 더하기만 했다.
 - 사건의 `detail` 을 사람이 읽는 문장으로 고쳤다(예: `alice 계정이 OTP 없이 요청했습니다. 지문은 SHA256:…입니다.`). `title` 은 짧은 표기 그대로다. 서버 명령과 주소를 적지 않는다. 분기는 지금처럼 `type` 으로 한다.
 - `POST /signers/check` 추가(5.1). OTP 켜기 응답에 `qr`(0/1 문자열의 줄들)이 온다.
 - 새 서명 키는 기본으로 전부 승인을 기다린다(`"approval": "pending"`). 서버가 `signer_requires = "otp"` 일 때만 OTP 를 확인한 요청이 바로 등록된다.
-- OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다. 앱은 "웹 화면에서 OTP를 설정하세요"로 안내한다. 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
+- OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다. 앱은 OTP 설정으로 안내한다(v0.12 부터 OTP 는 앱에서 켠다, 6.14). 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
 - `POST /web/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`(admin). 끄는 것은 OTP 로 로그인한 세션만(`403 otp_setup_required`). 사건 `settings_changed`. `/web/me` 의 `settings` 로 지금 값을 준다.
 - `/status` 의 `github` 에 `excess`(토큰에 있는 필요 없는 권한의 이름들. 없으면 `[]`, 아직 보지 않았으면 `null`), `kind`(`fine-grained`|`classic`), `expires`(없으면 `null`), `checked_at`. 사건 `gh_token_excess`(warning, admin 에게만).
 - 통하지 않는 조회 토큰의 `401` 이 까닭을 알려 준다: 승인을 기다리는 요청의 토큰이면 `{"error": "signer_pending"}`, 거부됐거나 버려진 요청의 토큰이면 `{"error": "signer_declined"}`(30일 동안), 그 밖에는 지금처럼 `unauthorized`. 승인 전의 PC 는 `/events` 를 받지 못하므로 앱은 대기 중에 조회의 이 값으로 거부를 안다. 다시 등록을 요청하면 `signer_pending` 으로 돌아간다. 상태 코드는 그대로 `401` 이라 옛 앱은 달라지는 것이 없다.
+
+v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱만 한다.
+
+- `/web/*` 의 쓰기 경로(`/web/accounts`·`/web/password`·`/web/otp`·`/web/github`·`/web/settings`·`/web/signers/*`)가 없어지고 `/manage/*` 가 생겼다(6.14). 관리 세션으로만 받는다.
+- 스택 요청(`/stacks*`, `/deploys/approve`)도 웹 세션으로는 받지 않는다. 요청 파일의 `via` 는 늘 `session` 이다.
+- 서명 키 승인, 소유자 추가, 설정 끄기에 서명한 승인(`approval`)이 필요하다(6.14). 없으면 `400 signature_required`.
+- 허용된 키가 없는 서버의 첫 키는 `admin` 계정이 보내면 승인 없이 등록된다.
+- `GET /web/me` 에서 `can`·`settings` 가 빠졌다. 웹 로그인에 `remember`(6.13).
+- 사건 `signer_added` 에 `signed_by`(승인에 서명한 키의 이름).
+- 서버 설정 이름 `web_admin` → `remote_admin`(예전 이름도 읽는다). 웹 화면을 켜지 않은 서버에서도 `/manage/*` 는 된다.
