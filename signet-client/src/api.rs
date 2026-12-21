@@ -180,6 +180,21 @@ pub struct Stack {
     /// 되돌릴 수 있는 배포본, 최근 것부터. 원격 되돌리기를 켠 서버만 준다 (v0.10).
     #[serde(deserialize_with = "nd")]
     pub rollback_to: Vec<RollbackTarget>,
+    /// 끝 커밋이 배포본에서 이어지지 않아 거부된 상태 (v0.14). 서명한 승인으로 이어 받을 수 있다.
+    /// 이어 받지 못하는 서버이거나 그런 상태가 아니면 없다.
+    pub history_blocked: Option<HistoryBlocked>,
+}
+
+/// `stacks[].history_blocked` (v0.14, 서버 인수인계 6.1).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct HistoryBlocked {
+    /// 거부된 끝 커밋. 이어 받기 승인의 대상이다.
+    pub commit: Option<String>,
+    /// 지금 배포본.
+    pub deployed: Option<String>,
+    /// 이미 이어 받기를 승인한 서명자. 배포 부품이 다음 주기에 배포한다.
+    pub accepted_by: Option<String>,
 }
 
 impl Stack {
@@ -270,6 +285,25 @@ pub struct Signature {
     pub kind: Option<SigKind>,
     /// 서명은 유효하지만 이 스택에 허락되지 않은 서명자일 때의 까닭 (v0.10).
     pub note: Option<String>,
+    /// 서명 말고 다른 근거로 받았으면 그 방식 (v0.14). `merge`: GitHub 병합 커밋을 서버가 다시 계산해 확인했다.
+    pub via: Option<String>,
+    /// `via` 가 `merge` 일 때 합친 두 커밋. `principal`·`fingerprint` 는 `head`(보통 PR 의 끝 커밋)의 서명이다.
+    pub merge: Option<MergeParents>,
+}
+
+impl Signature {
+    /// GitHub 병합 커밋을 서버가 다시 계산해 받은 것인가.
+    pub fn is_merge(&self) -> bool {
+        self.via.as_deref() == Some("merge")
+    }
+}
+
+/// `signature.merge` (v0.14): 병합 커밋의 첫 부모(`base`)와 둘째 부모(`head`).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct MergeParents {
+    pub base: Option<String>,
+    pub head: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -535,6 +569,7 @@ fn nd_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 /// - `/stacks/pause`: `name`, `reason`(선택)
 /// - `/stacks/rollback`: `name`, `commit`
 /// - `/deploys/approve`: `name`, `commit`, `action`(`approve`·`reject`)
+/// - `/stacks/accept-history`: `name`, `commit`, `approval` (v0.14, 서명한 승인 `history_accept`)
 #[derive(Serialize, Default)]
 pub struct StackRequest<'a> {
     pub name: &'a str,
@@ -548,6 +583,13 @@ pub struct StackRequest<'a> {
     pub commit: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<&'a serde_json::Value>,
+}
+
+/// 이력 이어 받기 승인의 대상: `<스택>:<끝 커밋>` (서버 인수인계 6.1).
+pub fn history_target(stack: &str, commit: &str) -> String {
+    format!("{stack}:{commit}")
 }
 
 /// `GET /repos` — 서버 토큰 주인의 저장소·브랜치 목록.
@@ -1060,5 +1102,39 @@ mod tests {
         let p = approval_payload("ab12", "signer_approve", "SHA256:x", "00ff", "2026-12-21T02:10:00Z");
         assert_eq!(p, "signet-approve v1\nserver: ab12\naction: signer_approve\ntarget: SHA256:x\nnonce: 00ff\nexpires: 2026-12-21T02:10:00Z\n");
         assert_eq!(p.lines().count(), 6);
+    }
+
+    #[test]
+    fn v014_history_and_merge() {
+        let st: Status = serde_json::from_str(
+            r#"{"stacks":[{"name":"shop","state":"rejected","github_tip":"1111111111111111111111111111111111111111",
+                "history_blocked":{"commit":"1111111111111111111111111111111111111111","deployed":"2222222222222222222222222222222222222222"},
+                "signature":{"status":"valid","principal":"alice","fingerprint":"SHA256:x","kind":"ssh","via":"merge",
+                             "merge":{"base":"3333333333333333333333333333333333333333","head":"4444444444444444444444444444444444444444"}}},
+              {"name":"blog","signature":{"status":"valid","principal":"alice","kind":"ssh"}}]}"#,
+        )
+        .unwrap();
+        let shop = &st.stacks[0];
+        let h = shop.history_blocked.as_ref().unwrap();
+        assert_eq!(h.commit.as_deref(), Some("1111111111111111111111111111111111111111"));
+        assert_eq!(h.accepted_by, None);
+        assert!(shop.signature.is_merge());
+        assert_eq!(shop.signature.merge.as_ref().unwrap().head.as_deref(), Some("4444444444444444444444444444444444444444"));
+        // 옛 서버: 키가 없으면 전과 같다.
+        let blog = &st.stacks[1];
+        assert!(blog.history_blocked.is_none());
+        assert!(!blog.signature.is_merge());
+    }
+
+    #[test]
+    fn history_accept_request() {
+        assert_eq!(history_target("shop", "abc"), "shop:abc");
+        let ap = serde_json::json!({"payload": "signet-approve v1\n", "signature": "sig"});
+        let req = StackRequest { name: "shop", commit: Some("abc"), approval: Some(&ap), ..Default::default() };
+        let v: serde_json::Value = serde_json::to_value(&req).unwrap();
+        assert_eq!(v, serde_json::json!({"name": "shop", "commit": "abc", "approval": {"payload": "signet-approve v1\n", "signature": "sig"}}));
+        // 승인을 붙이지 않는 요청에는 키가 없다.
+        let plain = serde_json::to_value(StackRequest { name: "shop", ..Default::default() }).unwrap();
+        assert_eq!(plain, serde_json::json!({"name": "shop"}));
     }
 }

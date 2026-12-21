@@ -397,6 +397,28 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
     shot_with(gfx, W, H, theme, dir, "app-stack-add", |ui| crate::dialogs::stack(ui, &app));
     app.stack_dlg = None;
 
+    // 이력이 바뀌어 거부된 스택과 이어 받기 창, GitHub 병합 커밋으로 받은 스택 (v0.14).
+    let saved = app.status.clone();
+    if let Some(st) = app.status.as_mut().and_then(|s| s.stacks.first_mut()) {
+        let tip = st.github_tip.clone().unwrap_or_else(|| "1".repeat(40));
+        st.history_blocked = Some(signet::api::HistoryBlocked { commit: Some(tip.clone()), deployed: st.deployed_commit.clone(), accepted_by: None });
+        let name = st.name.clone();
+        let subject = st.github_tip_subject.clone();
+        app.view = View::Stacks;
+        app.selected.insert(View::Stacks, 0);
+        shot(gfx, &app, theme, dir, "app-history");
+        app.stack_dlg = Some(StackDialog::preview_op(crate::net::StackOp::AcceptHistory, &name, &tip, subject));
+        shot_with(gfx, W, H, theme, dir, "app-history-dialog", |ui| crate::dialogs::stack(ui, &app));
+        app.stack_dlg = None;
+    }
+    app.status = saved.clone();
+    if let Some(st) = app.status.as_mut().and_then(|s| s.stacks.first_mut()) {
+        st.signature.via = Some("merge".into());
+        st.signature.merge = Some(signet::api::MergeParents { base: st.deployed_commit.clone(), head: Some("4".repeat(40)) });
+        shot(gfx, &app, theme, dir, "app-merge");
+    }
+    app.status = saved;
+
     // 잠금 해제 창, 긴급 알림 창 (각자 크기의 작은 창).
     app.vault.lock();
     app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false });

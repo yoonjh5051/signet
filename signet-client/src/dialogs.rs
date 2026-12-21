@@ -521,6 +521,9 @@ fn stack_confirm_text(d: &StackDialog) -> String {
         StackOp::Approve => format!("{name}의 {commit} 배포를 승인합니다. 승인한 계정이 배포 기록에 남습니다."),
         StackOp::Reject => format!("{name}의 {commit} 배포를 거부합니다. 이 커밋은 배포되지 않습니다."),
         StackOp::Rollback => format!("고른 배포본으로 되돌리고 {name} 배포를 일시정지합니다. 재개하면 마지막 커밋이 다시 배포됩니다."),
+        StackOp::AcceptHistory => format!(
+            "{name}의 브랜치 이력이 바뀌어 {commit}이 배포본에서 이어지지 않습니다. 이 커밋을 새 기준으로 받아 배포합니다. 이 PC의 서명 키로 승인합니다. 직접 이력을 바꾼 것이 아니면 받지 마세요."
+        ),
         _ => stack_redeploy_text(name),
     }
 }
@@ -536,6 +539,7 @@ fn stack_op_words(op: StackOp) -> (&'static str, &'static str, bool) {
         StackOp::Approve => ("배포 승인", "승인", false),
         StackOp::Reject => ("승인 거부", "거부", true),
         StackOp::Rollback => ("되돌리기", "되돌리기", true),
+        StackOp::AcceptHistory => ("이력 이어 받기", "서명하고 받기", true),
     }
 }
 
@@ -546,7 +550,7 @@ fn confirm_extra_height(d: &StackDialog) -> f32 {
     match d.op {
         StackOp::Pause => 60.0 + 14.0,
         StackOp::Rollback => d.targets.len() as f32 * TARGET_ROW_H + 8.0 + 14.0,
-        StackOp::Approve | StackOp::Reject if d.subject.is_some() => 44.0 + 14.0,
+        StackOp::Approve | StackOp::Reject | StackOp::AcceptHistory if d.subject.is_some() => 44.0 + 14.0,
         _ => 0.0,
     }
 }
@@ -578,7 +582,7 @@ fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32) {
                 ui.hit(r, Action::StackPickTarget(i));
             }
         }
-        StackOp::Approve | StackOp::Reject => {
+        StackOp::Approve | StackOp::Reject | StackOp::AcceptHistory => {
             if let Some(subject) = &d.subject {
                 let r = Rect::new(x, y, w, 44.0);
                 ui.fill_round(r, 9.0, t.neutral_soft);

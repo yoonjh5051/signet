@@ -51,9 +51,20 @@ impl App {
         if self.signed.contains(tip) {
             return None;
         }
+        // GitHub 병합 커밋(v0.14)은 이 PC 에서 서명하지 않는다. 서명은 합친 커밋(head)의 것이므로 그것으로 본다.
+        if stack.signature.is_merge()
+            && stack.signature.merge.as_ref().and_then(|m| m.head.as_ref()).is_some_and(|h| self.signed.contains(h))
+        {
+            return None;
+        }
         let mine = stack.signature.status == SigStatus::Valid
             && self.key.as_ref().is_some_and(|k| stack.signature.fingerprint.as_deref() == Some(k.fingerprint.as_str()));
         Some(mine)
+    }
+
+    /// 끝 커밋 자체를 이 PC 에서 서명했는가.
+    pub fn signed_tip(&self, stack: &signet::api::Stack) -> bool {
+        stack.github_tip.as_ref().is_some_and(|t| self.signed.contains(t))
     }
 
     pub(super) fn check_unknown_commits(&mut self) {

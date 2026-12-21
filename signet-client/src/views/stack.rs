@@ -74,6 +74,20 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         }
         y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &text);
     }
+    // 이력을 다시 써서 거부된 끝 커밋 (v0.14). 서명한 승인으로 그 커밋을 새 기준으로 받는다.
+    if let Some(h) = &s.history_blocked {
+        let deployed = short_hash(h.deployed.as_deref().unwrap_or(""));
+        match h.accepted_by.as_deref().filter(|b| !b.is_empty()) {
+            Some(by) => {
+                y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &format!("{by} 키로 이력 이어 받기를 승인했습니다. 다음 배포 주기에 배포합니다."));
+            }
+            None => {
+                y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, &format!("이력이 바뀌었습니다. 마지막 커밋이 배포본 {deployed}에서 이어지지 않아 배포하지 않았습니다. 직접 이력을 바꾼 것이 아니면 저장소부터 살펴보세요."));
+                ui.button_auto(x, y - 6.0, "이력 이어 받기…", Btn::Primary, open(StackOp::AcceptHistory), true);
+                y += 26.0 + 24.0;
+            }
+        }
+    }
     // 스택에 보내는 요청. 실패했거나 건너뛴 마지막 커밋은 한 번 더 시도하게 할 수 있다(서명 때문에 거부된 것은 아니다).
     // 일시정지·재개·되돌리기는 0.10 서버부터 받는다. 배포하는 스택(enforce)에만 뜻이 있다.
     let mut bx = x;
@@ -112,7 +126,9 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
             y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, "마지막 커밋은 이 PC에서 서명한 커밋이 아닙니다.");
         }
         None => {
-            if s.github_tip.is_some() {
+            if s.github_tip.is_some() && s.signature.is_merge() && !app.signed_tip(s) {
+                y = banner(ui, x, y, w, Tone::Ok, glyph::COMPLETED, "GitHub에서 병합한 커밋입니다. 합친 커밋은 이 PC에서 서명했습니다.");
+            } else if s.github_tip.is_some() {
                 y = banner(ui, x, y, w, Tone::Ok, glyph::COMPLETED, "마지막 커밋은 이 PC에서 서명했습니다.");
             }
         }
@@ -128,6 +144,13 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
     let mut sig = vec![f("상태", sig_text).pill(sig_tone)];
     if let Some(p) = &s.signature.principal {
         sig.push(f("등록 이름", p.clone()));
+    }
+    // GitHub 병합 커밋 (v0.14). 서명은 합친 커밋(head)의 것이다.
+    if s.signature.is_merge() {
+        sig.push(f("확인 방식", "GitHub 병합 커밋입니다. 서버가 다시 계산한 병합과 같습니다.".to_string()).wrap());
+        if let Some(head) = s.signature.merge.as_ref().and_then(|m| m.head.clone()) {
+            sig.push(f("합친 커밋", head).mono().copy());
+        }
     }
     if let Some(fp) = &s.signature.fingerprint {
         let mine = app.key.as_ref().is_some_and(|k| &k.fingerprint == fp);

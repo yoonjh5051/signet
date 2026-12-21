@@ -23,7 +23,7 @@ pub const ROLES: [&str; 3] = ["viewer", "deployer", "admin"];
 /// 접수한 뒤 결과 사건을 기다리는 시간.
 const RESULT_WAIT_SECS: i64 = 60;
 /// 승인 서명의 기한. 서버는 10분 안을 받는다.
-const APPROVE_TTL_SECS: i64 = 300;
+pub(crate) const APPROVE_TTL_SECS: i64 = 300;
 
 pub fn role_label(role: &str) -> &'static str {
     match role {
@@ -210,6 +210,8 @@ pub enum ApproveFor {
     Manage { op: Op, body: Value },
     /// 이미 허용된 이 키로 조회 토큰을 다시 받는다 (등록 화면, `token_renew`).
     Renew,
+    /// 스택 요청 창의 이력 이어 받기 (`history_accept`). 창이 대상과 세션을 들고 있다.
+    Stack,
 }
 
 /// 서명한 승인을 기다리는 요청. 서명 창이 이것을 들고 있다.
@@ -228,6 +230,7 @@ impl ApproveJob {
         match &self.purpose {
             ApproveFor::Manage { op, .. } => op.label(),
             ApproveFor::Renew => "토큰 다시 받기".into(),
+            ApproveFor::Stack => "이력 이어 받기".into(),
         }
     }
 
@@ -236,6 +239,7 @@ impl ApproveJob {
         match self.purpose {
             ApproveFor::Manage { .. } => "관리 요청을 승인합니다",
             ApproveFor::Renew => "이 키로 토큰을 다시 받습니다",
+            ApproveFor::Stack => "바뀐 이력을 이어 받습니다",
         }
     }
 }
@@ -678,7 +682,7 @@ impl App {
             .unwrap_or_else(|| self.settings.server_url.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("").to_string())
     }
 
-    /// 그 계정의 비밀번호·OTP 를 바꾸려면 승인이 필요한가: admin 이거나 어느 스택의 승인자 (인수인계 0-C).
+    /// 그 계정의 비밀번호·OTP 를 바꾸려면 승인이 필요한가: admin 이거나 어느 스택의 승인자 (HANDOVER 4절).
     /// 모르면 필요하다고 본다(서버는 필요 없는 승인을 보지 않는다).
     fn reset_protected(&self, op: &Op) -> bool {
         match op {
@@ -697,15 +701,22 @@ impl App {
 
     /// 서명한 승인을 낼 수 없는 까닭. 이 PC 의 키가 서버에서 허용돼 있어야 한다.
     pub fn approve_blocker(&self) -> Result<(), String> {
+        let id = self.manage.me.as_ref().and_then(|m| m.server_id.as_deref()).unwrap_or("");
+        self.approve_key_blocker(id)
+    }
+
+    /// `approve_blocker` 에서 서버 식별자를 따로 받는 것. 스택 요청 창은 `/status` 의 값을 쓴다.
+    pub fn approve_key_blocker(&self, server_id: &str) -> Result<(), String> {
         if self.settings.key_path.is_empty() || self.key.is_none() {
             return Err("이 PC에 서명 키가 없습니다.".into());
         }
         if self.key_registered() != Some(true) {
             return Err("이 PC의 키가 승인된 뒤에 할 수 있습니다.".into());
         }
-        match self.manage.me.as_ref().and_then(|m| m.server_id.as_deref()) {
-            Some(id) if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(()),
-            _ => Err("서버 식별자를 받지 못했습니다. 새로 고친 뒤 다시 시도하세요.".into()),
+        if server_id.len() == 32 && server_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(())
+        } else {
+            Err("서버 식별자를 받지 못했습니다. 새로 고친 뒤 다시 시도하세요.".into())
         }
     }
 
@@ -719,6 +730,7 @@ impl App {
                 self.manage_send(op, body);
             }
             ApproveFor::Renew => self.ob_renew_signed(approval),
+            ApproveFor::Stack => self.stack_history_signed(approval),
         }
     }
 
@@ -726,6 +738,7 @@ impl App {
         match job.purpose {
             ApproveFor::Manage { .. } => self.mg_notice(NoticeKind::Error, why),
             ApproveFor::Renew => self.ob_renew_failed(why),
+            ApproveFor::Stack => self.stack_history_sign_failed(why),
         }
     }
 
@@ -762,7 +775,7 @@ impl App {
                         }
                     }
                     (Op::OtpConfirm, _) => {
-                        // 켠 뒤에는 세션을 버리고 OTP 로 다시 로그인한다 (인수인계 0-0).
+                        // 켠 뒤에는 세션을 버리고 OTP 로 다시 로그인한다 (명세 6.1).
                         self.manage.notice = Some((NoticeKind::Ok, "OTP를 켰습니다. 이제 OTP 코드로 다시 로그인하세요.".into()));
                         self.manage_logout(None);
                         self.manage.need_otp = true;
