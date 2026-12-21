@@ -58,6 +58,30 @@ def can(role, what):
     """그 역할이 what("signer" | "redeploy" | "stacks")을 할 수 있는가."""
     need = NEEDS.get(what)
     return need is not None and role in ROLES and ROLES.index(role) >= ROLES.index(need)
+REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
+
+
+def scope_of(rec):
+    """이 계정에 보이는 저장소. None 이면 전부다. admin 은 늘 전부 본다.
+
+    기록의 repos 는 "소유자/저장소" 목록이다. 나중에 저장소마다 다른 권한을 주게 되면 같은 자리에
+    {"소유자/저장소": 권한} 꼴로 넓힌다(목록은 "보인다"로 읽는다).
+    """
+    if role_of(rec) == "admin" or not isinstance(rec, dict):
+        return None
+    r = rec.get("repos")
+    if isinstance(r, dict):
+        r = list(r)
+    if not isinstance(r, list):
+        return None
+    return {x.lower() for x in r if isinstance(x, str)}
+
+
+def sees(rec, repo):
+    sc = scope_of(rec)
+    return sc is None or (isinstance(repo, str) and repo.lower() in sc)
+
+
 SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}$")
 
 

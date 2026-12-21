@@ -911,8 +911,8 @@ def manual(argv):
             old = old if rc == 0 else None
         d["attempt"] = tip
         if a.pause:
-            set_paused(a.stack, "서버에서 명령으로", f"되돌림 {tip[:7]}")
-            c.emit("stack_paused", "warning", f"{a.stack} 배포 일시정지", f"되돌림 {tip[:7]} · 서버에서 명령으로", stack=a.stack)
+            set_paused(a.stack, "서버 명령", f"되돌림 {tip[:7]}")
+            c.emit("stack_paused", "warning", f"{a.stack} 배포 일시정지", f"되돌림 {tip[:7]} · 서버 명령", stack=a.stack)
         rec = execute(a.stack, st, d, s, tip, old, manual=True)
     print(f"{rec['result']}: {rec['id']}  (기록 {c.STATE}/deploy-logs/{rec['id']}.log)")
     return 0 if rec["result"] == "succeeded" else 1

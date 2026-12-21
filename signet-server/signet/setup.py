@@ -316,7 +316,7 @@ def add_stack(argv):
     except Exception as e:
         os.unlink(path)
         raise Fail(f"설정을 읽지 못해 되돌렸습니다: {e}") from None
-    c.emit("stack_added", "critical", f"{a.name} 스택 추가", f"{a.repo}@{a.branch} → {dd} · 서버에서 추가",
+    c.emit("stack_added", "critical", f"{a.name} 스택 추가", f"{a.repo}@{a.branch} → {dd} · 서버 명령",
            stack=a.name, repo=a.repo, ip="local", deploy_key=pub)
     steps = [f"1. GitHub 에 배포 키를 등록합니다(읽기 전용, 'Allow write access' 는 끕니다).\n"
              f"   https://github.com/{a.repo}/settings/keys/new\n   {pub}",
@@ -348,7 +348,7 @@ def remove_stack(argv):
     else:
         raise Fail(f"{name} 은 {c.ETC}/projects.toml 에 적혀 있습니다. 그 파일에서 [stacks.{name}] 을 지워 주세요.")
     c.emit("stack_removed", "critical", f"{name} 스택 제외",
-           f"{st['repo']}@{st['branch']} 의 자동 배포를 멈췄습니다. 폴더와 컨테이너는 그대로입니다 · 서버에서 제외",
+           f"{st['repo']}@{st['branch']} · 폴더·컨테이너 유지 · 서버 명령",
            stack=name, repo=st["repo"], ip="local")
     return f"스택 {name} 을 뺐습니다. {how}\n폴더 {st.get('deploy_dir')} 와 컨테이너는 그대로입니다."
 
@@ -668,7 +668,7 @@ def pause_stack(argv):
     from . import stacks
     if not argv:
         raise Fail("사용법: signet pause-stack <이름> [사유]")
-    stacks.pause({"name": argv[0], "reason": " ".join(argv[1:])}, by="서버에서 명령으로")
+    stacks.pause({"name": argv[0], "reason": " ".join(argv[1:])}, by="서버 명령")
     return f"{argv[0]} 의 배포를 멈췄습니다. 서명 판정과 알림은 계속 나옵니다. 다시 켜려면: sudo signet resume-stack {argv[0]}"
 
 
@@ -676,7 +676,7 @@ def resume_stack(argv):
     from . import stacks
     if len(argv) != 1:
         raise Fail("사용법: signet resume-stack <이름>")
-    stacks.resume({"name": argv[0]}, by="서버에서 명령으로")
+    stacks.resume({"name": argv[0]}, by="서버 명령")
     return f"{argv[0]} 의 배포를 다시 켰습니다. 다음 주기에 끝 커밋을 판정합니다."
 
 
@@ -701,7 +701,7 @@ def approve_deploy(argv, decision="approve"):
     commit = argv[1] if len(argv) == 2 else tip
     if len(argv) == 2 and len(commit) >= 7 and tip.startswith(commit):
         commit = tip
-    stacks.approve({"name": argv[0], "commit": commit, "decision": decision}, by="서버에서 명령으로")
+    stacks.approve({"name": argv[0], "commit": commit, "decision": decision}, by="서버 명령")
     return f"{argv[0]} {commit[:7]} " + ("승인됨. 다음 주기에 배포합니다." if decision == "approve" else "거부됨.")
 
 
@@ -724,7 +724,7 @@ def rollback_stack(argv):
     hit = [x["commit"] for x in cands if x["commit"].startswith(argv[1]) and len(argv[1]) >= 7]
     if len(hit) != 1:
         raise Fail(f"되돌릴 수 있는 배포본이 아님: {argv[1]}  (목록: signet rollback-stack {argv[0]})")
-    stacks.rollback({"name": argv[0], "commit": hit[0]}, by="서버에서 명령으로")
+    stacks.rollback({"name": argv[0], "commit": hit[0]}, by="서버 명령")
     return (f"{argv[0]} 를 {hit[0][:7]} 로 되돌립니다(다음 주기, 서명을 다시 확인). 되돌린 뒤 일시정지됩니다. "
             f"끝 커밋으로 돌아가려면: sudo signet resume-stack {argv[0]}")
 

@@ -294,7 +294,8 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
 | 202 | `{"status": "accepted", "principal": "dev-pc", "fingerprint": "SHA256:…", "token": "sgt_…"}` | 토큰을 자격 증명 관리자에 저장. 등록은 몇 초 안에 반영된다 → `GET /signers` 에 지문이 보일 때까지 2초 간격으로 최대 30초 확인 |
-| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다. 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "서버에서 `sudo signet approve-signer <기기 이름>`" 을 안내하고, 30초마다 조회를 다시 해 본다 |
+| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다. 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
+| 202 | 위와 같고 `"replaces": true` 가 더 있다(v0.11) | 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀌어 그 기기는 다시 등록해야 한다. 앱은 등록 결과 화면에 이를 알린다(다른 이름으로 다시 등록하면 피할 수 있다) |
 | 401 | `{"error": "otp_required"}` | OTP 입력 칸을 띄우고 `otp` 를 넣어 다시 보낸다 (틀린 시도로 세지 않는다) |
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
@@ -533,6 +534,8 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
   - `POST /web/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다
   - `POST /web/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. 사건 `gh_token_changed`·`owners_changed`(warning)
   - `POST /web/signers/remove` `{"name"}`
+  - `POST /web/signers/approve` `{"action": "approve"|"reject", "fingerprint"}` — 대기 중인 키. 승인은 OTP 를 켠 `admin` 이 OTP 로 로그인한 세션에서만 받는다(아니면 `403 otp_setup_required`). root 부품도 같은 조건을 다시 본다. 사건: `signer_added`, 거부는 `signer_declined`(warning)
+  - `POST /web/accounts` 의 `{"op": "repos", "name", "repos": ["소유자/저장소", …] | null}` — 그 계정에 보일 저장소(`null` 은 전부). `GET /web/accounts` 의 계정과 `GET /web/me` 에 `repos` 가 온다
   - `POST /stacks`·`/stacks/remove`, `GET /repos` 도 `admin` 의 쿠키로 받는다
 - `GET /events?tail=1&limit=N` — 과거를 건너뛰지 않고 마지막 N건과 지금의 `cursor` 를 준다(화면이 처음 열릴 때 쓴다).
 
@@ -611,3 +614,11 @@ v0.10.1: 형식은 그대로다.
 - `/events` 가 사건 번호를 숫자로 비교한다(999999 를 넘어 7자리가 되어도 순서가 맞다). 숫자가 아닌 `since` 는 처음부터 다시 준다.
 - 로그인 실패를 세는 표가 가득 차도 처음 보는 주소를 `429` 로 막지 않는다. 계정 단위 제한은 있는 계정에만 걸린다.
 - compose 정책 검사가 아는 항목만 받는다. 걸리면 지금처럼 `배포 실패`(`정책 검사`)다.
+
+v0.11: 형식은 더하기만 했다.
+
+- 웹 화면에서 대기 중인 서명 키를 승인·거부한다(6.13). 사건 `signer_declined` 추가.
+- `POST /signers` 응답에 `replaces`(5절). `GET /signers` 의 `pending[]` 에 `account`·`ip`·`replaces`. 사건 `signer_pending` 에 `replaces: true`, `signer_added` 에 `replaced: true` 가 붙을 수 있다(같은 이름의 기존 기기는 조회가 끊긴다).
+- 계정별 저장소 범위. 범위를 정한 계정(웹 세션, 그 계정으로 등록한 기기의 조회 토큰)에는 `/status` 의 `stacks`, `/deploys`, `/events`, `/repos` 가 그 저장소 것만 온다. 범위 밖 스택에 보낸 요청은 `403 forbidden` 이다.
+- `admin` 이 아닌 계정에는 계정·로그인·GitHub 토큰·SSH 차단·외부 알림 사건이 오지 않고, 사건의 `ip` 가 빠진다. 계정이 적혀 있지 않은 예전 조회 토큰은 그대로 전부 받는다.
+- 사건의 `title`·`detail` 을 짧게 고쳤다. 서버 명령을 적지 않는다. 분기는 지금처럼 `type` 으로 한다.

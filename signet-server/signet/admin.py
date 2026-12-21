@@ -2,6 +2,7 @@
 
     signet add-account <이름> [--role <역할>]   계정을 만든다(비밀번호를 두 번 묻는다)
     signet set-role <이름> <역할>  역할을 바꾼다: viewer(조회) · deployer(+키 등록·재배포) · admin(+스택 추가·제외)
+    signet set-repos <이름> <소유자/저장소>…   그 계정에 보일 저장소를 정한다(admin 은 늘 전부). --all 이면 전부
     signet passwd <이름>           비밀번호를 바꾼다
     signet set-otp <이름>          OTP 를 켠다(코드를 한 번 확인한 뒤 저장한다). 다시 하면 새 것으로 바꾼다
     signet clear-otp <이름>        OTP 를 끈다
@@ -61,8 +62,8 @@ def _need(acc, name):
 
 
 LIST = f"{c.VAR}/accounts/list.json"        # 관리 화면이 읽는 목록(비밀 값 없음). root 가 쓴다
-CLI = "서버에서 명령으로"         # 누가 했는지: 사건 설명의 주어
-WEB = "관리자가"
+CLI = "서버 명령"         # 누가 했는지: 사건 설명 끝에 붙는다
+WEB = "관리 화면"
 
 
 def write_list(result=None, path=None):
@@ -75,7 +76,7 @@ def write_list(result=None, path=None):
         recent.append(result)
     acc = a.load(path)
     c.write_json(LIST, {"updated_at": c.now(), "max": c.limits()["accounts"], "accounts": [
-        {"name": n, "role": a.role_of(v), "otp": bool((v.get("otp") or {}).get("secret")),
+        {"name": n, "role": a.role_of(v), "repos": v.get("repos") if isinstance(v.get("repos"), list) else None, "otp": bool((v.get("otp") or {}).get("secret")),
          "unconfirmed": bool(v.get("unconfirmed")),
          "otp_enabled_at": (v.get("otp") or {}).get("enabled_at"), "created_at": v.get("created_at")}
         for n, v in sorted(acc.items())], "recent": recent}, mode=0o644)
@@ -104,7 +105,7 @@ def confirm_account(name, path=None):
     if not acc[name].pop("unconfirmed", None):
         return f"{name} 계정은 이미 확인돼 있습니다."
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"계정 확인: {name}", f"{CLI} {name} 계정을 확인했습니다.", account=name)
+    c.emit("account_changed", "warning", f"계정 확인: {name}", CLI, account=name)
     return f"{name} 계정을 확인했습니다. 이제 이 계정으로 등록하는 서명 키는 OTP 를 확인하면 바로 허락됩니다."
 
 
@@ -130,9 +131,27 @@ def set_role(name, role, path=None, by=CLI, ask=None):
     acc[name]["role"] = role
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"역할 변경: {name}", f"{by} {name} 계정의 역할을 {old} 에서 {role} 로 바꿨습니다.",
+    c.emit("account_changed", "warning", f"역할 변경: {name}", f"{old} → {role} · {by}",
            account=name, role=role)
     return f"{name} 계정의 역할을 {role} 로 바꿨습니다. 로그인해 있던 세션에도 바로 반영됩니다."
+
+
+def set_repos(name, repos, path=None, by=CLI):
+    """이 계정에 보일 저장소를 정한다. repos: "소유자/저장소" 목록, None 이면 전부."""
+    acc = a.load(path)
+    _need(acc, name)
+    if repos is not None:
+        if not (isinstance(repos, list) and len(repos) <= 64 and all(isinstance(x, str) and a.REPO_RE.match(x) for x in repos)):
+            raise ValueError("저장소 목록 형식 오류")
+        repos = sorted({x.lower() for x in repos})
+    if repos is None:
+        acc[name].pop("repos", None)
+    else:
+        acc[name]["repos"] = repos
+    _commit(acc, path)
+    what = "전체" if repos is None else (", ".join(repos) or "없음")
+    c.emit("account_changed", "warning", f"저장소 범위 변경: {name}", f"{what[:160]} · {by}", account=name)
+    return f"{name} 계정에 보이는 저장소: {what}"
 
 
 def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
@@ -150,7 +169,7 @@ def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
     acc[name] = {"pw": pw, "otp": None, "role": role, "created_at": c.now()}
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_added", "critical", f"새 계정: {name}", f"{by} {name} 계정을 만들었습니다 · 역할 {role}",
+    c.emit("account_added", "critical", f"새 계정: {name}", f"역할 {role} · {by}",
            account=name, role=role)
     return f"{name} 계정을 만들었습니다 (역할 {role}).\nOTP 를 켜려면: signet set-otp {name}"
 
@@ -161,7 +180,7 @@ def passwd(name, password=None, path=None, pw=None, by=CLI):
     acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{by} {name} 계정의 비밀번호를 바꿨습니다.", account=name)
+    c.emit("account_changed", "warning", f"비밀번호 변경: {name}", by, account=name)
     return f"{name} 계정의 비밀번호를 바꿨습니다."
 
 
@@ -184,7 +203,7 @@ def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=F
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 켜짐: {name}", f"{by} {name} 계정의 OTP 를 켰습니다.", account=name)
+    c.emit("account_changed", "warning", f"OTP 켜짐: {name}", by, account=name)
     return f"{name} 계정의 OTP 를 켰습니다."
 
 
@@ -194,7 +213,7 @@ def clear_otp(name, path=None, by=CLI):
     acc[name]["otp"] = None
     _mark(acc[name], by)
     _commit(acc, path)
-    c.emit("account_changed", "warning", f"OTP 꺼짐: {name}", f"{by} {name} 계정의 OTP 를 껐습니다.", account=name)
+    c.emit("account_changed", "warning", f"OTP 꺼짐: {name}", by, account=name)
     return f"{name} 계정의 OTP 를 껐습니다. 이제 비밀번호만으로 로그인됩니다."
 
 
@@ -203,7 +222,7 @@ def remove_account(name, path=None, by=CLI):
     _need(acc, name)
     del acc[name]
     _commit(acc, path)
-    c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{by} {name} 계정을 삭제했습니다.", account=name)
+    c.emit("account_removed", "warning", f"계정 삭제: {name}", by, account=name)
     return f"{name} 계정을 삭제했습니다." + ("" if acc else "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다.")
 
 
@@ -280,6 +299,16 @@ def main(argv=None):
         return 0
     if argv == ["list-signers"]:
         print(enroll.list_signers())
+        return 0
+    if argv[:1] == ["set-repos"] and len(argv) >= 3:
+        if os.geteuid() != 0:
+            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
+            return 1
+        try:
+            print(set_repos(argv[1], None if argv[2:] == ["--all"] else argv[2:]))
+        except (ValueError, OSError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
         return 0
     if argv[:1] == ["set-role"] or (argv[:1] == ["add-account"] and len(argv) > 2):
         if os.geteuid() != 0:

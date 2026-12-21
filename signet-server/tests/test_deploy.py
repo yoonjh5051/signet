@@ -333,7 +333,7 @@ class DeployTest(unittest.TestCase):
         # 재배포 요청으로 다시 열면 승인도 새로 받는다
         stacks.redeploy({"name": "s", "account": "dan"})
         self.assertEqual(self.tick()["waiting"]["approval"], "pending")
-        stacks.approve({"name": "s", "decision": "approve"}, by="서버에서 명령으로")
+        stacks.approve({"name": "s", "decision": "approve"}, by="서버 명령")
         self.assertEqual(self.tick()["deployed_commit"], tip2)
         # 시간 초과
         tip3 = self.commit({"a.txt": "5"})

@@ -144,7 +144,13 @@ pre.log { margin: 0; background: var(--surface); border: 1px solid var(--line); 
 td select:disabled { opacity: .6; }
 .hint { margin: 10px 0 0; font-size: 12.5px; color: var(--text-3); }
 .sub-h { margin: 18px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--text-2); }
-th.s-role { width: 150px; } th.s-otp { width: 90px; } th.s-act { width: 44%; }
+th.s-role { width: 130px; } th.s-repos { width: 90px; } th.s-otp { width: 70px; } th.s-act { width: 40%; }
+th.k-name { width: 20%; } th.k-type { width: 250px; } th.k-act { width: 190px; }
+.fp { display: block; overflow-wrap: anywhere; }
+.tag.warn { color: var(--warn); border-color: currentColor; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 12px; }
+.check { display: inline-flex; align-items: center; gap: 6px; }
+td .inline { flex-wrap: wrap; justify-content: flex-end; white-space: normal; }
 .rollback { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; font-size: 13px; color: var(--text-2); }
 
 .empty { padding: 44px 20px; text-align: center; color: var(--text-3); }

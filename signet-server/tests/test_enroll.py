@@ -70,7 +70,33 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + " pc1\n")
         self.assertEqual(enroll.pending(), [])
         self.assertEqual(self.events(), ["signer_pending", "signer_pending", "signer_added"])
-        self.assertIn("approve-signer pc1", open(c.EVENTS).readline())
+        self.assertIn("OTP 없이", open(c.EVENTS).readline())
+
+    def test_same_name_warns_before_replacing_the_old_device(self):
+        """같은 이름의 기기가 이미 있으면, 새 키의 요청·승인 사건과 승인 결과가 기존 기기의 조회가 끊긴다고 알린다."""
+        open(enroll.TOKENS, "w").write("d" * 64 + " pc1\n")              # 기존 PC
+        enroll.apply(dict(self.req, otp=False, account="alice"))
+        ev = [json.loads(l) for l in open(c.EVENTS)]
+        self.assertEqual((ev[-1]["type"], ev[-1].get("replaces")), ("signer_pending", True))
+        self.assertIn("같은 이름의 기기 있음", ev[-1]["detail"])
+        s = json.load(open(f"{c.STATE}/signers.json"))
+        self.assertEqual([(p["principal"], p["replaces"], p["account"]) for p in s["pending"]], [("pc1", True, "alice")])
+        self.assertEqual(open(enroll.TOKENS).read(), "d" * 64 + " pc1\n")  # 승인 전에는 그대로다
+        out = enroll.approve("pc1")
+        self.assertIn("기존 기기는 조회 토큰이 바뀌어", out)
+        self.assertEqual(open(enroll.TOKENS).read(), self.req["token_sha256"] + " pc1 alice\n")
+        ev = [json.loads(l) for l in open(c.EVENTS)]
+        self.assertEqual((ev[-1]["type"], ev[-1].get("replaced")), ("signer_added", True))
+
+    def test_reject_drops_only_the_request(self):
+        enroll.apply(dict(self.req, otp=False, account="alice"))
+        fp = enroll.pending()[0]["fingerprint"]
+        with self.assertRaises(ValueError):
+            enroll.reject("SHA256:" + "A" * 43, "계정 root1")
+        enroll.reject(fp, "계정 root1")
+        self.assertEqual(enroll.pending(), [])
+        self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
+        self.assertEqual(self.events()[-1], "signer_declined")
 
     def test_approve_mode_and_unconfirmed_account(self):
         with open(f"{self.d}/projects.toml", "w") as f:

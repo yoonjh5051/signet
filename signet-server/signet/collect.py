@@ -272,7 +272,7 @@ def notify_note():
             c.emit("notify_ok", "info", "외부 알림 복구", "")
         else:
             c.emit("notify_failed", "warning", "외부 알림 실패",
-                   f"{h.get('error') or '?'} · sudo signet notify-test")
+                   f"{h.get('error') or '?'}")
     elif was is None and not h["ok"]:
         c.emit("notify_failed", "warning", "외부 알림 실패", f"{h.get('error') or '?'}")
     c.cache_put("notify_ok", h["ok"])
@@ -368,7 +368,10 @@ def main():
             c.emit("daily_summary", "info", f"일일 요약 {today}", " · ".join(parts))
             c.cache_put("daily", today)
 
-    c.write_json(f"{c.STATE}/signers.json", signers())
+    sg = signers()
+    # 대기 중인 키는 등록 부품이 써 둔 것을 그대로 둔다(이 부품은 대기 목록을 읽지 않는다)
+    sg["pending"] = (c.read_json(f"{c.STATE}/signers.json", {}) or {}).get("pending") or []
+    c.write_json(f"{c.STATE}/signers.json", sg)
     c.write_json(f"{c.STATE}/status.json", st)
     return 0
 

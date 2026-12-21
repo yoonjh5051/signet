@@ -78,7 +78,7 @@
     invalid_credentials: "아이디 또는 비밀번호가 올바르지 않습니다.",
     otp_required: "인증 코드를 입력하세요.",
     otp_invalid: "인증 코드가 올바르지 않습니다.",
-    otp_setup_required: "OTP를 설정한 계정만 로그인할 수 있습니다.",
+    otp_setup_required: "OTP 설정이 필요합니다.",
     rate_limited: "로그인 시도 횟수를 초과했습니다. 10분 후 다시 시도하세요.",
     otp_locked: "인증 코드 입력이 잠겼습니다. 잠시 후 다시 시도하세요.",
     forbidden: "권한이 없습니다.",
@@ -125,7 +125,7 @@
         if (res.data.error === "otp_invalid") { otp.value = ""; otp.focus(); }
       }).catch(function () { go.disabled = false; err.textContent = "서버에 연결할 수 없습니다."; });
     } },
-      h("h1", { text: "signet" }),
+      h("h1", { text: "Signet" }),
       h("label", { class: "field" }, h("span", { text: "아이디" }), user),
       h("label", { class: "field" }, h("span", { text: "비밀번호" }), pass),
       otpField, err, go);
@@ -376,7 +376,7 @@
       bkNames.map(function (n) {
         return h("div", { class: "kv" }, h("span", { text: n }), h("span", { class: bk[n].last_result === "ok" ? "" : "sig bad", text: bk[n].last_ok_at ? ago(bk[n].last_ok_at) : "기록 없음" }));
       }),
-      h("div", { class: "kv" }, h("span", { text: "signet" }), h("span", { class: "mono", text: (ver.version || "?") + " · " + sha(ver.commit) })),
+      h("div", { class: "kv" }, h("span", { text: "Signet" }), h("span", { class: "mono", text: (ver.version || "?") + " · " + sha(ver.commit) })),
       h("div", { class: "kv" }, h("span", { text: "코드 서명" }), h("span", { text: ver.signed ? "확인됨" : ver.dirty ? "미커밋 변경 포함" : "확인 안 됨" }))));
     out.push(h("h2", { text: "서버 상태" }), h("div", { class: "grid" }, cards));
     return out;
@@ -451,31 +451,50 @@
   }
 
   function signersView() {
-    var head = [h("h1", { text: "서명 키" }), h("p", { class: "sub", text: "등록된 키로 서명한 커밋만 배포됩니다." })];
+    var head = [h("h1", { text: "서명 키" })];
+    var admin = S.me.can.admin;
     var d = S.signers;
     if (!d) return head.concat(h("div", { class: "panel" }, h("div", { class: "skeleton" })));
     var out = head.slice(), pend = d.pending || [], list = d.signers || [];
     if (pend.length) {
       out.push(h("h2", { text: "승인 대기" }), h("div", { class: "panel" }, h("table", { class: "stack" },
-        h("thead", null, h("tr", null, ["이름", "지문", "요청"].map(function (t) { return h("th", { text: t }); }))),
+        h("thead", null, h("tr", null, [["이름", "k-name"], ["지문", ""], ["요청", "k-type"]].concat(admin ? [["", "k-act"]] : []).map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
         h("tbody", null, pend.map(function (p) {
-          return h("tr", null, h("td", null, h("span", { class: "name", text: p.principal || "" })),
-            h("td", { "data-label": "지문" }, h("span", { class: "mono", text: p.fingerprint || "" })),
-            h("td", { "data-label": "요청" }, ago(p.requested_at)));
-        })))),
-        h("p", { class: "sub", text: "승인: sudo signet approve-signer <이름>" }));
+          var key = "ap:" + p.fingerprint, acts;
+          if (S.asking && S.asking.key === key && !S.me.otp) {
+            // 키 승인은 OTP 를 켠 계정으로 로그인했을 때만 된다. OTP 는 서버에서 켠다.
+            acts = h("span", { class: "inline" }, h("span", { class: "muted", text: "OTP 설정 필요" }),
+              h("code", { class: "mono", text: "sudo signet set-otp " + S.me.account }),
+              h("button", { class: "btn quiet", text: "닫기", onclick: function () { S.asking = null; draw(); } }));
+          } else if (S.asking && S.asking.key === key) {
+            acts = h("span", { class: "inline" }, p.replaces ? h("span", { class: "muted", text: "기존 " + p.principal + " 기기는 조회가 끊깁니다" }) : null,
+              h("button", { class: "btn primary", text: "승인", onclick: function () {
+                send("/web/signers/approve", { action: "approve", fingerprint: p.fingerprint }, p.principal + " 승인 요청됨");
+              } }),
+              h("button", { class: "btn quiet", text: "취소", onclick: function () { S.asking = null; draw(); } }));
+          } else {
+            acts = [h("button", { class: "btn primary", text: "승인", onclick: function () { S.asking = { key: key }; draw(); } }),
+              confirmBtn("rj:" + p.fingerprint, "거부", "", function () {
+                send("/web/signers/approve", { action: "reject", fingerprint: p.fingerprint }, p.principal + " 거부 요청됨");
+              })];
+          }
+          return h("tr", null, h("td", null, h("span", { class: "name", text: p.principal || "" }), p.replaces ? h("span", { class: "tag warn", text: "이름 중복" }) : null),
+            h("td", { "data-label": "지문" }, h("span", { class: "mono fp", text: p.fingerprint || "" })),
+            h("td", { "data-label": "요청" }, h("span", { class: "muted", text: [p.account, p.ip, ago(p.requested_at)].filter(Boolean).join(" · ") })),
+            admin ? h("td", { class: "actions" }, acts) : null);
+        })))));
       out.push(h("h2", { text: "등록된 키" }));
     }
     out.push(list.length ? h("div", { class: "panel" }, h("table", { class: "stack" },
-      h("thead", null, h("tr", null, ["이름", "지문", "종류"].concat(S.me.can.admin ? [""] : []).map(function (t) { return h("th", { text: t }); }))),
+      h("thead", null, h("tr", null, [["이름", "k-name"], ["지문", ""], ["종류", "k-type"]].concat(admin ? [["", "k-act"]] : []).map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
       h("tbody", null, list.map(function (k) {
         return h("tr", null, h("td", null, h("span", { class: "name", text: k.principal || "" })),
-          h("td", { "data-label": "지문" }, h("span", { class: "mono", text: k.fingerprint || "" })),
+          h("td", { "data-label": "지문" }, h("span", { class: "mono fp", text: k.fingerprint || "" })),
           h("td", { "data-label": "종류" }, h("span", { class: "muted", text: k.key_type || "" })),
-          S.me.can.admin ? h("td", { class: "actions" }, confirmBtn("key:" + k.principal, "제거", "이 키로는 더 배포할 수 없습니다", function () {
+          S.me.can.admin ? h("td", { class: "actions" }, confirmBtn("key:" + k.principal, "제거", "", function () {
             send("/web/signers/remove", { name: k.principal }, k.principal + " 제거 요청됨");
           })) : null);
-      })))) : h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "등록된 키 없음" }), "키를 등록해야 배포할 수 있습니다.")));
+      })))) : h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "등록된 키 없음" }))));
     return out;
   }
 
@@ -512,7 +531,7 @@
         return h("option", { value: r, text: ROLE[r] });
       }));
       out.push(h("div", { class: "panel" }, h("table", { class: "stack" },
-        h("thead", null, h("tr", null, [["계정", ""], ["역할", "s-role"], ["OTP", "s-otp"], ["", "s-act"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
+        h("thead", null, h("tr", null, [["계정", ""], ["역할", "s-role"], ["저장소", "s-repos"], ["OTP", "s-otp"], ["", "s-act"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
         h("tbody", null, acc.accounts.map(function (a) {
           var sel = h("select", { "aria-label": a.name + " 역할", disabled: a.me, onchange: function () {
             send("/web/accounts", { op: "role", name: a.name, role: sel.value }, a.name + " 역할 변경 요청됨");
@@ -535,12 +554,40 @@
               send("/web/accounts", { op: "remove", name: a.name }, a.name + " 삭제 요청됨");
             }));
           }
-          return h("tr", null,
+          // 저장소 범위: admin 은 늘 전체. 그 밖의 계정은 고른 저장소의 스택만 본다.
+          var scopeKey = "rp:" + a.name, scope;
+          if (a.role === "admin") scope = h("span", { class: "muted", text: "전체" });
+          else scope = h("button", { class: "btn quiet", text: a.repos ? a.repos.length + "개" : "전체", onclick: function () {
+            S.asking = S.asking && S.asking.key === scopeKey ? null : { key: scopeKey }; draw();
+          } });
+          var rows = [h("tr", null,
             h("td", null, h("span", { class: "name", text: a.name }), a.me ? h("span", { class: "tag", text: "나" }) : null),
             h("td", { "data-label": "역할" }, sel),
+            h("td", { "data-label": "저장소" }, scope),
             h("td", { "data-label": "OTP" }, a.otp ? "켜짐" : h("span", { class: "muted", text: "꺼짐" })),
-            h("td", { class: "actions" }, acts));
-        }))),
+            h("td", { class: "actions" }, acts))];
+          if (S.asking && S.asking.key === scopeKey && a.role !== "admin") {
+            var all = {};
+            ((S.status || {}).stacks || []).forEach(function (x) { if (x.repo) all[x.repo.toLowerCase()] = true; });
+            (a.repos || []).forEach(function (r) { all[r] = true; });
+            var boxes = Object.keys(all).sort().map(function (r) {
+              var cb = h("input", { type: "checkbox", value: r });
+              cb.checked = !a.repos || a.repos.indexOf(r) >= 0;
+              return h("label", { class: "check" }, cb, h("span", { class: "mono", text: r }));
+            });
+            var picked = function () { return boxes.map(function (b) { return b.firstChild; }).filter(function (c) { return c.checked; }).map(function (c) { return c.value; }); };
+            rows.push(h("tr", { class: "detail" }, h("td", { colspan: "5" }, h("div", { class: "checks" }, boxes),
+              h("div", { class: "form-row" },
+                h("button", { class: "btn", text: "선택한 저장소만", onclick: function () {
+                  send("/web/accounts", { op: "repos", name: a.name, repos: picked() }, a.name + " 저장소 변경 요청됨");
+                } }),
+                h("button", { class: "btn", text: "전체 허용", onclick: function () {
+                  send("/web/accounts", { op: "repos", name: a.name, repos: null }, a.name + " 저장소 변경 요청됨");
+                } }),
+                h("button", { class: "btn quiet", text: "취소", onclick: function () { S.asking = null; draw(); } })))));
+          }
+          return rows;
+        }).reduce(function (m, r) { return m.concat(r); }, []))),
         h("div", { class: "pad line-top" }, row(nName, nPw, nRole,
           h("button", { class: "btn primary", text: "계정 추가", onclick: function () {
             send("/web/accounts", { op: "add", name: nName.value.trim(), password: nPw.value, role: nRole.value }, "계정 추가 요청됨");
@@ -607,7 +654,7 @@
       S.tab === "settings" ? settingsView() : overview();
     view = [
       h("header", { class: "top" }, h("div", { class: "top-in" },
-        h("div", { class: "brand" }, "signet", S.status && S.status.server_name ? h("small", { text: S.status.server_name }) : null),
+        h("div", { class: "brand" }, "Signet", S.status && S.status.server_name ? h("small", { text: S.status.server_name }) : null),
         h("nav", { class: "tabs", role: "tablist" }, TABS.map(function (t) {
           return h("button", { class: "tab", role: "tab", "aria-selected": S.tab === t[0] ? "true" : "false", onclick: function () { go(t[0]); } },
             t[1], t[0] === "events" && S.unseen ? h("span", { class: "count", text: String(S.unseen) }) : null);

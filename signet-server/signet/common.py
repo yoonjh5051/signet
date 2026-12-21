@@ -20,7 +20,7 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 OPS_PREFIX = "/ops/v1"
 OPS_POST = ("/signers", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
             "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout",
-            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove")
+            "/web/password", "/web/accounts", "/web/github", "/web/signers/remove", "/web/signers/approve")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -411,13 +411,12 @@ def gh_note(state):
                 return
             if state == "rejected":
                 emit("gh_token_rejected", "warning", "GitHub 토큰 거부됨",
-                     "토큰이 만료됐거나 폐기됐습니다. 새 토큰을 넣기 전까지 "
-                     "CI 통과를 기다리는 스택은 배포되지 않습니다.")
+                     "만료 또는 폐기 · CI 를 기다리는 스택은 배포 보류")
             elif state == "invalid":
                 emit("gh_token_rejected", "warning", "GitHub 토큰 형식 오류",
-                     "gh-token 파일의 내용이 토큰 형식이 아닙니다. 토큰 한 줄만 들어 있어야 합니다.")
+                     "gh-token 파일에 토큰 한 줄만 있어야 함")
             elif was:
-                emit("gh_token_ok", "info", "GitHub 토큰 정상", "토큰이 다시 통합니다.")
+                emit("gh_token_ok", "info", "GitHub 토큰 정상", "")
             write_json(path, {"token": state, "since": now()}, 0o600)
     except OSError:
         return                # 기록할 수 없는 자리에서 불렸다. 조회 결과에는 영향을 주지 않는다

@@ -637,6 +637,121 @@ class AccountsTest(unittest.TestCase):
             ev = [json.loads(l) for l in f][-1]
         self.assertEqual((ev["type"], ev["severity"]), ("login_failed", "warning"))
 
+    def test_web_signer_approval_needs_otp_admin(self):
+        """웹 화면의 키 승인: OTP 를 켠 admin 이 OTP 로 로그인한 세션에서만 된다. root 부품도 다시 본다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False, admin=True)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        enroll.ENROLL, enroll.TOKENS = f"{self.d}/enroll", f"{self.d}/tok"
+        enroll.ALLOWED, enroll.REVOKED, enroll.PENDING = f"{self.d}/allowed", f"{self.d}/revoked", f"{self.d}/pending.json"
+        open(f"{self.d}/projects.toml", "w").write("[ops]\nweb = true\n")
+        open(enroll.TOKENS, "w").close()
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("boss", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        sec = a.new_secret()
+        admin.set_otp("boss", code=self.code(sec, -1), secret=sec)
+        key = "AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 43
+        enroll.apply({"principal": "pc2", "key_type": "ssh-ed25519", "key": key, "token_sha256": "e" * 64,
+                      "ip": "1.2.3.4", "otp": False, "account": "dan"})
+        fp = enroll.pending()[0]["fingerprint"]
+        body = {"action": "approve", "fingerprint": fp}
+        rc, dc = self.web_login("root1")[0], self.web_login("dan")[0]
+        r = self.web("POST", "/web/login", {"username": "boss", "password": PW, "otp": self.code(sec)})
+        bc = r.headers["Set-Cookie"].split(";")[0]
+
+        self.assertEqual(self.web("POST", "/web/signers/approve", body, cookie=dc).status, 403)
+        self.assertEqual(self.web("POST", "/web/signers/approve", body, cookie=rc).json, {"error": "otp_setup_required"})
+        self.assertEqual(self.web("POST", "/web/signers/approve", dict(body, fingerprint="x"), cookie=bc).status, 400)
+        # 창구를 건너뛴 요청: OTP 없는 admin, OTP 를 확인하지 않은 세션
+        for i, req in enumerate(({"account": "root1", "otp": True}, {"account": "boss", "otp": False}, {"account": "boss"})):
+            with open(f"{self.d}/enroll/x{i}.json", "w") as f:
+                json.dump(dict(req, action="web_admin", op="signer_approve", fingerprint=fp), f)
+            os.chmod(f.name, 0o640)
+        enroll.main()
+        self.assertEqual(len(enroll.pending()), 1)
+        self.assertNotIn(key, open(enroll.ALLOWED).read() if os.path.exists(enroll.ALLOWED) else "")
+
+        self.assertEqual(self.web("POST", "/web/signers/approve", body, cookie=bc).status, 202)
+        enroll.main()
+        self.assertEqual(enroll.pending(), [])
+        self.assertIn(key, open(enroll.ALLOWED).read())
+        ev = [json.loads(line) for line in open(c.EVENTS)]
+        self.assertEqual(ev[-1]["type"], "signer_added")
+        self.assertIn("승인 계정 boss", ev[-1]["detail"])
+
+        # 거부는 OTP 없이도 된다(키가 늘지 않는다)
+        enroll.apply({"principal": "pc3", "key_type": "ssh-ed25519", "key": key[:-3] + "CCC", "token_sha256": "f" * 64,
+                      "ip": "1.2.3.4", "otp": False, "account": "dan"})
+        fp3 = enroll.pending()[0]["fingerprint"]
+        self.assertEqual(self.web("POST", "/web/signers/approve", {"action": "reject", "fingerprint": fp3}, cookie=rc).status, 202)
+        enroll.main()
+        self.assertEqual(enroll.pending(), [])
+
+    def test_repo_scope(self):
+        """저장소 범위를 정한 계정에는 그 저장소의 스택과 배포·알림만 보이고, 그 밖의 스택에는 요청하지 못한다."""
+        import hashlib
+        serve.WEB.update(on=True, ttl=600, require_otp=False, admin=True)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        enroll.ENROLL = f"{self.d}/enroll"
+        open(f"{self.d}/projects.toml", "w").write("[ops]\nweb = true\n")
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        c.write_json(f"{c.STATE}/status.json", {"stacks": [{"name": "shop", "repo": "Octocat/shop"},
+                                                          {"name": "blog", "repo": "octocat/blog"}],
+                                              "containers": {"running": 2, "total": 2, "unhealthy": ["blog-web-1"]}})
+        with open(f"{c.STATE}/deploys.jsonl", "w") as f:
+            f.write(json.dumps({"id": "d1", "stack": "shop"}) + "\n" + json.dumps({"id": "d2", "stack": "blog"}) + "\n")
+        c.emit("deploy_started", "info", "shop 배포 시작", "", stack="shop")
+        c.emit("deploy_started", "info", "blog 배포 시작", "", stack="blog")
+        c.emit("ssh_ban", "warning", "SSH 접근 차단", "1.2.3.4")
+        rc, dc = self.web_login("root1")[0], self.web_login("dan")[0]
+        names = lambda ck: [x["name"] for x in self.web("GET", "/status", cookie=ck).json["stacks"]]    # noqa: E731
+        self.assertEqual(names(dc), ["shop", "blog"])                    # 정하지 않으면 전부
+
+        r = self.web("POST", "/web/accounts", {"op": "repos", "name": "dan", "repos": ["octocat/shop"]}, cookie=rc)
+        self.assertEqual(r.status, 202)
+        self.assertEqual(self.web("POST", "/web/accounts", {"op": "repos", "name": "dan", "repos": ["nope"]}, cookie=rc).status, 400)
+        self.assertEqual(self.web("POST", "/web/accounts", {"op": "repos", "name": "dan", "repos": []}, cookie=dc).status, 403)
+        enroll.main()
+        self.assertEqual(a.load()["dan"]["repos"], ["octocat/shop"])
+        self.assertEqual(self.web("GET", "/web/me", cookie=dc).json["repos"], ["octocat/shop"])
+        self.assertEqual(names(dc), ["shop"])
+        self.assertEqual(names(rc), ["shop", "blog"])
+        self.assertEqual(self.web("GET", "/status", cookie=dc).json["containers"]["unhealthy"], [])
+        self.assertEqual([d["id"] for d in self.web("GET", "/deploys", cookie=dc).json["deploys"]], ["d1"])
+        self.assertEqual(self.web("GET", "/deploys/d2", cookie=dc).status, 404)
+        ev = self.web("GET", "/events?tail=1", cookie=dc).json
+        self.assertEqual([e.get("stack") for e in ev["events"]], ["shop"])
+        ev = self.web("GET", "/events?since=000000&wait=0", cookie=dc).json     # 걸러져도 위치는 끝까지 간다
+        self.assertEqual(([e.get("stack") for e in ev["events"]], ev["cursor"]), (["shop"], json.loads(open(c.EVENTS).readlines()[-1])["id"]))
+        # 그 밖의 스택에는 요청하지 못한다(창구와 root 부품 둘 다)
+        self.assertEqual(self.web("POST", "/stacks/redeploy", {"name": "blog"}, cookie=dc).status, 403)
+        self.assertEqual(self.web("POST", "/stacks/redeploy", {"name": "shop"}, cookie=dc).status, 202)
+        # 그 계정으로 등록한 기기의 조회 토큰도 같은 범위다
+        tok = "sgt_" + "s" * 40
+        with open(serve.TOKENS, "w") as f:
+            f.write(hashlib.sha256(tok.encode()).hexdigest() + " pc dan\n")
+        dev = lambda p: self.web("GET", p, headers={"Authorization": "Bearer " + tok}).json    # noqa: E731
+        self.assertEqual([x["name"] for x in dev("/status")["stacks"]], ["shop"])
+        # 계정·로그인·GitHub 같은 관리 알림은 admin 에게만 간다
+        kinds = lambda ck: {e["type"] for e in self.web("GET", "/events?tail=1&limit=500", cookie=ck).json["events"]}    # noqa: E731
+        self.assertIn("account_changed", kinds(rc))
+        self.assertIn("ssh_ban", kinds(rc))
+        self.assertEqual(kinds(dc), {"deploy_started", "deploy_retry"} & kinds(dc))
+        self.assertNotIn("ip", json.dumps(self.web("GET", "/events?tail=1&limit=500", cookie=dc).json))
+        # admin 에는 범위를 걸지 못한다. 전체로 되돌린다
+        self.web("POST", "/web/accounts", {"op": "repos", "name": "root1", "repos": []}, cookie=rc)
+        self.web("POST", "/web/accounts", {"op": "repos", "name": "dan", "repos": None}, cookie=rc)
+        for fn in glob.glob(f"{self.d}/enroll/*.json"):
+            if "stack_redeploy" in open(fn).read():
+                os.unlink(fn)
+        enroll.main()
+        self.assertNotIn("repos", a.load()["root1"])
+        self.assertNotIn("repos", a.load()["dan"])
+        self.assertEqual(names(dc), ["shop", "blog"])
+
     def test_registered_device_is_not_locked_out(self):
         """남이 틀린 비밀번호를 계속 보내 계정을 잠가도, 조회 토큰을 가진 기기는 로그인된다."""
         import hashlib

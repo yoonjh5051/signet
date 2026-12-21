@@ -45,6 +45,9 @@ SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
 # ── 기본 웹 페이지([ops] web = true 일 때만). 꺼져 있으면 아래 경로는 전부 404 다 ──
 WEB = {"on": False, "ttl": 3600, "require_otp": False, "admin": True}    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
 GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
+ADMIN_EVENTS = ("account_", "login_failed", "otp_failed", "admin_rejected", "gh_token_", "owners_changed",
+                "ssh_ban", "token_revoked", "notify_")      # admin 에게만 내보내는 알림(종류의 앞머리)
+FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 ROLLBACK = {"on": False}        # [ops] remote_rollback
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
@@ -177,14 +180,14 @@ def drop(obj):
 
 
 def tokens():
-    """줄마다 '<sha256 hex> <기기 이름>'."""
+    """줄마다 '<sha256 hex> <기기 이름> [등록한 계정]'. 반환: {해시: (기기, 계정 또는 None)}"""
     res = {}
     try:
         with open(TOKENS, encoding="utf-8") as f:
             for line in f:
                 p = line.split()
                 if len(p) >= 2 and not line.startswith("#"):
-                    res[p[0]] = p[1]
+                    res[p[0]] = (p[1], p[2] if len(p) >= 3 else None)
     except OSError:
         pass
     return res
@@ -324,10 +327,18 @@ class H(BaseHTTPRequestHandler):
         if not h.startswith("Bearer "):
             return None
         digest = hashlib.sha256(h[7:].strip().encode()).hexdigest()
-        for known, device in tokens().items():
+        for known, (device, account) in tokens().items():
             if hmac.compare_digest(known, digest):
+                self.token_account = account
                 return device
         return None
+
+    def scope(self, account):
+        """그 계정에 보이는 저장소(소문자 집합). None 이면 전부. 지워진 계정의 기기에는 아무 저장소도 보이지 않는다."""
+        if account is None:
+            return None            # 계정을 적어 두기 전에 등록한 기기
+        rec = accounts.load().get(account)
+        return set() if rec is None else accounts.scope_of(rec)
 
     def do_HEAD(self):
         self.do_GET()
@@ -550,9 +561,12 @@ class H(BaseHTTPRequestHandler):
             res = {"status": "accepted", "principal": text("name"), "fingerprint": fp, "token": token}
             # 새 키가 서버의 승인을 기다리게 될 요청이면 앱에 미리 알려 준다(판단은 root 부품이 한다).
             # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
-            if not key_allowed(m.group(2)) and accounts.signer_wait(
-                    got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"]):
-                res["approval"] = "pending"
+            if not key_allowed(m.group(2)):
+                if accounts.signer_wait(got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"]):
+                    res["approval"] = "pending"
+                # 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀐다(앱이 미리 알린다).
+                if any(d == text("name") for d, _ in tokens().values()):
+                    res["replaces"] = True
             return self.send(202, res)
 
         if path == "/session":
@@ -575,6 +589,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"status": "ok", "session": token, "expires_in": SESSION_TTL, "account": got[0],
                                    "role": role, "can": {k: accounts.can(role, k) for k in accounts.NEEDS}})
 
+        sc = self.scope(who[0])
+        if sc is not None and path != "/stacks":
+            repo = next((x.get("repo") for x in (read_json("status.json") or {}).get("stacks", [])
+                         if x.get("name") == text("name")), None)
+            if not (isinstance(repo, str) and repo.lower() in sc):
+                return self.send(403, {"error": "forbidden"})
         action = {"/stacks": "stack_add", "/stacks/remove": "stack_remove", "/stacks/redeploy": "stack_redeploy",
                   "/stacks/pause": "stack_pause", "/stacks/resume": "stack_resume",
                   "/stacks/rollback": "stack_rollback", "/deploys/approve": "deploy_approve"}[path]
@@ -634,7 +654,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(403, {"error": "forbidden"})
         elif path == "/web/accounts":
             op, name = text("op"), text("name")
-            if op not in ("add", "role", "passwd", "clear_otp", "remove") or not accounts.NAME_RE.match(name):
+            if op not in ("add", "role", "passwd", "clear_otp", "remove", "repos") or not accounts.NAME_RE.match(name):
                 return self.send(400, {"error": "invalid_name" if op else "bad_request"})
             if name == who[0] and op in ("role", "remove"):
                 return self.send(400, {"error": "self"})      # 자기 역할을 내리거나 자신을 지워 잠기는 일을 막는다
@@ -643,6 +663,12 @@ class H(BaseHTTPRequestHandler):
                 if text("role") not in accounts.ROLES:
                     return self.send(400, {"error": "invalid_role"})
                 req["role"] = text("role")
+            if op == "repos":                      # 이 계정에 보일 저장소. null 이면 전부
+                rp = b.get("repos")
+                if rp is not None and not (isinstance(rp, list) and len(rp) <= 64 and all(
+                        isinstance(x, str) and REPO_RE.match(x) for x in rp)):
+                    return self.send(400, {"error": "invalid_repo"})
+                req["repos"] = rp
             if op in ("add", "passwd"):
                 rec = pw(text("password"))
                 if not rec:
@@ -660,6 +686,13 @@ class H(BaseHTTPRequestHandler):
                 req.update(op=op, owner=text("owner"))
             else:
                 return self.send(400, {"error": "bad_request"})
+        elif path == "/web/signers/approve":       # 대기 중인 키의 승인·거부
+            if text("action") not in ("approve", "reject") or not FP_RE.match(text("fingerprint")):
+                return self.send(400, {"error": "bad_request"})
+            # 승인은 서명 키를 늘린다. OTP 를 켠 계정이 OTP 로 로그인한 세션에서만 받는다(거부는 그대로 받는다).
+            if text("action") == "approve" and not (who[1] and (acc.get(who[0]) or {}).get("otp")):
+                return self.send(403, {"error": "otp_setup_required"})
+            req.update(op="signer_" + text("action"), fingerprint=text("fingerprint"), otp=who[1])
         else:                                      # /web/signers/remove
             if not SIGNER_RE.match(text("name")):
                 return self.send(400, {"error": "invalid_name"})
@@ -684,11 +717,14 @@ class H(BaseHTTPRequestHandler):
         if not u.path.startswith(PREFIX + "/"):
             return self.send(404, {"error": "not_found"})
         path = u.path[len(PREFIX):]
+        self.token_account = None
         web = None if self.authed() else self.web_session()
         if path == "/web/me" and WEB["on"]:
             if not web:
                 return self.send(401, {"error": "unauthorized"})
+            sc = self.scope(web[0])
             return self.send(200, {"account": web[0], "role": web[2], "otp": web[1],
+                                   "repos": None if sc is None else sorted(sc),
                                    "can": {"redeploy": accounts.can(web[2], "redeploy"),
                                            "pause": accounts.can(web[2], "redeploy"),
                                            "approve": accounts.can(web[2], "redeploy"),
@@ -699,6 +735,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(403 if web else 401, {"error": "forbidden" if web else "unauthorized"})
             return self.send(200, {"accounts": [
                 {"name": n, "role": accounts.role_of(r), "otp": bool(isinstance(r, dict) and r.get("otp")),
+                 "repos": r.get("repos") if isinstance(r, dict) and isinstance(r.get("repos"), list) else None,
                  "created_at": r.get("created_at") if isinstance(r, dict) else None, "me": n == web[0]}
                 for n, r in sorted(accounts.load().items())], "max": LIMITS["accounts"]})
         # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
@@ -706,18 +743,33 @@ class H(BaseHTTPRequestHandler):
             time.sleep(0.5)
             return self.send(401, {"error": "unauthorized"})
 
+        # 저장소 범위를 정해 둔 계정에는 그 저장소의 스택과 그 스택의 배포·알림만 내보낸다.
+        sc = self.scope(web[0] if web else self.token_account)
+        who = web[0] if web else self.token_account
+        # 계정을 적어 두기 전에 등록한 기기는 예전처럼 전부 받는다
+        self.full = who is None or accounts.role_of(accounts.load().get(who) or {"role": "viewer"}) == "admin"
+        self.seen = None           # 보이는 스택 이름들. None 이면 전부
+        if sc is not None:
+            self.seen = {x.get("name") for x in (read_json("status.json") or {}).get("stacks", [])
+                         if str(x.get("repo", "")).lower() in sc}
+
         if path == "/status":
             st = read_json("status.json")
+            if st and self.seen is not None:
+                st["stacks"] = [x for x in st.get("stacks", []) if x.get("name") in self.seen]
+                if isinstance(st.get("containers"), dict):
+                    st["containers"]["unhealthy"] = []
             return self.send(200, st) if st else self.send(503, {"error": "not_ready"})
 
         if path == "/deploys":
             limit = clamp(q.get("limit"), 1, 200, 20)
-            return self.send(200, {"deploys": read_lines("deploys.jsonl")[-limit:][::-1]})
+            return self.send(200, {"deploys": [d for d in read_lines("deploys.jsonl") if self.seen is None
+                                               or d.get("stack") in self.seen][-limit:][::-1]})
 
         if path.startswith("/deploys/"):
             want = path[len("/deploys/"):]
             for d in read_lines("deploys.jsonl"):
-                if d.get("id") == want:
+                if d.get("id") == want and (self.seen is None or d.get("stack") in self.seen):
                     d["log"] = read_log(want)
                     return self.send(200, d)
             return self.send(404, {"error": "not_found"})
@@ -730,6 +782,8 @@ class H(BaseHTTPRequestHandler):
             for x in st.get("stacks", []):
                 used.setdefault(x.get("repo", "").lower(), []).append(
                     {"name": x.get("name"), "branch": x.get("branch")})
+            if sc is not None:
+                data["repos"] = [r for r in data.get("repos", []) if (r.get("full_name") or "").lower() in sc]
             for r in data.get("repos", []):
                 r["stacks"] = used.get((r.get("full_name") or "").lower(), [])
             return self.send(200, data)
@@ -748,17 +802,29 @@ class H(BaseHTTPRequestHandler):
         limit = clamp(q.get("limit"), 1, 500, 100)
         after = c.event_no(since)       # 사건 번호는 숫자로 비교한다
 
+        seen, full = getattr(self, "seen", None), getattr(self, "full", True)
+
+        def mine(lst):
+            """범위를 정해 둔 계정에는 보이는 스택의 사건만. 계정·로그인·GitHub 같은 관리 알림과 요청한 주소는 admin 에게만."""
+            if seen is not None:
+                lst = [e for e in lst if e.get("stack") in seen]
+            if not full:
+                lst = [{k: v for k, v in e.items() if k != "ip"} for e in lst
+                       if not str(e.get("type", "")).startswith(ADMIN_EVENTS)]
+            return lst
+
         def fresh():
             evs = read_lines("events.jsonl")
             cursor = evs[-1]["id"] if evs else "000000"
             if q.get("tail") == "1":   # 최근 것부터 보여 줄 화면용: 마지막 limit 건과 지금 위치
-                return evs[-limit:], cursor, True
+                return mine(evs)[-limit:], cursor, True
             if since == "":            # 처음 연결: 과거는 건너뛰고 지금 위치만 알려 준다
                 return [], cursor, True
             if after is None or after > (c.event_no(cursor) or 0):
-                return evs[-limit:], cursor, True    # 번호가 아니거나 서버 기록이 초기화됨 → 처음부터 다시
-            new = [e for e in evs if (c.event_no(e.get("id")) or 0) > after]
-            return new[:limit], (new[:limit][-1]["id"] if new else cursor), bool(new)
+                return mine(evs)[-limit:], cursor, True    # 번호가 아니거나 서버 기록이 초기화됨 → 처음부터 다시
+            new = [e for e in evs if (c.event_no(e.get("id")) or 0) > after][:limit]
+            # 걸러서 남은 것이 없어도 위치는 앞으로 간다(다음 조회가 같은 사건을 다시 읽지 않게)
+            return mine(new), (new[-1]["id"] if new else cursor), bool(mine(new))
 
         evs, cursor, done = fresh()
         if not done and wait and _waiting.acquire(blocking=False):
