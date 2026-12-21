@@ -40,11 +40,7 @@ UI_HEADERS = (
     ("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                 "img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store"))
-ROLES = {
-    "viewer": {"redeploy": False, "pause": False, "approve": False, "rollback": False, "admin": False},
-    "deployer": {"redeploy": True, "pause": True, "approve": True, "rollback": False, "admin": False},
-    "admin": {"redeploy": True, "pause": True, "approve": True, "rollback": True, "admin": True},
-}
+ROLES = ("viewer", "deployer", "admin")
 ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 OPT = {"status": "status.json", "role": "deployer", "shift": timedelta(0), "hold": 25}
 
@@ -123,7 +119,8 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if path == "/web/me":
             me = load("web-me.json")
-            me.update({"role": OPT["role"], "can": ROLES[OPT["role"]]})
+            # 진짜 창구처럼 admin 은 OTP 가 늘 필요하다(예시는 OTP 로 로그인한 세션이라 잠기지 않는다)
+            me.update({"role": OPT["role"], "otp_required": OPT["role"] == "admin" or me["otp_required"]})
             return self.send(200, me)
         if path == "/status":
             return self.send(200, example(OPT["status"]))

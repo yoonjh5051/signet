@@ -7,7 +7,7 @@
 
 ## 1. 전체 그림
 
-- 창구는 조회가 기본이다. 쓰기는 **서명 키 등록**(5절), **스택 요청**(6.3~6.12절), **계정·서버 관리**(6.14절), 웹 화면의 로그인·로그아웃(6.13절)뿐이고 signet 계정 확인을 거친다. 창구는 요청을 내려놓기만 하고, 반영은 root 부품이 역할과 서명을 다시 검사한 뒤에 한다. 그 외의 GET·HEAD 가 아닌 요청은 404 또는 405.
+- 창구는 조회가 기본이다. 쓰기는 **서명 키 등록**(5절), **스택 요청**(6.3~6.12절, 6.15절), **계정·서버 관리**(6.14절), 웹 화면의 로그인·로그아웃(6.13절)뿐이고 signet 계정 확인을 거친다. 창구는 요청을 내려놓기만 하고, 반영은 root 부품이 역할과 서명을 다시 검사한 뒤에 한다. 그 외의 GET·HEAD 가 아닌 요청은 404 또는 405.
 - 스택마다 **관찰**(`mode: "observe"`)이거나 **배포**(`"enforce"`)다. 관찰은 서명을 판정해 기록만 하고, 배포는 서명된 커밋만 올린다. 응답 형식은 같고 값만 다르다(3.5절).
 
 ## 2. 접속
@@ -37,7 +37,7 @@
 
 서버가 1분마다 다시 만드는 전체 상태. 예: [examples/status.json](examples/status.json)
 
-admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 준다: `github`, `backups`, `remote_stacks`, `host.ssh_banned`, `host.updates`. 앱은 이 키들이 없을 수 있다고 보고 그 칸을 감춘다.
+admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 준다(계정이 적혀 있지 않은 조회 토큰 — 서버의 `token.sh` 로 낸 것, 계정을 적기 전에 등록한 기기 — 은 admin 과 같이 전부 받는다. 3.4, 6.2 도 같다): `github`, `backups`, `remote_stacks`, `host.ssh_banned`, `host.updates`. 앱은 이 키들이 없을 수 있다고 보고 그 칸을 감춘다.
 
 ```json
 {
@@ -98,7 +98,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `stacks[].deploy_key` | 문자열/null | 서버가 아직 저장소를 읽지 못한 원격 추가 스택의 배포 키(공개 키). GitHub 에 등록해야 한다 |
 | `stacks[].in_sync` | bool | `deployed_commit == github_tip` |
 | `stacks[].mode` | enum | 스택별 `observe` / `enforce` (v0.4). `enforce` 는 signet 이 직접 배포 |
-| `stacks[].state` | enum | `idle`(일치) / `pending`(배포 대기·CI 대기) / `deploying` / `failed` / `rejected` / `skipped` / `waiting_repo`(배포 키 미등록 등으로 저장소를 아직 읽지 못함) |
+| `stacks[].state` | enum | `idle`(일치) / `pending`(배포 대기·CI 대기) / `deploying` / `paused`(일시정지한 `enforce` 스택, 6.10) / `waiting_approval`(끝 커밋이 배포 승인을 기다림, 6.11) / `failed` / `rejected` / `skipped` / `waiting_repo`(배포 키 미등록 등으로 저장소를 아직 읽지 못함). 여럿에 해당하면 이 순서로 정한다: `deploying` → `paused` → `waiting_approval` → `waiting_repo` → `idle`(일치하거나 끝 커밋을 모름) → 끝 커밋의 마지막 판정이 `failed`·`rejected`·`skipped` 면 그 값 → 나머지는 `pending` |
 | `stacks[].last_deploy` | 객체/null | `{id, commit, result, failed_step, reason, finished_at}` — signet 의 마지막 판정 |
 | `stacks[].deploying` | bool | 지금 배포 중 |
 | `stacks[].waiting_ci` | 문자열/null | CI 를 기다리는 중이면 그 상태(`pending`/`none`/`unknown`) |
@@ -106,7 +106,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `github` | 객체/null | 서버의 GitHub 토큰 상태 `{token, since}`. `token` 은 `ok` / `rejected`(만료·폐기) / `invalid`(파일 내용이 토큰이 아님). 토큰을 두지 않았거나 아직 써 본 적이 없으면 `null`. 없는 필드로 와도(옛 서버) `null` 로 본다 |
 | `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
 | `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
-| `host.updates` | 숫자 또는 `null` | 1시간마다 갱신 |
+| `host.updates` | `{"pending", "security"}` 또는 `null` | 대기 중인 업데이트 수와 그 가운데 보안 업데이트 수(셀 수 없으면 각 값이 `null`). 1시간마다 갱신 |
 | `backups.<이름>.last_result` | `ok` / `stale` | `stale` = 26시간 넘게 새 백업 없음 |
 
 ### 3.2 `GET /deploys?limit=20`
@@ -141,10 +141,14 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 {"id": "1797668000-blog", "stack": "blog", "branch": "main",
  "commit": "…(40자)", "subject": "커밋 제목", "signer_fingerprint": "SHA256:…", "signer": "alice",
  "started_at": "2026-12-19T09:00:00Z", "finished_at": "2026-12-19T09:03:10Z",
- "result": "failed", "failed_step": "헬스체크", "reason": "헬스체크 단계 실패",
+ "result": "failed", "failed_step": "컨테이너 교체·확인", "reason": "컨테이너 교체·확인 단계 실패 · 이전 배포본으로 되돌림",
  "steps": [{"name": "체크아웃", "seconds": 1, "ok": true},
-           {"name": "이미지 빌드", "seconds": 95, "ok": true},
-           {"name": "헬스체크", "seconds": 150, "ok": false}],
+           {"name": "파일 동기화", "seconds": 0, "ok": true},
+           {"name": "정책 검사", "seconds": 1, "ok": true},
+           {"name": "Compose 설정 확인", "seconds": 0, "ok": true},
+           {"name": "이미지 빌드", "seconds": 7, "ok": true},
+           {"name": "컨테이너 교체·확인", "seconds": 181, "ok": false},
+           {"name": "파일 되돌림", "seconds": 0, "ok": true}],
  "manual": false}
 ```
 
@@ -178,6 +182,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `since` | 없음 | 마지막으로 받은 `cursor`. 그 뒤의 사건만 온다 |
 | `wait` | 25 | 새 사건이 없을 때 기다릴 최대 초 (0~25). 0 이면 바로 응답 |
 | `limit` | 100 | 한 번에 받을 최대 개수 (1~500) |
+| `tail` | 없음 | `1` 이면 `since` 와 상관없이 최근 사건 `limit` 건(오래된 것부터)과 지금의 `cursor` 를 기다리지 않고 바로 준다. 최근 사건부터 보여 주는 화면용(v0.10) |
 
 응답은 항상 `{"events": [...], "cursor": "…"}`. 예: [examples/events.json](examples/events.json)
 
@@ -259,8 +264,8 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `signer_pending` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 승인을 기다림. 앱에서 서명해 승인하거나(6.14 `POST /manage/signers/approve`) 서버에서 `signet approve-signer` 를 해야 효력이 생긴다 |
 | `signer_removed` | critical | `principal`, `fingerprint` | 서버에서 서명 키를 폐기함 |
 | `token_revoked` | warning | `principal` | 서버에서 조회 토큰을 폐기함 |
-| `login_failed` | warning | `account`, `ip` | 틀린 로그인이 3번 넘게 쌓임 (같은 대상은 10분에 한 번) |
-| `otp_failed` | critical | `account`, `ip` | 비밀번호는 맞았는데 OTP 가 틀림. 5번 이어지면 그 계정의 OTP 확인이 잠긴다 |
+| `login_failed` | warning | `account`, `ip` | 10분 안에 틀린 로그인이 3번째가 됨 (같은 대상은 10분에 한 번) |
+| `otp_failed` | critical | `account`, `ip` | 비밀번호는 맞았는데 OTP 가 3번 이어서 틀림, 또는 5번 이어서 틀려 그 계정의 OTP 확인이 잠김(제목에 `(잠금)`). 틀릴 때마다 나지는 않는다(같은 계정은 10분에 한 번, 잠금은 따로 한 번) |
 | `account_added` | critical | `account` | 계정을 만듦(서버 명령, 또는 앱의 6.14 `POST /manage/accounts`) |
 | `account_changed` | warning | `account` | 비밀번호 변경, OTP 등록·해제 (제목에 무엇인지 나온다) |
 | `account_removed` | warning | `account` | 계정 삭제 |
@@ -269,7 +274,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
 | `gh_token_rejected` | warning | — | GitHub 이 서버의 토큰을 거부함(만료·폐기) 또는 토큰 파일 형식 오류. 상태가 바뀔 때 한 번 |
 | `gh_token_ok` | info | — | 거부되던 토큰이 다시 통함 |
-| `requests_flood` | critical | — | 거부된 요청이 10분에 30건을 넘음. 그 뒤로 그 10분 동안의 거부는 사건으로 남기지 않는다 (v0.13) |
+| `requests_flood` | critical | — | 거부된 요청이 10분에 30건을 넘음. 창구가 알린 로그인·OTP 실패(`login_failed`·`otp_failed`)도 같은 30건에 센다. 그 뒤로 그 10분 동안의 거부와 `login_failed`·`otp_failed` 는 사건으로 남기지 않는다 (v0.13) |
 | `gh_token_owner_changed` | critical | `owner` | 토큰을 다른 GitHub 계정의 것으로 바꿨다. 새 주인은 서명 승인으로 소유자에 더하기 전에는 믿지 않는다 (v0.13) |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
 
@@ -277,7 +282,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 
 권장 표시: `critical` 은 꺼지지 않는 알림 + 트레이 아이콘 변화, `warning` 은 일반 알림, `info` 는 목록에만(옵션으로 알림).
 
-PC 가 꺼져 있을 때를 위해 서버가 사건을 앱 밖으로도 보낼 수 있다(v0.10, 서버 설정 `[notify]`: Discord·Slack·ntfy·json 주소). 앱과는 따로 돈다. 그 상태는 `/status` 의 `notify`(`{"ok", "error", "last_sent_at", "since"}`, 쓰지 않으면 `null`)이고, 막히거나 풀리면 사건 `notify_failed`·`notify_ok` 가 난다.
+PC 가 꺼져 있을 때를 위해 서버가 사건을 앱 밖으로도 보낼 수 있다(v0.10, 서버 설정 `[notify]`: Discord·Slack·ntfy·json 주소). 앱과는 따로 돈다. 그 상태는 `/status` 의 `notify`(`{"ok", "last_sent_at", "since"}`, 쓰지 않으면 `null`)이고, 막히거나 풀리면 사건 `notify_failed`·`notify_ok` 가 난다.
 
 ## 5. 서명 키 등록 — `POST /signers`
 
@@ -311,7 +316,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
 | 202 | `{"status": "accepted", "principal": "dev-pc", "fingerprint": "SHA256:…", "token": "sgt_…"}` | 토큰을 자격 증명 관리자에 저장. 등록은 몇 초 안에 반영된다 → `GET /signers` 에 지문이 보일 때까지 2초 간격으로 최대 30초 확인 |
-| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다(v0.13 부터 이 서버의 첫 키가 아니면 늘 그렇다). 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
+| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다(v0.13 부터 이 서버의 첫 키가 아니면 늘 그렇다. 첫 키는 6.14 의 "첫 키": 허용된 키·대기 중인 키·폐기한 키가 하나도 없는 서버에서 `admin` 계정이 보낸 키. 지금 창구의 이 예고는 대기 중인 키를 보지 않는다. 허용된 키 없이 다른 키만 대기 중인 서버에서는 `approval` 이 빠진 응답이 와도 실제로는 승인을 기다린다). 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
 | 202 | 위와 같고 `"replaces": true` 가 더 있다(v0.11) | 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀌어 그 기기는 다시 등록해야 한다. 앱은 등록 결과 화면에 이를 알린다(다른 이름으로 다시 등록하면 피할 수 있다) |
 | 401 | `{"error": "otp_required"}` | OTP 입력 칸을 띄우고 `otp` 를 넣어 다시 보낸다 (틀린 시도로 세지 않는다) |
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
@@ -370,7 +375,7 @@ Bearer 토큰 없이 부른다. 코드는 계정에 OTP 가 켜져 있을 때만
 
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
-| 200 | `{"status": "ok", "session": "sgs_…", "expires_in": 600, "account": "alice", "role": "admin", "can": {"signer": true, "redeploy": true, "stacks": true, "accounts": true}, "otp_setup_required": false}` | 세션을 **메모리에만** 둔다(저장하지 않는다). 10분 뒤 만료. `role` 은 `viewer`·`deployer`·`admin`, `can` 은 그 역할로 되는 일이다. 앱은 `can` 을 보고 단추를 숨긴다(없으면 전부 되는 것으로 본다). 판단은 늘 서버가 한다 |
+| 200 | `{"status": "ok", "session": "sgs_…", "expires_in": 600, "account": "alice", "role": "admin", "can": {"signer": true, "redeploy": true, "stacks": true, "accounts": true}, "otp_setup_required": false}` | 세션을 **메모리에만** 둔다(저장하지 않는다). 10분 뒤 만료. `role` 은 `viewer`·`deployer`·`admin`, `can` 은 그 역할로 되는 일이다. 앱은 단추를 미리 숨기지 않고, 로그인한 뒤 `can` 을 보고 안 되는 일이면 요청을 보내지 않고 "권한이 없습니다."로 알린다(`can` 이 없으면 전부 되는 것으로 본다). 판단은 늘 서버가 한다 |
 | 401 | `otp_required` | OTP 입력 칸을 띄워 다시 보낸다. 처음에는 `otp` 없이 보내도 된다 |
 | 401 | `otp_invalid` / `invalid_credentials` | 5절과 같다 |
 | 429, 404 | 5절과 같다 | |
@@ -379,15 +384,15 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 
 로그인하면 서버가 저장소 목록을 새로 받아 온다(몇 초). `POST /session/end` (`Authorization: Bearer sgs_…`) 로 세션을 바로 끝낼 수 있다. 창을 닫을 때 부른다.
 
-세션은 스택 요청(6.3~6.12)과 관리(6.14)에 쓴다. 늘 `Authorization: Bearer sgs_…` 헤더로 보낸다. 조회에는 지금처럼 조회 토큰(`sgt_…`)을 쓴다.
+세션은 스택 요청(6.3~6.12, 6.15)과 관리(6.14)에 쓴다. 늘 `Authorization: Bearer sgs_…` 헤더로 보낸다. 조회에는 지금처럼 조회 토큰(`sgt_…`)을 쓴다.
 
 **이미 등록한 기기는 로그인 요청에 자기 조회 토큰을 같이 보낸다**(`Authorization: Bearer sgt_…`). 서버는 그 계정으로 등록한 기기의 유효한 조회 토큰이 붙은 로그인을 계정 단위 시도 제한(10분에 20번)에서 뺀다. 남이 틀린 비밀번호를 계속 보내 계정을 잠가도 등록된 기기에서는 로그인된다. 주소 단위 제한은 그대로다.
 
-스택 요청은 세션 계정의 역할을 본다(v0.10). `POST /stacks`·`/stacks/remove`·`/stacks/rollback` 은 `admin`, `/stacks/redeploy`·`/stacks/pause`·`/stacks/resume`·`/deploys/approve` 는 `deployer` 이상이고, 모자라면 `403 forbidden` 이다. 저장소 범위를 정한 계정은 범위 밖 스택에도 `403 forbidden` 이다. OTP 가 필요한 계정(`admin`, 또는 OTP 필수인 서버의 모든 계정)이 OTP 없이 받은 세션이면 `403 otp_setup_required` 다. 그 밖의 계정은 OTP 를 켰을 때만 코드를 확인한다.
+스택 요청은 세션 계정의 역할을 본다(v0.10). `POST /stacks`·`/stacks/remove`·`/stacks/rollback` 은 `admin`, `/stacks/redeploy`·`/stacks/pause`·`/stacks/resume`·`/deploys/approve`·`/stacks/accept-history` 는 `deployer` 이상이고, 모자라면 `403 forbidden` 이다. 저장소 범위를 정한 계정은 범위 밖 스택에도 `403 forbidden` 이다. OTP 가 필요한 계정(`admin`, 또는 OTP 필수인 서버의 모든 계정)이 OTP 없이 받은 세션이면 `403 otp_setup_required` 다. 그 밖의 계정은 OTP 를 켰을 때만 코드를 확인한다.
 
 ### 6.2 `GET /repos` — 저장소·브랜치 목록
 
-조회 토큰(`sgt_…`)으로 부른다. admin 계정의 토큰만 받는다(v0.13, 아니면 `403 forbidden`). 예: [examples/repos.json](examples/repos.json)
+조회 토큰(`sgt_…`)으로 부른다. admin 계정의 토큰과 계정이 적혀 있지 않은 토큰(`token.sh` 로 낸 것 등, 3.1)만 받는다(v0.13, 아니면 `403 forbidden`). 예: [examples/repos.json](examples/repos.json)
 
 ```json
 {
@@ -445,7 +450,7 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 |---|---|---|
 | 202 | `{"status": "accepted", "action": "stack_add" 또는 "stack_remove", "name": "myapp"}` | **접수일 뿐이다.** 결과는 사건으로 온다 |
 | 401 | `{"error": "session_required"}` | 세션이 없거나 만료됨, 또는 그 계정이 지워짐 → 다시 로그인 |
-| 403 | `{"error": "forbidden"}` | 그 계정의 역할로는 할 수 없는 일(6.1 끝), 또는 그 계정의 저장소 범위 밖 스택. 스택 추가·제외·되돌리기는 `admin`, 재배포·일시정지·재개·승인은 `deployer` 이상. `POST /signers` 도 `viewer` 계정이면 이 응답이다 |
+| 403 | `{"error": "forbidden"}` | 그 계정의 역할로는 할 수 없는 일(6.1 끝), 또는 그 계정의 저장소 범위 밖 스택. 스택 추가·제외·되돌리기는 `admin`, 재배포·일시정지·재개·승인·이력 이어 받기는 `deployer` 이상. `POST /signers` 도 `viewer` 계정이면 이 응답이다 |
 | 403 | `{"error": "otp_setup_required"}` | OTP 가 필요한 계정이 OTP 없이 받은 세션(6.1). OTP 를 켜고 코드를 넣어 다시 로그인한다 |
 | 400 | `invalid_name` / `invalid_repo` / `invalid_branch` / `invalid_commit` / `bad_request` | 입력 확인. `invalid_commit` 은 `commit` 이 40자 16진수가 아닐 때(6.11·6.12) |
 | 404, 500 | 5절과 같다 | |
@@ -456,7 +461,7 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 |---|---|---|
 | `stack_added` | critical | 추가됨. `stack`, `repo`, `deploy_key`(공개 키) 필드. 제목이 `<이름> 스택 복구` 면 제외했던 것을 되살린 것 |
 | `stack_removed` | critical | 제외됨. `stack`, `repo` 필드 |
-| `stack_rejected` | warning | 거부됨. `detail` 에 사유 — `허용되지 않은 소유자: …`, `이미 있는 스택 이름: …`, `이미 등록된 저장소·브랜치: …`, `원격 스택 추가가 꺼져 있음 …` 등 |
+| `stack_rejected` | warning | 거부됨. `detail` 에 사유 — `bob 소유자의 저장소는 추가할 수 없습니다. 허용된 소유자는 octocat입니다.`, `myapp 스택이 이미 있습니다.`, `같은 저장소와 브랜치가 shop 스택으로 이미 등록돼 있습니다.`, `이 서버는 원격 스택 추가가 꺼져 있습니다.` 등 |
 
 ### 6.6 등록한 뒤 — 배포 키
 
@@ -554,7 +559,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 
 - `commit` 은 `stacks[].rollback_to[]`(`{"commit", "subject", "finished_at"}`, 최근 것부터) 가운데 하나여야 한다. 그 스택에서 성공한 적이 있는 최근 배포본이다.
 - 서버는 그 커밋의 서명을 다시 확인한 뒤 배포하고, 그 스택을 일시정지한다(6.10). 재개하면 끝 커밋으로 돌아간다.
-- 사건: `deploy_rollback`(critical) 뒤에 평소의 `deploy_started`·`deploy_succeeded`. 조건에 맞지 않으면 `rollback_rejected`(warning). 배포 기록에 `rollback: true`, `rollback_by`.
+- 사건: `deploy_rollback`(critical) 뒤에 평소의 `deploy_started`·`deploy_succeeded`. 요청을 받을 때 걸리면(없는 스택, 원격 되돌리기 꺼짐, 커밋 형식 오류, 되돌릴 수 있는 배포본이 아님) `stack_rejected`(warning)이고, 배포 부품이 실행할 때 걸리면(이미 그 배포본임, 서명이 이제 유효하지 않음 등) `rollback_rejected`(warning)다. 배포 기록에 `rollback: true`, `rollback_by`.
 
 ### 6.13 기본 웹 화면의 경로
 
@@ -596,17 +601,8 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 **서명한 승인(`approval`)**: 믿는 범위를 넓히거나 무언가를 내주는 일에 붙인다. 계정과 OTP 만으로는 되지 않는다.
 
 ```json
-"approval": {"payload": "signet-approve v1
-server: <server_id>
-action: <action>
-target: <target>
-nonce: <16바이트 hex>
-expires: 2026-12-21T02:10:00Z
-",
-             "signature": "-----BEGIN SSH SIGNATURE-----
-…
------END SSH SIGNATURE-----
-"}
+"approval": {"payload": "signet-approve v1\nserver: <server_id>\naction: <action>\ntarget: <target>\nnonce: <16바이트 hex>\nexpires: 2026-12-21T02:10:00Z\n",
+             "signature": "-----BEGIN SSH SIGNATURE-----\n…\n-----END SSH SIGNATURE-----\n"}
 ```
 
 | 요청 | `action` | `target` |
@@ -621,8 +617,7 @@ expires: 2026-12-21T02:10:00Z
 | 이미 허용된 키로 토큰 다시 받기 (v0.13, 5절) | `token_renew` | 그 키의 지문. **그 키로** 서명한다 |
 | 이력 이어 받기 (v0.14, 6.15) | `history_accept` | `<스택>:<커밋 40자>` |
 
-- `payload` 는 위 여섯 줄 그대로다(줄마다 `
-`, 마지막 줄 뒤에도). `server` 는 `/manage/me` 의 `server_id`, `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
+- `payload` 는 위 여섯 줄 그대로다(줄마다 `\n`, 마지막 줄 뒤에도). `server` 는 서버 식별자 `server_id` 다. 어디서 받아도 같은 값이다: `/manage/me`, `/status`(이력 이어 받기), `POST /signers/check`(토큰 다시 받기). `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
 - `signature` 는 그 `payload` 바이트를 이 PC 의 서명 키로 서명한 것이다: `ssh-keygen -Y sign -f <키> -n signet-approve` 의 출력 전체. 네임스페이스는 `signet-approve` 다(`git` 으로 한 서명은 받지 않는다).
 - 확인은 root 부품이 한다. 허용 목록에 있고 폐기하지 않은 키의 서명이어야 하고, `server`·`action`·`target` 이 요청과 같아야 하며, 기한 안이고 처음 쓰는 `nonce` 여야 한다. 어긋나면 `admin_rejected` 사건이 온다.
 - `approval` 이 없거나 형식이 아니면 창구가 `400 signature_required` 로 돌려준다.
@@ -634,7 +629,7 @@ expires: 2026-12-21T02:10:00Z
 
 **토큰 주인**(v0.13): `op=token` 으로 다른 GitHub 계정의 토큰을 넣으면 그 주인은 저장소 소유자로 믿지 않는다(`gh_token_owner_changed` 사건, `/status` 의 `remote_stacks.owners` 에 빠진다). 믿으려면 `owner_add`(서명 승인)로 더한다.
 
-**OTP 필수**(v0.13): `require_otp` 가 켜진 서버에서는 root 부품도 요청이 OTP 를 확인한 세션에서 왔는지 다시 본다. `admin` 계정은 이 설정과 상관없이 늘 그렇다: OTP 를 확인하지 않은 `admin` 세션은 OTP 켜기와 자기 비밀번호만 되고(`403 otp_setup_required`), `POST /signers` 도 `403 otp_setup_required` 다. `GET /manage/me`·`/web/me` 의 `otp_required` 는 그 계정에 OTP 가 필요한지다(`admin` 이면 `true`). 서버 설정 값은 `GET /manage/settings` 의 `require_otp` 로 본다.
+**OTP 필수**(v0.13): `require_otp` 는 `POST /manage/settings` 로 정한 값이고, 정한 적이 없으면 서버 설정 `[ops] web_require_otp` 를 따른다. 이 값이 켜진 서버에서는 root 부품도 요청이 OTP 를 확인한 세션에서 왔는지 다시 본다. `admin` 계정은 이 설정과 상관없이 늘 그렇다: OTP 를 확인하지 않은 `admin` 세션은 OTP 켜기와 자기 비밀번호만 되고(`403 otp_setup_required`), `POST /signers` 도 `403 otp_setup_required` 다. `GET /manage/me`·`/web/me` 의 `otp_required` 는 그 계정에 OTP 가 필요한지다(`admin` 이면 `true`). 서버 설정 값은 `GET /manage/settings` 의 `require_otp` 로 본다.
 
 ### 6.15 `POST /stacks/accept-history` — 이력 이어 받기 (v0.14)
 
@@ -655,10 +650,10 @@ expires: 2026-12-21T02:10:00Z
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
 
 - 서명은 Windows 의 OpenSSH 도구에 맡기고, 앱은 그 앞에서 잠금·정책·기록을 관리한다.
-- **`gpg.ssh.program` 등록**: 첫 실행 때 등록할지 묻는다. 나중에 옵션에서 등록·해제할 수 있다. 등록 전 값을 저장했다가 해제 시 되돌린다. 다른 프로그램이 값을 바꿨으면 옵션에 "등록 해제됨"으로 표시한다. 적용 범위(global / 저장소별)를 고를 수 있다.
+- **`gpg.ssh.program` 등록**: 첫 실행 때 등록할지 묻는다. 나중에 옵션에서 등록·해제할 수 있다. 등록 전 값을 저장했다가 해제 시 되돌린다. 다른 프로그램이 값을 바꿨으면 옵션에 "등록 해제됨"으로 표시한다. 사용자 전체(`git config --global`)에만 쓴다. 저장소별 설정은 앱이 건드리지 않는다.
 - 잠금 해제는 터미널 명령 없이: 잠긴 상태에서 서명 요청이 오면 암호 창을 띄운다. 부팅·로그인 뒤 첫 사용 때 암호를 입력하게 된다.
 - 낯선 커밋 경보(앱 쪽): `/status` 의 `github_tip` 이 앱의 서명 기록에 없으면 경고.
-- 서버에 보내는 요청은 좁게 둔다. 할 수 있는 것은 자기 공개 키 등록(5절), 스택 추가·제외와 재배포 요청(6절), 일시정지·재개(6.10절), 배포 승인(6.11절), 켜 둔 서버에서의 되돌리기(6.12절), 계정·GitHub 토큰·서버 설정·서명 키의 관리(6.14절)이고, 전부 계정의 역할 확인과 root 부품의 재검사를 거친다. 믿는 범위를 넓히는 관리는 서명한 승인이 있어야 한다(6.14). 임의 명령 실행, `.env`·스택 허락 목록(`allow.*`) 쓰기, 검사를 건너뛰는 배포는 받지 않는다.
+- 서버에 보내는 요청은 좁게 둔다. 할 수 있는 것은 자기 공개 키 등록(5절), 스택 추가·제외와 재배포 요청(6절), 일시정지·재개(6.10절), 배포 승인(6.11절), 켜 둔 서버에서의 되돌리기(6.12절), 이력 이어 받기(6.15절), 계정·GitHub 토큰·서버 설정·서명 키의 관리(6.14절)이고, 전부 계정의 역할 확인과 root 부품의 재검사를 거친다. 믿는 범위를 넓히는 관리는 서명한 승인이 있어야 한다(6.14). 임의 명령 실행, `.env`·스택 허락 목록(`allow.*`) 쓰기, 검사를 건너뛰는 배포는 받지 않는다.
 - 그 밖의 PC 쪽 기능(자동 잠금, 서명 기록, 브랜치별 확인 등)은 PC 에서 정한다.
 
 ## 8. 미정
