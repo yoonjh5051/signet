@@ -83,14 +83,16 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
             }
             None => {
                 y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, &format!("이력이 바뀌었습니다. 마지막 커밋이 배포본 {deployed}에서 이어지지 않아 배포하지 않았습니다. 직접 이력을 바꾼 것이 아니면 저장소부터 살펴보세요."));
-                ui.button_auto(x, y - 6.0, "이력 이어 받기…", Btn::Primary, open(StackOp::AcceptHistory), true);
-                y += 26.0 + 24.0;
             }
         }
     }
     // 스택에 보내는 요청. 실패했거나 건너뛴 마지막 커밋은 한 번 더 시도하게 할 수 있다(서명 때문에 거부된 것은 아니다).
     // 일시정지·재개·되돌리기는 0.10 서버부터 받는다. 배포하는 스택(enforce)에만 뜻이 있다.
+    // 이력 이어 받기는 아직 승인하지 않은 동안만, 일시정지 단추와 같은 줄 맨 왼쪽에 둔다.
     let mut bx = x;
+    if s.history_blocked.as_ref().is_some_and(|h| h.accepted_by.as_deref().is_none_or(str::is_empty)) {
+        bx += ui.button_auto(bx, y - 6.0, "이력 이어 받기…", Btn::Primary, open(StackOp::AcceptHistory), true) + 8.0;
+    }
     if app.can_redeploy() && !s.deploying && s.last_deploy.as_ref().is_some_and(|d| matches!(d.result, DeployResult::Failed | DeployResult::Skipped)) {
         bx += ui.button_auto(bx, y - 6.0, "재배포…", Btn::Secondary, Action::StackRedeployOpen(s.name.clone()), true) + 8.0;
     }

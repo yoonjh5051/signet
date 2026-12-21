@@ -1,5 +1,6 @@
 //! 서버마다 다른 값(주소)을 소스에 적지 않고, 저장소 최상위의 `.signet.env` 에서 읽어 빌드에 넣는다.
 //! 파일이나 키가 없으면 빈 문자열이다. 그때 앱은 기본 서버 없이 뜨고, 첫 실행 안내에서 주소를 묻는다.
+//! 꼴이 틀린 값은 경고만 하고 그대로 넘기며, 앱이 빈 값처럼 다룬다(`settings::default_server`).
 //!
 //! 실행 파일 아이콘(`assets/signet.ico`)도 여기서 넣는다. rc.exe 없이 리소스 파일(.res)을 직접 만들어
 //! 링커(link.exe 는 .res 를 바로 받는다)에 넘긴다.
@@ -16,8 +17,8 @@ fn main() {
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     for key in KEYS {
         let v = value(&text, key).trim_end_matches('/').to_string();
-        // 앱은 올바른 주소일 때만 그 주소로 고정한다. 틀렸으면 빌드할 때 알려 준다.
-        if key == "SIGNET_SERVER_URL" && !v.is_empty() && !(v.starts_with("https://") && v.trim_end_matches('/').ends_with("/ops/v1")) {
+        // 앱은 올바른 주소일 때만 그 주소를 쓴다(`settings::default_server`). 틀렸으면 빌드할 때 알려 준다.
+        if key == "SIGNET_SERVER_URL" && !v.is_empty() && !valid_server_url(&v) {
             println!("cargo:warning=.signet.env 의 SIGNET_SERVER_URL 이 https://…/ops/v1 꼴이 아닙니다. 앱이 이 주소로 고정되지 않고 첫 실행 때 주소를 묻습니다");
         }
         println!("cargo:rustc-env={key}={v}");
@@ -86,6 +87,19 @@ fn entry(out: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
     while !out.len().is_multiple_of(4) {
         out.push(0);
     }
+}
+
+/// `settings::valid_server_url` 과 같은 규칙: `https://호스트[:포트]/…/ops/v1`. 한쪽을 고치면 다른 쪽도 고친다.
+fn valid_server_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let Some((authority, path)) = rest.split_once('/') else { return false };
+    let (host, port) = authority.rsplit_once(':').map_or((authority, None), |(h, p)| (h, Some(p)));
+    let host_ok = !host.is_empty() && host.len() <= 253 && host.contains('.') && !host.starts_with(['.', '-']) && host.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'));
+    host_ok
+        && port.is_none_or(|p| p.parse::<u16>().is_ok())
+        && path.ends_with("ops/v1")
+        && url.len() <= 200
+        && path.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'.' | b'_' | b'-' | b'~'))
 }
 
 /// `KEY=값` 줄에서 값을 꺼낸다. `#` 줄과 빈 줄은 건너뛰고, 값을 감싼 따옴표는 벗긴다.

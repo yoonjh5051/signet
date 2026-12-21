@@ -388,10 +388,16 @@ impl App {
             net::SessionResult::Rejected(code) => {
                 self.manage.phase = Phase::Login;
                 self.manage.error = Some(net::stack_error_text(&code));
-                self.focus_edit(m, if code == "otp_invalid" { EditId::Otp } else { EditId::Password });
+                // OTP 코드만 다시 물을 때는 비밀번호를 남긴다. 그 밖에는 비밀번호도 다시 입력한다.
+                let otp_only = code == "otp_invalid" || code == "otp_locked";
+                if !otp_only {
+                    self.set_edit(m, EditId::Password, "");
+                }
+                self.focus_edit(m, if otp_only { EditId::Otp } else { EditId::Password });
             }
             net::SessionResult::Failed(e) => {
                 self.manage.phase = Phase::Login;
+                self.set_edit(m, EditId::Password, "");
                 self.manage.error = Some(format!("로그인하지 못했습니다. {e}"));
             }
         }
@@ -749,6 +755,8 @@ impl App {
             Err(e) => return self.mg_notice(NoticeKind::Error, e.to_string()),
         };
         drop(body);
+        // 보낸 비밀번호·OTP 코드·토큰은 결과를 기다리지 않고 칸에서 지운다. 거절되면 다시 입력한다.
+        self.manage_clear_inputs(&op, true);
         self.manage.sending = Some(op.clone());
         net::manage_post(self.net.clone(), s, op.path(), bytes, op);
         self.invalidate(WinKind::Main);
@@ -762,7 +770,7 @@ impl App {
         self.manage.sending = None;
         match result {
             ManagePost::Accepted(body) => {
-                self.manage_clear_inputs(&op);
+                self.manage_clear_inputs(&op, false);
                 match (&op, op.done_kind()) {
                     (Op::OtpBegin, _) => {
                         let setup = body.and_then(|v| serde_json::from_value::<OtpBegin>(v).ok()).filter(|o| !o.qr.is_empty() || o.secret.is_some());
@@ -792,9 +800,6 @@ impl App {
                 self.manage_logout(Some(net::stack_error_text("session_required")));
             }
             ManagePost::Rejected(code) => {
-                if code == "invalid_credentials" {
-                    self.set_edit(m, if op == Op::OtpBegin { EditId::MOtpPass } else { EditId::MCurPass }, "");
-                }
                 self.mg_notice(NoticeKind::Error, format!("{}: {}", op.label(), net::manage_error_text(&code)));
             }
             ManagePost::Failed(e) => self.mg_notice(NoticeKind::Error, format!("{}: 보내지 못했습니다. {e}", op.label())),
@@ -802,8 +807,8 @@ impl App {
         self.invalidate(m);
     }
 
-    /// 보낸 비밀번호·토큰은 칸에서 지운다.
-    fn manage_clear_inputs(&mut self, op: &Op) {
+    /// 보낸 요청의 입력 칸을 지운다. `secrets_only` 면 비밀번호·OTP 코드·토큰 칸만 지우고 이름 칸은 남긴다.
+    fn manage_clear_inputs(&mut self, op: &Op, secrets_only: bool) {
         let m = WinKind::Main;
         let ids: &[EditId] = match op {
             Op::Password => &[EditId::MCurPass, EditId::MNewPass, EditId::MNewPass2],
@@ -815,10 +820,10 @@ impl App {
             Op::OwnerAdd(_) => &[EditId::MOwner],
             _ => &[],
         };
-        for id in ids {
+        for id in ids.iter().filter(|id| !secrets_only || MANAGE_SECRETS.contains(*id)) {
             self.set_edit(m, *id, "");
         }
-        if matches!(op, Op::Account { op: "add", .. }) {
+        if !secrets_only && matches!(op, Op::Account { op: "add", .. }) {
             self.manage.add_role = None;
         }
     }
@@ -909,7 +914,7 @@ pub fn enter_action(m: &Manage, focused: Option<EditId>) -> Option<MAct> {
     Some(MAct::Go(op))
 }
 
-/// 비밀번호·토큰이 들어가는 관리 화면의 칸. 세션을 끝낼 때 비운다.
+/// 비밀번호·OTP 코드·토큰이 들어가는 관리 화면의 칸. 요청을 보낼 때와 세션을 끝낼 때 비운다.
 const MANAGE_SECRETS: &[EditId] = &[
     EditId::MCurPass,
     EditId::MNewPass,

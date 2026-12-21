@@ -5,12 +5,12 @@ use windows::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
 };
 
-use crate::settings::DEFAULT_SERVER;
+use crate::settings::default_server;
 use crate::util::wide;
 
 /// 자격 증명 이름. 기본 서버가 아니면(시험용) 주소를 붙여 따로 둔다.
 fn target(server_url: &str) -> String {
-    if !DEFAULT_SERVER.is_empty() && server_url == DEFAULT_SERVER {
+    if !default_server().is_empty() && server_url == default_server() {
         "signet:ops-token".to_string()
     } else {
         format!("signet:ops-token:{server_url}")
