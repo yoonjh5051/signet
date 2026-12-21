@@ -2,6 +2,19 @@
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(올리지 않는 파일)에 있다. 없으면 `.signet.env.example` 을 복사해 채운다.
 
+## 0-A. 앱에서 더한 것 (2026-12-21 오후, 사용자 요청)
+
+0-0 절을 넣은 뒤 사용자가 차례로 요청해 넣은 것이다. 자세한 사용법은 README.
+
+- **아이콘.** 표식 안을 고리 대신 열쇠로 그린다(`gfx::Ui::mark`). 어두운 테마에서는 조금 어두운 파랑(`gfx::BRAND_DARK` = `#1352BE`)을 쓰고, 트레이·창 아이콘도 테마가 바뀌면 따라 바꾼다(`tray.rs` 의 `[HICON; 2]`, `set_dark`). 잠긴 트레이 아이콘은 회색 그대로다.
+- **실행 파일 아이콘.** `assets/signet.ico`(16~256px, 표식과 같은 그림)를 두 실행 파일에 넣는다. `build.rs` 가 rc.exe 없이 `.res` 를 직접 만들어 링커에 넘긴다(`cargo:rustc-link-arg-bins`). 표식을 바꾸면 `--preview` 가 남기는 `ico-*.raw` 로 다시 만든다.
+- **C 런타임 정적 링크.** 다른 PC 에서 `VCRUNTIME140.dll` 이 없다고 뜬 일이 있어 `.cargo/config.toml` 에 `+crt-static` 을 넣었다. 재배포 패키지 없이 실행된다.
+- **관리 화면 다시 그림.** 로그인은 가운데 카드(표식, 서버 주소, 입력 칸, 오류 상자, 단추). 내 계정은 프로필 카드 + OTP·비밀번호 두 칸, OTP 켜기는 QR 과 순서를 넓은 카드로(QR 은 화소 경계에 맞춰 칸 사이 틈이 없게). 계정 탭은 목록 카드에서 계정을 펼쳐 고치고, 아래에 추가 카드. 서명 키·GitHub·서버 설정 탭은 그대로다.
+- **필요한 프로그램 확인(`src/deps.rs`).** git 2.34 이상, OpenSSH 8.1 이상(`ssh-keygen -Y sign`)을 켜질 때 확인한다. 빠졌거나 판이 낮으면 개요 경고, 설정의 "필요한 프로그램", 시작하기 화면에 알리고 설치 단추를 둔다: git 은 winget(새 콘솔), OpenSSH 가 없으면 관리자 권한으로 `Add-WindowsCapability`, 판이 낮으면 Win32-OpenSSH 내려받기. 창이 떠 있으면 10초마다 다시 본다. `ssh-keygen.exe` 는 `Program Files\OpenSSH` 의 것을 System32 보다 먼저 쓴다(3절 7번과 다르다. Windows 10 의 7.7 을 피하려고). 막 설치한 git 이 PATH 에 없으면 흔한 설치 위치에서 찾는다(`deps::git_exe`).
+- **서버 주소 고정.** `.signet.env` 의 `SIGNET_SERVER_URL` 이 올바르면(`https://…/ops/v1`) 앱은 그 서버로 고정된다(`settings::server_locked`). 등록 화면은 주소를 묻지 않고 어디에 등록하는지만 보이며, `settings.json` 에 다른 주소가 있으면 빌드의 주소로 바꾸고 그 서버의 사건 위치를 버린다. `SIGNET_HOME` 을 쓰는 시험에서는 풀린다. 꼴이 틀린 값은 `build.rs` 가 경고한다.
+- **역할별 알림(서버, PR #9).** 서버가 `/events` 를 계정의 역할로 거른다. 앱은 고친 것이 없다(오지 않는 사건이 생길 뿐이다). README 의 알림 절에 적었다.
+- **미리 보기(`--preview`, 디버그 빌드만).** 앱을 띄우지 않고 화면을 그림 파일로 남긴다. `<폴더>\home` 을 `SIGNET_HOME` 으로 써서 평소 설정을 건드리지 않는다. 떠 있는 앱이 있어도 두 번째 인스턴스를 띄우지 않고 화면을 볼 수 있어 만들었다.
+
 ## 0-0. 서버 0.12: 관리는 전부 앱이 한다 (2026-12-21, 사용자 결정)
 
 사용자가 정한 것이다. **웹 화면은 보기만 하고, 요청과 관리는 전부 앱이 한다.** 사이트가 뚫렸을 때 할 수 있는 일을 조회로 묶으려는 것이다. 서버 0.12.0 은 웹의 요청 경로를 전부 없앴다. 그래서 아래를 앱에 넣기 전에는 그 일들을 서버 명령으로만 할 수 있다. 형식은 `docs/ops-api-spec.md` 6.14 절이 기준이다.
@@ -38,7 +51,7 @@
 
 **짚어 둘 것**
 
-- OTP 필수인 서버는 OTP 가 없는 계정의 `POST /session` 을 `403 otp_setup_required` 로 거절한다. 그 계정은 앱에서 OTP 를 켤 수 없다(세션이 없어서). 지금은 서버에서 `signet set-otp` 로 켜야 한다. 앱은 이때 "관리자에게 OTP 설정을 요청하세요"로 알린다. 서버가 이 경우에 OTP 설정만 되는 세션을 내주도록 바꾸는 것은 남은 일이다(`signet-server/HANDOVER.md`).
+- OTP 필수인 서버는 OTP 가 없는 계정의 `POST /session` 을 `403 otp_setup_required` 로 거절한다(`serve.py` 의 `/session`). 그 계정은 앱에서 OTP 를 켤 수 없다(세션이 없어서). 지금은 서버에서 `signet set-otp` 로 켜야 한다. 서버의 `/manage/*` 는 이미 OTP 없는 세션에 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 열어 두므로(명세 6.14), `/session` 만 바꾸면 앱에서 켤 수 있게 된다. 그때 앱은 `/manage/me` 의 `otp_required` 를 보고 내 계정 탭만 열어야 한다. 앱은 이때 "관리자에게 OTP 설정을 요청하세요"로 알린다. 서버가 이 경우에 OTP 설정만 되는 세션을 내주도록 바꾸는 것은 남은 일이다(`signet-server/HANDOVER.md`).
 - 웹의 "이 브라우저에서 OTP 요구 안 함"은 웹 로그인에만 통한다. 앱의 로그인은 지금처럼 매번 코드를 묻는다.
 - 스택 요청(추가·제외·재배포·일시정지·재개·승인·되돌리기)의 형식은 달라지지 않았다. 웹에서 되던 것이 없어졌을 뿐이다.
 
@@ -49,8 +62,8 @@
 - 요청·응답 형식은 달라지지 않았다. 앱의 통신 코드는 고칠 것이 없다.
 - 화면 문구만 맞춘다: 아이디 칸의 이름은 "signet 아이디", 안내는 "signet 계정으로 등록".
 - `SIGNET_ACCOUNT_URL` 은 "signet 계정을 관리하는 화면"의 주소다. 그런 화면이 없는 서버(명령으로만 관리)는 비워 두고, 앱은 버튼을 감춘다.
-- **새 키가 승인을 기다릴 수 있다(명세 v0.9).** `POST /signers` 의 응답에 `"approval": "pending"` 이 있으면 관리자가 승인(서버의 `signet approve-signer` 나 웹 화면)해야 키와 토큰이 통한다. 앱은 등록 화면과 상단 알림에서 "관리자 승인 대기"로 알리고, 승인될 때까지 30초마다 조회를 다시 해 본다(`net.rs` 의 `awaiting_approval`). 앱을 다시 켜면 이 상태는 잊는다 — 그때는 승인된 뒤에 앱을 한 번 더 켜면 된다.
-- **반영함(2026-12-21): `otp_setup_required`.** OTP 필수인 서버는 OTP 가 없는 계정의 로그인과 키 등록을 `403 otp_setup_required` 로 거절한다. 앱은 "OTP를 켜야 쓸 수 있는 서버입니다. 웹 화면에서 OTP를 설정하세요."로 알린다(서버 0.12 부터 웹에서는 켤 수 없다. 문구를 0-0 절대로 고친다)(`net.rs` 의 `OTP_SETUP_TEXT`, 등록·로그인 둘 다). 새 키는 이제 기본으로 승인 대기다(OTP 를 넣어도). 등록 화면의 "OTP 를 켠 계정이면 승인 없이 바로" 문구는 지웠다.
+- **새 키가 승인을 기다릴 수 있다(명세 v0.9).** `POST /signers` 의 응답에 `"approval": "pending"` 이 있으면 관리자가 승인(서버의 `signet approve-signer` 나 웹 화면)해야 키와 토큰이 통한다. 앱은 등록 화면과 상단 알림에서 "관리자 승인 대기"로 알리고, 승인될 때까지 30초마다 조회를 다시 해 본다(`net.rs` 의 `awaiting_approval`). ~~앱을 다시 켜면 이 상태는 잊는다~~ → 지금은 `401 signer_pending` 으로 알 수 있어 앱을 다시 켜도 이어진다(0-0 절 8).
+- **반영함(2026-12-21): `otp_setup_required`.** OTP 필수인 서버는 OTP 가 없는 계정의 로그인과 키 등록을 `403 otp_setup_required` 로 거절한다. 앱은 "OTP를 켜야 쓸 수 있는 서버입니다. 관리자에게 OTP 설정을 요청하세요."로 알린다(서버 0.12 부터 웹에서는 켤 수 없어 문구를 고쳤다)(`net.rs` 의 `OTP_SETUP_TEXT`, 등록·로그인 둘 다). 새 키는 이제 기본으로 승인 대기다(OTP 를 넣어도). 등록 화면의 "OTP 를 켠 계정이면 승인 없이 바로" 문구는 지웠다.
 - **반영함: 등록 전에 이름 묻기(명세 5.1).** 등록 단추를 누르면 `POST /signers/check` 를 먼저 보낸다(`EnrollPhase::Checking`, OTP 는 보내지 않는다). `in_use` 이고 `same_key` 가 아니면 "같은 이름의 기기가 있습니다…"를 보이고 "덮어쓰고 등록"·"이름 바꾸기"를 고르게 한다(`ConfirmReplace`). 확인을 마친 이름은 `Onboard.checked_name` 에 두어 OTP 를 묻느라 다시 보낼 때는 다시 묻지 않는다. `404` 면 옛 서버이므로 그대로 등록한다.
 - **반영함(서버 0.11, 명세 v0.11).** `POST /signers` 응답의 `"replaces": true` 를 등록 결과 화면에 "같은 이름의 기존 기기는 조회가 끊깁니다"로 보이고, "다른 이름으로 다시 등록" 단추를 둔다. 승인 대기 안내는 서버 명령 없이 "관리자 승인 대기"로만 적는다. 사건 `signer_declined` 의 `fingerprint` 가 이 PC 의 키면 대기를 멈추고 "요청이 거부되었습니다"로 알린다(`App.declined`). **서버가 맞춰 줌(2026-12-21, 명세 v0.11 끝 항목):** 승인 전의 PC 는 `/events` 를 받지 못하므로, 서버가 조회의 `401` 본문으로 알려 준다. 대기 중이면 `{"error": "signer_pending"}`, 거부됐으면 `{"error": "signer_declined"}`, 그 밖에는 `unauthorized`. **앱에서 할 일:** 승인을 기다리며 30초마다 하는 조회(`awaiting_approval`)에서 `401` 의 본문을 읽어, `signer_declined` 면 대기를 멈추고 지금의 거부 알림(`App.declined`)을 띄운다. `signer_pending` 이면 계속 기다린다. 상태 코드는 `401` 그대로다. 저장소 범위를 정한 계정으로 등록한 기기에는 그 저장소의 스택만 오고 범위 밖 요청은 `forbidden` 이다(앱은 고칠 것이 없다).
 - **OTP 는 선택이다(명세 v0.7).** 서버는 OTP 를 켠 계정에만 `otp_required` 로 코드를 묻는다. 켜지 않은 계정도 로그인과 스택 관리가 된다. 서버 0.11 부터는 서버 주인이 "OTP 필수"를 켤 수 있고, 그런 서버는 OTP 가 없는 계정에 `otp_setup_required` 를 다시 보낸다(위의 "앱에서 할 일" 참고). 기본은 지금처럼 선택이다.
@@ -62,9 +75,9 @@
 
 | 키 | 쓰는 곳 |
 |---|---|
-| `SIGNET_SERVER_URL` | 처음 실행할 때의 서버 주소 기본값 (지금 `settings.rs` 의 `DEFAULT_SERVER`) |
-| `SIGNET_ACCOUNT_URL` | "브라우저에서 열기"의 주소 (지금 `settings.rs` 의 `ACCOUNT_URL`) |
-| `SIGNET_SERVER_NAME` | 화면 문구의 서버 이름 (지금 `dialogs.rs`·`views.rs` 에 직접 적힌 이름) |
+| `SIGNET_SERVER_URL` | 서버 주소 (`settings.rs` 의 `DEFAULT_SERVER`). 올바른 값이면 앱은 이 서버로 고정된다(0-A 절) |
+| ~~`SIGNET_ACCOUNT_URL`~~ | 쓰지 않는다. 계정 관리는 앱의 관리 화면에서 한다(0-0 절) |
+| ~~`SIGNET_SERVER_NAME`~~ | 쓰지 않는다. 화면에는 서버 주소의 호스트를 보인다 |
 
 클라이언트에서 할 일:
 
@@ -108,9 +121,9 @@ Windows 트레이에 상주하는 **git 서명 키 관리 에이전트** (Rust).
    - 적용 범위(global / 저장소별)를 고를 수 있다.
 3. 키 암호는 **부팅 후(또는 세션 시작 후) 첫 사용 때 한 번** 입력한다. 터미널 명령 없이 창으로.
 4. 서버와는 **조회와 알림이 기본**이다. 서버에 보내는 명령은 좁게 둔다(2026-12-21 에 고쳐 정함): 공개 키 등록(5번), 스택 추가·제외·재배포, 일시정지·재개까지이고, 전부 계정의 역할 확인을 거친다. 임의 명령 실행이나 검사를 건너뛰는 배포는 만들지 않는다.
-5. **공개 키 등록은 앱에서**: 계정 정보(example.com 아이디·비밀번호)를 입력받아 등록하고, 서버가 OTP 를 요구하면 그때 코드를 추가로 묻는다. OTP 등록·비밀번호 변경은 앱에서 하지 않는다(서버 관리자가 `signet set-otp`·`set-password` 로 하거나 그 서버의 관리 화면에서 한다). OTP 는 선택이다.
+5. **공개 키 등록은 앱에서**: 계정 정보(example.com 아이디·비밀번호)를 입력받아 등록하고, 서버가 OTP 를 요구하면 그때 코드를 추가로 묻는다. ~~OTP 등록·비밀번호 변경은 앱에서 하지 않는다~~ → 서버 0.12 부터 앱의 관리 화면에서 한다(0-0 절). OTP 는 선택이다.
 6. 실행 파일은 **이 PC 에서 소스로 직접 빌드**한다. 릴리스 내려받기·자동 업데이트 기능을 만들지 않는다.
-7. 암호화·서명 알고리즘을 직접 구현하지 않는다. Windows 의 OpenSSH(`C:\Windows\System32\OpenSSH\`)에 맡긴다.
+7. 암호화·서명 알고리즘을 직접 구현하지 않는다. Windows 의 OpenSSH(`C:\Windows\System32\OpenSSH\`)에 맡긴다. (지금은 `C:\Program Files\OpenSSH\` 가 있으면 그것을 먼저 쓴다. 0-A 절)
 8. `Cargo.lock` 을 커밋하고 의존성은 최소로 둔다. 추가할 때마다 이유를 README 에 한 줄 남긴다.
 9. 개인 키·토큰·서명 기록은 저장소 밖(사용자 폴더)에 둔다.
 
@@ -271,7 +284,7 @@ curl.exe -s -X POST -H "Content-Type: application/json" -d $body https://example
    ssh-keygen -t ed25519 -C "git-signing" -f $env:USERPROFILE\.ssh\git_signing
    ```
    암호를 반드시 건다.
-2. **(권장) OTP 켜기**: 브라우저에서 `https://example.com` 로그인 → 계정관리 → OTP 등록. 켜면 로그인과 키 등록에 6자리 코드가 필요해진다.
+2. **(권장) OTP 켜기**: 앱의 관리 화면 → 내 계정 → OTP 켜기(서버 0.12 부터. 그 전에는 브라우저의 계정 관리였다). 켜면 로그인과 키 등록에 6자리 코드가 필요해진다.
 3. **공개 키 등록**: 앱의 등록 화면에서 한다(4절). 앱이 생기기 전에는 4절의 `curl.exe` 예시로 할 수 있다.
 4. git 서명 설정(앱이 `gpg.ssh.program` 을 등록하기 전의 기본값):
    ```powershell
@@ -348,7 +361,7 @@ curl.exe -s -X POST -H "Content-Type: application/json" -d $body https://example
 | 401 | `otp_required` | OTP 코드를 넣어 다시 보낸다(틀린 시도로 세지 않는다) |
 | 401 | `otp_invalid` | 코드가 틀렸거나 이미 쓴 코드 → 다음 코드를 기다린다 |
 | 401 | `session_required` | 관리 세션이 없거나 만료됨 → 다시 로그인 |
-| 403 | `otp_setup_required` | 로그인은 OTP 를 켠 계정만 → `https://example.com/account` 안내 |
+| 403 | `otp_setup_required` | OTP 필수인 서버에서 OTP 가 없는 계정 → 지금은 "관리자에게 OTP 설정을 요청하세요" 안내 (0-0 절 "짚어 둘 것") |
 | 400 | `bad_request`, `invalid_name`, `invalid_key`, `invalid_repo`, `invalid_branch` | 입력 확인 |
 | 404 | `not_found` | 없는 경로, 없는 배포 id, 또는 서버에서 요청 창구가 꺼짐 |
 | 405 | (본문 없음) | 허용되지 않은 메서드 |
@@ -429,7 +442,7 @@ CI 실패·시간 초과       → deploy_skipped
 0. GET /status → remote_stacks.enabled 가 false 면 기능을 숨긴다
 1. 로그인 창: 아이디·비밀번호 → POST /session
      otp_required 가 오면 OTP 칸을 띄워 다시 보낸다 → 200 {session, expires_in}
-     otp_setup_required 면 https://example.com/account 를 여는 안내로 끝낸다
+     otp_setup_required 면 OTP 설정 안내로 끝낸다 (계정 주소를 여는 단추는 두지 않는다)
 2. GET /repos (조회 토큰) — fetched_at 이 로그인 시각 이후가 될 때까지 1초 간격, 최대 15초
      저장소 목록을 보여 준다(최근 push 순, 비공개 표시, 이미 등록된 스택 표시)
 3. 저장소를 고르면 그 항목의 branches 를 보여 준다

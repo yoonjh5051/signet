@@ -71,6 +71,11 @@ pub fn run(dir: &str) {
     let Ok(mut gfx) = Gfx::new() else { return };
     let dir = Path::new(dir);
     let _ = std::fs::create_dir_all(dir);
+    // 평소 쓰는 설정·상태를 읽지도 쓰지도 않는다: 빈 시험 폴더를 쓴다. 그래서 그림에 이 PC 의 기기 이름이나
+    // 서버 주소가 실리지 않고, 고정된 서버 주소를 맞추느라 settings.json 을 고쳐 쓰는 일도 없다.
+    let home = dir.join("home");
+    let _ = std::fs::create_dir_all(&home);
+    std::env::set_var("SIGNET_HOME", &home);
     for (theme, sfx) in [(Theme::light(), "light"), (Theme::dark(), "dark")] {
         // 아이콘: 크기별로 파란 표식 (밝게·어둡게)과 잠긴 회색.
         let _ = gfx::render_raw(&mut gfx, 360, 120, theme, &dir.join(format!("icons-{sfx}.raw")), |ui| {
