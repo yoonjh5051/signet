@@ -793,6 +793,11 @@ url = "https://blog.example.com"
 5. **Permissions → Repository permissions**에서 위 표의 권한만 **Read-only**로 줍니다. 쓰기 권한은 하나도 주지 않습니다. Account permissions는 건드리지 않습니다.
 6. **Generate token**을 누르고 나온 값(`github_pat_…`)을 복사합니다. 이 화면을 벗어나면 다시 볼 수 없습니다.
 
+**signet이 토큰의 권한을 점검합니다(0.11.0).** 저장소 목록을 받을 때(토큰을 바꾼 직후, 그 뒤로는 하루 한 번) 쓰기 권한이 섞여 있는지 보고, 있으면 `GitHub 토큰 권한 과다` 알림을 내고 웹 설정 탭의 GitHub 칸에 무엇이 과한지 보여 줍니다. 토큰은 그대로 쓰이니, 알림이 오면 읽기 권한만 있는 토큰으로 바꾸세요.
+
+- fine-grained 토큰은 권한을 알려 주는 API가 없어서, 저장소 하나에 내용이 빈 쓰기 요청을 보내 거절되는지로 판단합니다. 요청은 본문이 비어 있어 아무것도 만들지 못합니다. 보는 권한은 Contents, Administration, Actions, Pull requests, Issues, Webhooks, Commit statuses, Deployments의 쓰기입니다. 그 밖의 권한(예: Secrets)과 읽기 권한이 과한지는 알 수 없습니다.
+- classic 토큰(`ghp_…`)은 읽기 전용으로 만들 수 없어서 늘 과다로 표시합니다.
+
 GitHub 화면의 메뉴 이름은 가끔 바뀝니다. 위와 조금 다르더라도 fine-grained 토큰을 만들고, 고른 저장소에 읽기 권한만 준다는 점만 맞추면 됩니다.
 
 ### 두는 곳

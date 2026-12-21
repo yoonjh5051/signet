@@ -422,6 +422,81 @@ def gh_note(state):
         return                # 기록할 수 없는 자리에서 불렸다. 조회 결과에는 영향을 주지 않는다
 
 
+# 토큰에 있으면 안 되는 쓰기 권한과, 그 권한이 있는지 알아보는 빈 요청.
+# 본문이 비어 있어 아무것도 만들지 못한다. 권한이 없으면 403, 있으면 본문이 틀렸다는 422(또는 404)가 온다.
+GH_WRITE_PROBES = (("Contents 쓰기", "git/blobs"), ("Administration 쓰기", "keys"), ("Actions 쓰기", "actions/workflows/signet-probe.yml/dispatches"),
+                   ("Pull requests 쓰기", "pulls"), ("Issues 쓰기", "issues"), ("Webhooks 쓰기", "hooks"),
+                   ("Commit statuses 쓰기", "statuses/" + "0" * 40), ("Deployments 쓰기", "deployments"))
+
+
+def gh_audit_path():
+    return f"{STATE}/.gh-audit.json"
+
+
+def gh_audit(repo, force=False, call=None):
+    """토큰이 필요한 것(읽기)보다 많은 권한을 가졌는지 본다. 토큰이 바뀌었거나 하루가 지났을 때만 한다.
+
+    classic 토큰은 응답의 X-OAuth-Scopes 로 안다(읽기만 되는 classic 토큰은 없으므로 전부 과하다).
+    fine-grained 토큰은 권한을 알려 주는 API 가 없어서, 저장소 하나에 빈 쓰기 요청을 보내 거절되는지 본다.
+    결과가 달라졌을 때만 사건을 낸다. call 은 시험에서 바꿔 끼운다: (method, path) → (상태 코드, 헤더 dict)
+    """
+    import urllib.error
+    import urllib.request
+    try:
+        with open(GH_TOKEN_FILE, encoding="ascii") as f:
+            token = f.read(4096).strip()
+        stamp = f"{os.stat(GH_TOKEN_FILE).st_mtime_ns}:{now()[:10]}"
+    except (OSError, ValueError):
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_]{20,255}", token):
+        return None
+    old = read_json(gh_audit_path()) or {}
+    if not force and old.get("stamp") == stamp:
+        return old
+
+    def http(method, path):
+        req = urllib.request.Request(
+            "https://api.github.com/" + path, method=method, data=b"{}" if method == "POST" else None,
+            headers={"Authorization": f"Bearer {token}", "User-Agent": "signet-server",
+                     "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, {k.lower(): v for k, v in r.headers.items()}
+        except urllib.error.HTTPError as e:
+            return e.code, {k.lower(): v for k, v in e.headers.items()}
+        except (OSError, ValueError):
+            return 0, {}
+
+    call = call or http
+    code, hd = call("GET", "user")
+    if code != 200:
+        return old or None                 # 지금은 알 수 없다. 다음에 다시 본다
+    excess, kind = [], "fine-grained"
+    scopes = hd.get("x-oauth-scopes")
+    if scopes is not None:                 # classic 토큰(또는 OAuth 토큰)
+        kind = "classic"
+        excess = ["classic 토큰" + (f"({scopes.strip()})" if scopes.strip() else "")]
+    elif repo:
+        for label, path in GH_WRITE_PROBES:
+            code, _ = call("POST", f"repos/{repo}/{path}")
+            if code in (404, 409, 422) or 200 <= code < 300:
+                excess.append(label)
+    res = {"stamp": stamp, "kind": kind, "excess": excess, "expires": hd.get("github-authentication-token-expiration"),
+           "checked_at": now(), "checked_on": repo}
+    if excess != old.get("excess"):
+        if excess:
+            emit("gh_token_excess", "warning", "GitHub 토큰 권한 과다",
+                 ("classic 토큰은 읽기 전용으로 만들 수 없습니다. fine-grained 토큰으로 바꾸세요." if kind == "classic"
+                  else f"토큰에 필요 없는 권한이 있습니다({', '.join(excess)}). 읽기 권한만 있는 토큰으로 바꾸세요."))
+        elif old.get("excess"):
+            emit("gh_token_ok", "info", "GitHub 토큰 권한 정상", "토큰에 쓰기 권한이 없습니다.")
+    try:
+        write_json(gh_audit_path(), res, 0o600)
+    except OSError:
+        pass
+    return res
+
+
 def gh_status():
     """/status 에 싣는 토큰 상태. 토큰을 두지 않았거나 아직 써 본 적이 없으면 None."""
     if not os.path.exists(GH_TOKEN_FILE):
@@ -429,7 +504,11 @@ def gh_status():
     h = read_json(gh_health_path()) or {}
     if h.get("token") not in ("ok", "rejected", "invalid"):
         return None
-    return {"token": h["token"], "since": h.get("since")}
+    au = read_json(gh_audit_path()) or {}
+    return {"token": h["token"], "since": h.get("since"),
+            # 필요 없는 권한(없으면 빈 목록, 아직 보지 않았으면 None)과 만료일(없으면 None)
+            "excess": au.get("excess") if isinstance(au.get("excess"), list) else None,
+            "kind": au.get("kind"), "expires": au.get("expires"), "checked_at": au.get("checked_at")}
 
 
 def ci_workflow_state(repo, workflow, sha):

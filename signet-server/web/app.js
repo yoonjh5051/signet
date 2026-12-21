@@ -674,9 +674,17 @@
     out.push(h("h2", { text: "GitHub" }), h("div", { class: "panel pad" },
       h("div", { class: "kv" }, h("span", { text: "토큰" }), h("span", { class: gh && gh.token !== "ok" ? "sig bad" : "", text: !gh ? "없음" : gh.token === "ok" ? "정상" : "거부됨" })),
       h("div", { class: "kv" }, h("span", { text: "토큰 주인" }), h("span", { class: "mono", text: rs.owner || "–" })),
-      row(tok, h("button", { class: "btn", text: "토큰 교체", onclick: function () {
-        send("/web/github", { op: "token", token: tok.value.trim() }, "토큰 교체 요청됨");
-      } })),
+      gh && gh.token === "ok" ? h("div", { class: "kv" }, h("span", { text: "권한" }),
+        h("span", { class: gh.excess && gh.excess.length ? "sig bad" : "", text: !gh.excess ? "확인 중" : gh.excess.length ? "과다: " + gh.excess.join(", ") : "읽기 전용" })) : null,
+      gh && gh.token === "ok" && gh.excess ? h("div", { class: "kv" }, h("span", { text: "만료" }),
+        h("span", { class: gh.expires ? "" : "muted", text: gh.expires ? String(gh.expires).slice(0, 10) : "없음" })) : null,
+      h("div", { class: "split" },
+        row(tok, h("button", { class: "btn", text: "토큰 교체", onclick: function () {
+          send("/web/github", { op: "token", token: tok.value.trim() }, "토큰 교체 요청됨");
+        } })),
+        h("div", { class: "perm" }, h("b", { text: "Fine-grained 토큰에 줄 권한" }),
+          h("ul", null, ["Metadata: Read-only", "Contents: Read-only", "Actions: Read-only"].map(function (t) { return h("li", { class: "mono", text: t }); })),
+          h("span", { class: "muted", text: "쓰기 권한 없음 · 저장소는 필요한 것만 선택" }))),
       h("h3", { class: "sub-h", text: "스택으로 추가할 수 있는 저장소 소유자" }),
       (rs.owners || []).map(function (o) {
         var mine = added.indexOf(o) >= 0;
