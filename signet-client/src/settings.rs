@@ -10,11 +10,17 @@ use crate::paths;
 // 서버마다 다른 값은 소스에 적지 않는다. 빌드할 때 저장소 최상위의 `.signet.env` 에서 읽어 넣는다 (`build.rs`).
 // 파일이나 키가 없으면 빈 문자열이고, 그때는 기본값이 없는 것으로 다룬다.
 
-/// 처음 실행할 때의 서버 주소. 비어 있으면 첫 실행 안내에서 주소를 묻는다.
+/// 빌드에 넣은 서버 주소. 비어 있으면 첫 실행 안내에서 주소를 묻는다.
 pub const DEFAULT_SERVER: &str = match option_env!("SIGNET_SERVER_URL") {
     Some(v) => v,
     None => "",
 };
+
+/// 빌드에 올바른 서버 주소가 들어 있으면 앱은 그 주소로 고정된다: 주소를 묻지 않고, `settings.json` 의 값보다 먼저 쓴다.
+/// 시험용 폴더(`SIGNET_HOME`)를 쓸 때만 풀린다. 그때는 `settings.json` 에 가짜 서버 주소를 적어 시험한다.
+pub fn server_locked() -> bool {
+    valid_server_url(DEFAULT_SERVER) && std::env::var_os("SIGNET_HOME").is_none()
+}
 
 /// 입력받은 서버 주소: `https://호스트[:포트]/…/ops/v1` 만 받는다. 끝의 `/` 는 떼고 넘긴다.
 pub fn valid_server_url(url: &str) -> bool {
@@ -152,6 +158,21 @@ impl Settings {
     pub fn load() -> Self {
         load(&paths::settings_file())
     }
+
+    /// 고정된 서버 주소를 덮어쓴다. 저장된 값이 달랐으면 `true` (다른 서버의 사건 위치를 버려야 한다).
+    pub fn apply_server_lock(&mut self) -> bool {
+        self.lock_server(server_locked().then_some(DEFAULT_SERVER))
+    }
+
+    fn lock_server(&mut self, fixed: Option<&str>) -> bool {
+        match fixed {
+            Some(url) if self.server_url != url => {
+                self.server_url = url.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
     pub fn save(&self) {
         let _ = save(&paths::settings_file(), self);
     }
@@ -286,6 +307,13 @@ mod tests {
         assert_eq!(default_stack_name("web", "feature/New_UI", true), "web-feature-new-ui");
         assert!(valid_stack_name(&default_stack_name(&"A".repeat(60), "main", false)));
         assert!(valid_server_url("https://example.com/ops/v1") && valid_server_url("https://example.com:8443/x/ops/v1"));
+        // 고정된 주소는 저장된 값(다른 서버, 빈 값)을 덮는다. 고정이 없으면 그대로 둔다.
+        let mut s = Settings { server_url: "https://old.example/ops/v1".into(), ..Default::default() };
+        assert!(s.lock_server(Some("https://new.example/ops/v1")) && s.server_url == "https://new.example/ops/v1");
+        assert!(!s.lock_server(Some("https://new.example/ops/v1")));
+        let mut e = Settings { server_url: String::new(), ..Default::default() };
+        assert!(e.lock_server(Some("https://new.example/ops/v1")));
+        assert!(!e.lock_server(None) && e.server_url == "https://new.example/ops/v1");
         assert!(!valid_server_url("http://example.com/ops/v1") && !valid_server_url("https://example.com") && !valid_server_url("https://example.com/ops/v2"));
         assert!(!valid_server_url("https://example.com/ops/v1?x=1") && !valid_server_url("https:///ops/v1") && !valid_server_url("https://a b/ops/v1"));
         assert!(valid_host("shop.example.com") && !valid_host("localhost") && !valid_host("a b.c") && !valid_host("-x.y"));

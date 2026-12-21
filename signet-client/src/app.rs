@@ -494,8 +494,16 @@ pub struct App {
 
 impl App {
     pub fn new(wins: [Option<Win>; 3], tray: Tray, theme: Theme) -> App {
-        let settings = Settings::load();
-        let state = State::load();
+        let mut settings = Settings::load();
+        let mut state = State::load();
+        // 빌드에 넣은 서버 주소로 고정한다. 예전에 다른 주소를 썼으면 그 서버의 사건 위치와 목록은 버린다.
+        if settings.apply_server_lock() {
+            state.cursor = None;
+            state.events.clear();
+            state.seen_event = None;
+            settings.save();
+            state.save();
+        }
         let sign_log = signlog::load_all();
         let signed = sign_log.iter().filter_map(|r| r.object.clone()).collect();
         let vault = Arc::new(Vault::default());

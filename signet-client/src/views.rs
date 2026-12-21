@@ -1573,7 +1573,8 @@ fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
         _ => "토큰은 Windows 자격 증명 관리자에 저장돼 있습니다",
     };
     let server = if app.settings.server_url.is_empty() { "서버 주소 없음" } else { app.settings.server_url.as_str() };
-    let row = set_row(ui, x, y, w, 130.0, server, token);
+    let token = if settings::server_locked() { format!("{token} · 이 빌드에 고정된 주소") } else { token.to_string() };
+    let row = set_row(ui, x, y, w, 130.0, server, &token);
     ui.button(Rect::new(row.right() - 18.0 - 100.0, y + 15.0, 100.0, 32.0), if app.conn == Conn::NoToken { "등록" } else { "다시 등록" }, Btn::Secondary, Action::Reenroll, app.key.is_some());
     y += SET_ROW;
     let dir = paths::data_dir().to_string_lossy().to_string();

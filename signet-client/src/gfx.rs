@@ -249,6 +249,7 @@ pub mod glyph {
     pub const SIGN: char = '\u{E70F}';
     pub const ADMIN: char = '\u{E7EF}';
     pub const SHIELD: char = '\u{EA18}';
+    pub const GLOBE: char = '\u{E774}';
     pub const PEOPLE: char = '\u{E716}';
     pub const CHEVRON_DOWN: char = '\u{E70D}';
     pub const CHEVRON_UP: char = '\u{E70E}';

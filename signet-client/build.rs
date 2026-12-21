@@ -15,7 +15,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     for key in KEYS {
-        println!("cargo:rustc-env={key}={}", value(&text, key));
+        let v = value(&text, key).trim_end_matches('/').to_string();
+        // 앱은 올바른 주소일 때만 그 주소로 고정한다. 틀렸으면 빌드할 때 알려 준다.
+        if key == "SIGNET_SERVER_URL" && !v.is_empty() && !(v.starts_with("https://") && v.trim_end_matches('/').ends_with("/ops/v1")) {
+            println!("cargo:warning=.signet.env 의 SIGNET_SERVER_URL 이 https://…/ops/v1 꼴이 아닙니다. 앱이 이 주소로 고정되지 않고 첫 실행 때 주소를 묻습니다");
+        }
+        println!("cargo:rustc-env={key}={v}");
     }
     embed_icon(Path::new(&dir));
 }

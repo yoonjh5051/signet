@@ -216,7 +216,7 @@ fn card_height(ui: &mut Ui, app: &App, ob: &Onboard, w: f32) -> f32 {
                 _ => {
                     52.0 + 56.0
                         + if ob.phase == EnrollPhase::ConfirmReplace { boxed(ui, REPLACE_ASK) } else { 0.0 }
-                        + if ob.ask_server { 72.0 } else { 0.0 }
+                        + if ob.ask_server { 72.0 } else { 30.0 }
                         + 72.0
                         + 72.0
                         + if ob.need_otp { 72.0 } else { 0.0 }
@@ -436,6 +436,12 @@ fn step_enroll(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32)
             if ob.ask_server {
                 labeled_field(ui, x, y, w, "서버 주소 (https://…/ops/v1)", EditId::ServerUrl, false);
                 y += 72.0;
+            } else {
+                // 주소는 빌드에 고정됐거나 이미 정해졌다. 어디에 등록하는지만 보인다.
+                let host = app.settings.server_url.trim_start_matches("https://").trim_start_matches("http://");
+                ui.icon(Rect::new(x, y, 18.0, 20.0), glyph::GLOBE, 12.0, t.text3);
+                ui.text(Rect::new(x + 22.0, y, w - 22.0, 20.0), &format!("서버  {host}"), font(12.5), t.text2);
+                y += 30.0;
             }
             labeled_field(ui, x, y, w, "기기 이름 (영문·숫자·. _ -)", EditId::Device, false);
             y += 72.0;

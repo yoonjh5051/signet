@@ -158,6 +158,14 @@ pub fn run(dir: &str) {
         shot(&mut gfx, &app, theme, dir, &format!("10-onboard-deps-{sfx}"));
         app.onboard = None;
         app.deps = None;
+
+        // 서버 등록 단계: 주소가 정해져 있으면 입력 칸 대신 어디에 등록하는지만.
+        app.settings.server_url = "https://example.com/ops/v1".into();
+        let mut ob = app.new_onboard(crate::app::ObStep::Enroll, true);
+        ob.ask_server = false;
+        app.onboard = Some(ob);
+        shot(&mut gfx, &app, theme, dir, &format!("11-enroll-fixed-{sfx}"));
+        app.onboard = None;
         app.view = View::Manage;
     }
 }
