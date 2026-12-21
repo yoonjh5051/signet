@@ -449,6 +449,12 @@ def ci_workflow_state(repo, workflow, sha):
     return "passed" if run0.get("conclusion") == "success" else "failed"
 
 
+def event_no(v):
+    """사건 번호("000123")를 정수로. 번호 꼴이 아니면 None.
+    번호는 숫자로 비교한다. 문자열로 비교하면 999999 다음(7자리)부터 순서가 거꾸로 된다."""
+    return int(v) if isinstance(v, str) and 0 < len(v) <= 15 and v.isascii() and v.isdigit() else None
+
+
 def emit(etype, severity, title, detail="", **extra):
     """사건 한 줄을 기록한다. 번호는 1씩 늘어나는 6자리."""
     with Lock("events"):

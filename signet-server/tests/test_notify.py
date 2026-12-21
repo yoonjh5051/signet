@@ -85,6 +85,20 @@ class NotifyTest(unittest.TestCase):
             self.assertEqual(notify.main(), 0)
             check(self.got[-1][1], self.got[-1][0])
 
+    def test_event_numbers_past_six_digits(self):
+        with open(c.EVENTS, "w") as f:
+            f.write(json.dumps({"id": "999999", "at": c.now(), "severity": "critical", "type": "x", "title": "앞"}) + "\n")
+        notify.main()                                                     # 커서를 999999 에 둔다
+        c.emit("x", "critical", "일곱 자리 사건", "")                     # 1000000
+        self.assertEqual(notify.main(), 0)
+        self.assertEqual(len(self.got), 1)                                # 문자열로 비교하면 "1000000" < "999999" 라 못 보낸다
+        self.assertEqual(open(f"{notify.DIR}/cursor").read().strip(), "1000000")
+        self.assertEqual(notify.main(), 0)
+        self.assertEqual(len(self.got), 1)
+        open(f"{notify.DIR}/cursor", "w").write("abc\n")                  # 번호가 아닌 커서는 지금 위치로 다시 잡는다
+        self.assertEqual(notify.main(), 0)
+        self.assertEqual((len(self.got), open(f"{notify.DIR}/cursor").read().strip()), (1, "1000000"))
+
     def test_batch_age_and_address(self):
         notify.main()
         for i in range(25):

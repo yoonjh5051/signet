@@ -129,11 +129,12 @@ def main():
     except OSError:
         cursor = None
     last = evs[-1]["id"] if evs else "000000"
-    if cursor is None or cursor > last:          # 처음이거나 기록이 초기화됨: 과거는 보내지 않고 지금 위치부터
-        _write("cursor", last + "\n")
+    after = c.event_no(cursor)                   # 사건 번호는 숫자로 비교한다
+    if after is None or after > (c.event_no(last) or 0):
+        _write("cursor", last + "\n")            # 처음이거나 기록이 초기화됨: 과거는 보내지 않고 지금 위치부터
         return 0
     floor = SEV.index(s["min_severity"])
-    todo = [e for e in evs if e["id"] > cursor]
+    todo = [e for e in evs if (c.event_no(e["id"]) or 0) > after]
     sent = 0
     for ev in todo:
         want = (ev.get("type") not in SKIP and SEV.index(ev.get("severity") if ev.get("severity") in SEV else "info") >= floor

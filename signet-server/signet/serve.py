@@ -233,14 +233,6 @@ def mtime(name):
         return 0
 
 
-EVENT_NO_RE = re.compile(r"^[0-9]{1,15}$")
-
-
-def event_no(v):
-    """사건 번호("000123")를 정수로. 번호 꼴이 아니면 None."""
-    return int(v) if isinstance(v, str) and EVENT_NO_RE.match(v) else None
-
-
 def clamp(v, lo, hi, default):
     try:
         return max(lo, min(hi, int(v)))
@@ -754,8 +746,7 @@ class H(BaseHTTPRequestHandler):
         since = q.get("since", "")
         wait = clamp(q.get("wait"), 0, MAX_WAIT, MAX_WAIT)
         limit = clamp(q.get("limit"), 1, 500, 100)
-        # 사건 번호는 숫자로 비교한다. 문자열로 비교하면 999999 다음(7자리)부터 순서가 거꾸로 된다.
-        after = event_no(since)
+        after = c.event_no(since)       # 사건 번호는 숫자로 비교한다
 
         def fresh():
             evs = read_lines("events.jsonl")
@@ -764,9 +755,9 @@ class H(BaseHTTPRequestHandler):
                 return evs[-limit:], cursor, True
             if since == "":            # 처음 연결: 과거는 건너뛰고 지금 위치만 알려 준다
                 return [], cursor, True
-            if after is None or after > (event_no(cursor) or 0):
+            if after is None or after > (c.event_no(cursor) or 0):
                 return evs[-limit:], cursor, True    # 번호가 아니거나 서버 기록이 초기화됨 → 처음부터 다시
-            new = [e for e in evs if (event_no(e.get("id")) or 0) > after]
+            new = [e for e in evs if (c.event_no(e.get("id")) or 0) > after]
             return new[:limit], (new[:limit][-1]["id"] if new else cursor), bool(new)
 
         evs, cursor, done = fresh()
