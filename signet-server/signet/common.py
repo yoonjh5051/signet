@@ -151,6 +151,21 @@ def approval_hours(cfg):
     return h if isinstance(h, int) and not isinstance(h, bool) and 1 <= h <= 720 else 72
 
 
+APPROVAL_MODES = ("required", "merges")
+
+
+def approval_on(st):
+    """배포 승인을 받는 스택인가. approval = "required"(모든 배포) 또는 "merges"(GitHub 병합으로 받은 배포만)."""
+    return isinstance(st, dict) and st.get("approval") in APPROVAL_MODES
+
+
+def approval_needed(st, sig):
+    """이 판정(sig)을 받은 커밋을 올리려면 승인이 필요한가."""
+    if not approval_on(st):
+        return False
+    return st["approval"] == "required" or (isinstance(sig, dict) and sig.get("via") == "merge")
+
+
 def can_approve(st, account, role):
     """그 스택의 배포를 승인할 수 있는 계정인가. approvers 를 적었으면 거기 있는 계정, 아니면 admin. viewer 는 못 한다."""
     if role not in ("deployer", "admin") or not isinstance(account, str):
@@ -314,8 +329,8 @@ def load_config(include_removed=False):
             raise ValueError(f"스택 {name}: signers 는 서명자 이름의 목록이다 (예: [\"alice\", \"build-pc\"]). 비워 둘 수 없다")
         if st.get("accept_merges") not in (None, True, False):
             raise ValueError(f"스택 {name}: accept_merges 는 true 나 false 만 적을 수 있다")
-        if st.get("approval") not in (None, "required"):
-            raise ValueError(f"스택 {name}: approval 은 \"required\" 만 적을 수 있다")
+        if st.get("approval") not in (None,) + APPROVAL_MODES:
+            raise ValueError(f"스택 {name}: approval 은 \"required\"(모든 배포)나 \"merges\"(GitHub 병합으로 받은 배포만)만 적을 수 있다")
         ap = st.get("approvers")
         if ap is not None and not (isinstance(ap, list) and ap and all(isinstance(x, str) and SIGNER_NAME_RE.match(x) for x in ap)):
             raise ValueError(f"스택 {name}: approvers 는 계정 이름의 목록이어야 한다")

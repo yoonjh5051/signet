@@ -326,6 +326,7 @@ def add_stack(argv):
         body.append(f"ci_workflow = {tq(a.ci)}")
     body += ["# require_signed = \"all\"      # 끝 커밋만이 아니라 모든 커밋에 서명을 요구한다",
              "# accept_merges = false       # GitHub 병합 단추로 만든 병합 커밋을 받지 않는다(기본은 다시 계산해 같으면 받는다)",
+             "# approval = \"merges\"         # GitHub 병합으로 받은 배포만 승인을 기다린다(\"required\" 면 모든 배포)",
              "# rollback = true             # 배포가 실패하면 컨테이너도 이전 이미지로 되돌린다", "",
              "# compose 정책 검사에서 허락할 것.  sudo signet check " + a.name + "  이 필요한 값을 보여 준다.",
              "# [allow]", '# binds = ["/srv/' + a.name + '-data"]', ""]
@@ -434,7 +435,7 @@ def check(argv):
              else f"git {ver[0]}.{ver[1]} 이라 병합 커밋은 받지 못합니다. git 2.38 이상이 필요합니다")
     else:
         line(None, "GitHub 병합 받기", "꺼짐 (accept_merges = false)")
-    if st.get("approval") == "required":
+    if c.approval_on(st):
         from . import accounts as acc
         try:
             have = acc.load()
@@ -442,7 +443,8 @@ def check(argv):
             have = {}
         who = st.get("approvers") or sorted(n for n, r in have.items() if acc.role_of(r) == "admin")
         cannot = [n for n in who if n not in have or not c.can_approve(st, n, acc.role_of(have[n]))]
-        line(bool(who) and not cannot or None, "관리자 승인", "승인자: " + (", ".join(who) or "없음 (서버 명령으로만 승인)")
+        line(bool(who) and not cannot or None, "관리자 승인",
+             ("GitHub 병합으로 받은 배포만 · " if st["approval"] == "merges" else "") + "승인자: " + (", ".join(who) or "없음 (서버 명령으로만 승인)")
              + (f"  (승인할 수 없는 계정: {', '.join(cannot)} · deployer 이상이어야 함)" if cannot else ""))
     sig_ok = False
     if not tip:
@@ -738,13 +740,14 @@ def list_approvals(argv):
     cfg = c.load_config()
     out = []
     for name, st in cfg["stacks"].items():
-        if st.get("approval") != "required":
+        if not c.approval_on(st):
             continue
         w = (c.read_json(f"{c.STATE}/deploy/{name}.json", {}) or {}).get("waiting") or {}
         who = ", ".join(st["approvers"]) if st.get("approvers") else "admin 계정"
         out.append(f"  {name}: " + (f"승인 대기 {w.get('commit', '')[:7]}" if w.get("approval") == "pending" else "대기 없음")
-                   + f"  (승인자: {who})")
-    return "\n".join(out) if out else "승인을 받는 스택이 없습니다. 스택 설정에 approval = \"required\" 를 적으면 켜집니다."
+                   + f"  (승인자: {who}" + (", GitHub 병합으로 받은 배포만)" if st["approval"] == "merges" else ")"))
+    return "\n".join(out) if out else ("승인을 받는 스택이 없습니다. 스택 설정에 approval = \"required\"(모든 배포)나 "
+                                        "\"merges\"(GitHub 병합으로 받은 배포만)를 적으면 켜집니다.")
 
 
 def approve_deploy(argv, decision="approve"):

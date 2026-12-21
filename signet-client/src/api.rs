@@ -224,8 +224,11 @@ pub struct Paused {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Approval {
+    /// 지금 끝 커밋을 올리려면 승인이 필요한가. `scope` 가 `merges` 면 GitHub 병합으로 받은 커밋일 때만 true 다.
     #[serde(deserialize_with = "nd")]
     pub required: bool,
+    /// (v0.15) `all`(모든 배포) / `merges`(GitHub 병합으로 받은 배포만). 옛 서버는 보내지 않는다(그때는 `all`).
+    pub scope: Option<String>,
     /// `pending` / `approved` / `rejected`. 기다리는 것이 없으면 없다.
     pub state: Option<String>,
     pub commit: Option<String>,
@@ -239,6 +242,11 @@ impl Approval {
     /// 승인을 기다리는 커밋.
     pub fn pending_commit(&self) -> Option<&str> {
         self.commit.as_deref().filter(|_| self.state.as_deref() == Some("pending"))
+    }
+
+    /// GitHub 병합으로 받은 배포만 승인을 받는 스택인가.
+    pub fn merges_only(&self) -> bool {
+        self.scope.as_deref() == Some("merges")
     }
 }
 
@@ -950,8 +958,10 @@ mod tests {
         let st = &s.stacks[0];
         assert_eq!(st.state, StackState::WaitingApproval);
         let ap = st.approval.as_ref().unwrap();
-        assert!(ap.required && ap.by.is_none());
+        assert!(ap.required && ap.by.is_none() && !ap.merges_only());
         assert_eq!(ap.pending_commit(), Some("41d07e3c1111111111111111111111111111111a"));
+        let m: Approval = serde_json::from_str(r#"{"required":false,"scope":"merges","state":null,"approvers":null}"#).unwrap();
+        assert!(m.merges_only() && !m.required && m.pending_commit().is_none());
         assert_eq!(ap.approvers.as_deref(), Some(&["alice".to_string()][..]));
         assert_eq!(st.rollback_to.len(), 1);
         assert!(st.rollback_to[0].commit.starts_with("9f2c1ab7") && st.rollback_to[0].subject.is_some());

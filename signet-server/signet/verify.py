@@ -204,6 +204,18 @@ def merge_signature(repo, sha, st, base, memo, depth=0):
     return memo[k]
 
 
+MERGE_PR_RE = re.compile(r"^Merge pull request #(\d{1,9}) from \S")
+
+
+def merge_pr(subject):
+    """GitHub 병합 커밋 제목("Merge pull request #12 from …")의 PR 번호. 없으면 None.
+
+    제목은 병합한 사람이 바꿀 수 있으니 알림에 붙이는 참고용으로만 쓴다.
+    """
+    m = MERGE_PR_RE.match(subject or "")
+    return int(m.group(1)) if m else None
+
+
 def reject_reason(sig):
     note = sig.get("note")
     if note and sig.get("principal") and sig["status"] != "none":
@@ -279,10 +291,13 @@ def process(name, st, cfg):
         c.emit("non_fast_forward", "critical", f"{name} 강제 푸시 감지",
                f"끝 커밋이 {prev_tip[:7]}에서 이어지지 않습니다. 지금 끝 커밋: {short}{tail}", stack=name, commit=tip)
     if sig["status"] == "valid" and sig.get("via") == "merge":
+        # GitHub 쓰기 권한만 있으면 서명된 어느 커밋이든 합칠 수 있으므로, 직접 서명해 올린 커밋보다 한 단계 높여 알린다.
         head = (sig.get("merge") or {}).get("head") or ""
-        c.emit("commit_seen", "info", f"{name} 병합 확인",
-               f"{sig['principal']} 키로 서명한 {head[:7]}을 GitHub에서 병합했습니다. 서버가 다시 계산한 병합과 같습니다. {short}",
-               stack=name, commit=tip, signature="valid", via="merge")
+        pr = merge_pr(subject)
+        c.emit("commit_seen", "warning", f"{name} 병합 확인" + (f" (PR #{pr})" if pr else ""),
+               f"{sig['principal']} 키로 서명한 {head[:7]}을 GitHub에서 병합했습니다. 서버가 다시 계산한 병합과 같습니다. "
+               f"의도한 병합인지 확인하세요. {short}",
+               stack=name, commit=tip, signature="valid", via="merge", pr=pr)
     elif sig["status"] == "valid":
         c.emit("commit_seen", "info", f"{name} 서명 확인",
                f"{sig['principal']} 키로 서명됐습니다. {short}", stack=name, commit=tip, signature="valid")

@@ -84,9 +84,6 @@ class SignatureTest(unittest.TestCase):
             verify.ALLOWED = old
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class MergeSignatureTest(unittest.TestCase):
     """GitHub 병합 받기(명세 9절 v0.14, 서버 README "GitHub에서 병합하기"): 서버가 병합을 다시 계산해 같을 때만 받는다."""
@@ -237,3 +234,43 @@ class MergeSignatureTest(unittest.TestCase):
         s = self.sig(sha, st={"accept_merges": True, "signers": ["me"]})
         self.assertNotEqual(s["status"], "valid")
         self.assertIn("허락되지 않은 서명자", s["note"])
+
+    def test_depth_limit(self):
+        """병합이 이어진 이력은 MERGE_DEPTH 까지만 거슬러 본다. 넘으면 서명 없는 부모로 본다."""
+        self.two_branches()
+        self.git("switch", "-q", "feat")
+        up = self.merge("main")                                         # 서명 없는 병합(“Update branch”)
+        self.git("switch", "-q", "main")
+        top = self.merge("feat")
+        self.assertEqual(self.sig(top)["status"], "valid")
+        self.addCleanup(setattr, verify, "MERGE_DEPTH", verify.MERGE_DEPTH)
+        verify.MERGE_DEPTH = 0
+        s = self.sig(top)
+        self.assertEqual((s["status"], s["note"]), ("none", f"서명 없는 부모: {up[:7]}"))
+
+    def test_unrelated_histories(self):
+        """이력이 이어지지 않는 서명된 커밋(다른 저장소의 것 등)을 합친 병합은 다시 계산하지 못해 받지 않는다."""
+        self.commit({"a.txt": "1"})
+        self.git("switch", "-q", "--orphan", "alien")
+        self.git("rm", "-q", "-rf", "--ignore-unmatch", ".")
+        self.commit({"z.txt": "other repo"})
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "--allow-unrelated-histories", "alien")
+        s = self.sig(self.git("rev-parse", "HEAD"))
+        self.assertNotEqual(s["status"], "valid")
+        self.assertEqual(s["note"], "병합을 다시 계산하지 못함")
+
+    def test_not_a_merge(self):
+        u = self.commit({"a.txt": "1"}, None)
+        self.assertIsNone(verify.merge_signature(self.repo, u, self.st, None, {}))
+        self.assertEqual(self.sig(u)["status"], "none")
+
+    def test_merge_pr(self):
+        self.assertEqual(verify.merge_pr("Merge pull request #12 from octocat/feat"), 12)
+        for subject in ("Merge branch 'feat'", "Merge pull request #x from a/b", "merge pull request #3 from a/b",
+                        "Merge pull request #12", "", None):
+            self.assertIsNone(verify.merge_pr(subject), subject)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.14, 2026-12-21)
+# signet 운영 창구 — 인터페이스 (v0.15, 2026-12-21)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -236,7 +236,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 
 | type | severity | 덧붙는 필드 | 언제 |
 |---|---|---|---|
-| `commit_seen` | info | `stack`, `commit`, `signature`=`valid`, `via`(v0.14) | 새 커밋이 허용 키로 서명돼 있음. GitHub 병합 커밋을 다시 계산해 받았으면 `via`=`merge`, 제목이 `… 병합 확인` |
+| `commit_seen` | info (병합으로 받았으면 warning, v0.15) | `stack`, `commit`, `signature`=`valid`, `via`(v0.14), `pr`(v0.15) | 새 커밋이 허용 키로 서명돼 있음. GitHub 병합 커밋을 다시 계산해 받았으면 `via`=`merge`, 제목이 `… 병합 확인`이고, 병합 커밋 제목(`Merge pull request #N from …`)에서 읽은 PR 번호가 있으면 `pr`(정수)이 붙는다. `pr` 은 병합한 사람이 바꿀 수 있는 제목에서 읽은 참고값이다 |
 | `signature_rejected` | warning (enforce 에서는 critical) | `stack`, `commit`, `signature`=`none`/`untrusted` | 새 커밋에 서명이 없거나 허용되지 않은 키 |
 | `non_fast_forward` | critical | `stack`, `commit` | 브랜치가 과거로 되돌려짐(강제 push) |
 | `deploy_observed` | info | `stack`, `commit` | 배포본 커밋이 바뀜 (관찰 모드 스택) |
@@ -536,7 +536,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 
 ### 6.11 `POST /deploys/approve` — 배포 승인
 
-서버 설정에서 `approval = "required"` 로 둔 스택만 해당한다. `Authorization: Bearer sgs_…` (세션).
+서버 설정에서 `approval = "required"`(모든 배포)나 `"merges"`(v0.15, GitHub 병합으로 받은 배포만)로 둔 스택만 해당한다. `Authorization: Bearer sgs_…` (세션).
 
 ```json
 {"name": "shop", "commit": "…40자", "action": "approve"}
@@ -546,7 +546,8 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - 승인할 수 있는 계정: `stacks[].approval.approvers` 에 있는 계정(`deployer` 이상), 그 값이 null 이면 `admin`. 창구는 `deployer` 이상인지만 보고(아니면 403), 나머지는 root 부품이 본다.
 - 응답은 `202 {"status": "accepted"}`. 결과는 사건으로 온다: `deploy_approved`(info), `deploy_approval_declined`(warning), 받아들이지 않은 요청은 `approval_rejected`(warning).
 - 승인 뒤의 배포는 평소와 같은 사건을 낸다. 배포 기록에 `approved_by`, `approved_via`(`session`·`web`·`server`)가 실린다.
-- 승인을 기다리는 스택: `state: "waiting_approval"`, `approval: {"required": true, "state": "pending", "commit", "since", "by": null, "approvers"}`. 사건 `deploy_approval_pending`(warning)이 커밋마다 한 번 나온다. 승인을 받지 않는 스택의 `approval` 은 null 이다.
+- 승인을 기다리는 스택: `state: "waiting_approval"`, `approval: {"required": true, "scope", "state": "pending", "commit", "since", "by": null, "approvers"}`. 사건 `deploy_approval_pending`(warning)이 커밋마다 한 번 나온다. 승인을 받지 않는 스택의 `approval` 은 null 이다.
+- `scope`(v0.15): `all`(`approval = "required"`) 또는 `merges`. `required` 는 지금 끝 커밋을 올리려면 승인이 필요한지다. `merges` 스택에서는 끝 커밋의 `signature.via` 가 `merge` 일 때만 true 이고, 직접 서명한 커밋이면 false 라서 승인 없이 배포된다. 옛 서버는 `scope` 를 보내지 않는다(`all` 로 본다).
 - 시간 안에 승인이 없거나 거부되면 `result: "skipped"`, `failed_step: "승인"` 이다. 6.9 의 재배포 요청으로 다시 열 수 있다.
 
 ### 6.12 `POST /stacks/rollback` — 이전 배포본으로 되돌리기
@@ -746,6 +747,11 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 - 서버 설정 이름 `web_admin` → `remote_admin`(예전 이름도 읽는다). 웹 화면을 켜지 않은 서버에서도 `/manage/*` 는 된다.
 - OTP 필수인 서버에서 OTP 가 없는 계정의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 준다(`"otp_setup_required": true`, 6.1). `POST /signers` 는 그대로 `403 otp_setup_required` 다.
 - `/events` 가 역할에 맞는 사건만 준다. `viewer`: 배포·배포 조작·스택 추가와 제외·컨테이너. `deployer`: 거기에 `signer_added`·`signer_removed`. 나머지(서명 키 승인 대기, 서버 상태, 계정·보안)는 `admin` 만. 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 역할과 무관하게 온다. `deploy_approval_pending` 은 승인할 수 없는 계정에는 `severity` 가 `info` 로 온다. `container_unhealthy`·`container_recovered` 에 `stack` 이 붙는다. 서버가 모르는 종류는 `admin` 에게만 준다. 앱은 고칠 것이 없다(오지 않는 사건이 생길 뿐이다).
+
+v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 형식은 그대로다.
+
+- 스택 설정 `approval` 에 `"merges"` 가 늘었다. GitHub 병합으로 받은 배포만 승인을 기다린다(6.11). `/status` 의 `stacks[].approval` 에 `scope`(`all`·`merges`)가 붙고, `merges` 스택의 `required` 는 끝 커밋에 따라 바뀐다.
+- `commit_seen` 이 병합으로 받은 커밋이면 `warning` 이고, PR 번호 `pr` 이 붙을 수 있다.
 
 v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.
 

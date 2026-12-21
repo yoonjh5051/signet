@@ -4,7 +4,7 @@
     {
       "name": "shop",
       "state": "waiting_approval",
-      "approval": {"required": true, "state": "pending", "commit": "41d07e3c1111111111111111111111111111111a", "since": "2026-12-21T03:02:11Z", "by": null, "approvers": ["alice"]},
+      "approval": {"required": true, "scope": "all", "state": "pending", "commit": "41d07e3c1111111111111111111111111111111a", "since": "2026-12-21T03:02:11Z", "by": null, "approvers": ["alice"]},
       "rollback_to": [
         {"commit": "9f2c1ab70000000000000000000000000000000b", "subject": "결제 내역 화면의 정렬 기준을 최근 순으로 바꾼다", "finished_at": "2026-12-20T11:40:02Z"}
       ]

@@ -919,3 +919,52 @@ class HistoryAndMergeTest(unittest.TestCase):
         self.assertEqual(f, verify.stack_signature(self.repo, m, self.st, a)["merge"]["head"])
         self.st["accept_merges"] = False                                  # 꺼 두면 지금처럼 거부
         self.assertEqual(verify.stack_signature(self.repo, m, self.st, a)["status"], "none")
+
+    def test_approval_for_merges_only(self):
+        """approval = "merges": GitHub 병합으로 받은 커밋만 승인을 기다리고, 직접 서명한 커밋은 바로 배포한다."""
+        from signet import collect
+        self.st["approval"] = "merges"
+        cfg = {"mode": "enforce", "stacks": {"s": self.st}}
+
+        def seen(tip, subject):                                           # 검증 부품이 남기는 판정을 그대로 둔다
+            base = (c.read_json(deploy.dstate_path("s"), {}) or {}).get("deployed_commit")
+            sig = verify.stack_signature(self.repo, tip, self.st, base)
+            c.write_json(f"{c.STATE}/stacks/s.json", {"tip": tip, "tip_subject": subject, "signature": sig})
+
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        b = self.commit({"a.txt": "2"})
+        seen(b, "c")
+        ap = collect.stacks(cfg, {})[0]["approval"]
+        self.assertEqual((ap["required"], ap["scope"]), (False, "merges"))
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
+
+        sh("git", "switch", "-q", "-c", "feat", cwd=self.w)
+        self.commit({"f.txt": "x"})
+        sh("git", "switch", "-q", "main", cwd=self.w)
+        sh("git", "merge", "-q", "--no-ff", "--no-edit", "feat", cwd=self.w)
+        sh("git", "-C", self.repo, "fetch", "-q", self.w, "+refs/heads/main:refs/signet/s")
+        m = sh("git", "rev-parse", "HEAD", cwd=self.w)
+        seen(m, "Merge pull request #7 from o/feat")
+        d = self.tick()
+        self.assertEqual((d["deployed_commit"], d["waiting"]["approval"]), (b, "pending"))
+        row = collect.stacks(cfg, {})[0]
+        self.assertEqual((row["state"], row["approval"]["required"], row["approval"]["scope"], row["approval"]["commit"]),
+                         ("waiting_approval", True, "merges", m))
+        c.write_json(c.approval_path("s"), {"commit": m, "decision": "approve", "by": "boss", "via": "session", "at": c.now()})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", m))
+        rec = [json.loads(line) for line in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertEqual(rec["approved_by"], "boss")
+
+    def test_approval_setting(self):
+        for value in ("required", "merges"):
+            self.assertTrue(c.approval_on({"approval": value}))
+        self.assertFalse(c.approval_on({}))
+        merged = {"status": "valid", "via": "merge"}
+        self.assertTrue(c.approval_needed({"approval": "required"}, {"status": "valid"}))
+        self.assertTrue(c.approval_needed({"approval": "merges"}, merged))
+        self.assertFalse(c.approval_needed({"approval": "merges"}, {"status": "valid"}))
+        self.assertFalse(c.approval_needed({"approval": "merges"}, None))
+        self.assertFalse(c.approval_needed({}, merged))

@@ -182,7 +182,7 @@ def approve(req, by=None):
     st = c.load_config()["stacks"].get(name) if isinstance(name, str) and c.NAME_RE.match(name) else None
     if not st:
         raise Rejected(f"{str(name)[:40]} 스택이 없습니다.")
-    if st.get("approval") != "required":
+    if not c.approval_on(st):
         raise Rejected(f"{name} 스택은 승인을 받지 않습니다.")
     if decision not in ("approve", "reject"):
         raise Rejected("처리할 수 없는 요청입니다.")

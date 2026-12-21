@@ -160,12 +160,17 @@ def watch_pub(repo):
 URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?(/[\x21-\x7e]{0,200})?$")
 
 
-def approval(name, st, dep, tip):
-    """승인을 받는 스택이면 {"required", "state", "commit", "since", "by", "approvers"}, 아니면 None"""
-    if st.get("approval") != "required":
+def approval(name, st, dep, tip, sig=None):
+    """승인을 받는 스택이면 {"required", "scope", "state", "commit", "since", "by", "approvers"}, 아니면 None.
+
+    scope: "all"(approval = "required") 또는 "merges"(GitHub 병합으로 받은 배포만).
+    required: 지금 끝 커밋(판정 sig)을 올리려면 승인이 필요한가. "merges" 스택에서 직접 서명한 커밋이면 false 다.
+    """
+    if not c.approval_on(st):
         return None
     w, a = dep.get("waiting") or {}, c.read_json(c.approval_path(name))
-    out = {"required": True, "state": None, "commit": None, "since": None, "by": None, "approvers": st.get("approvers")}
+    out = {"required": c.approval_needed(st, sig), "scope": "merges" if st["approval"] == "merges" else "all",
+           "state": None, "commit": None, "since": None, "by": None, "approvers": st.get("approvers")}
     if isinstance(a, dict) and a.get("commit") == tip and a.get("decision") in ("approve", "reject"):
         out.update(state="approved" if a["decision"] == "approve" else "rejected", commit=tip, by=a.get("by"))
     elif w.get("approval") == "pending" and w.get("commit") == tip:
@@ -248,7 +253,7 @@ def stacks(cfg, prev):
                              "reason": dep.get("reason"), "finished_at": dep.get("finished_at")}
                             if dep.get("result") else None),
             "paused": c.paused(name),               # {"by", "at", "reason"} 또는 null
-            "approval": approval(name, st, dep, tip),
+            "approval": approval(name, st, dep, tip, s.get("signature")),
             # 되돌릴 수 있는 배포본(원격 되돌리기를 켠 서버만). [{"commit", "subject", "finished_at"}]
             "rollback_to": c.rollback_candidates(name, c.rollback_opts(cfg)[1], deployed) if c.rollback_opts(cfg)[0] else None,
             "deploying": bool(dep.get("running")),

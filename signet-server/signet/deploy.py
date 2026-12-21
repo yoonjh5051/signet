@@ -205,8 +205,9 @@ def approval_gate(name, st, cfg, tip, d, s):
 
     반환: None(승인을 요구하지 않음) | {"approved_by", "approved_via"} | "wait" | ("skip", 이유)
     승인은 커밋 하나에 대한 것이다. 기다리는 동안 새 커밋이 오면 그 커밋은 새로 승인받는다.
+    approval = "merges" 인 스택은 GitHub 병합으로 받은 커밋(s["signature"]["via"] == "merge")만 승인을 기다린다.
     """
-    if st.get("approval") != "required":
+    if not c.approval_needed(st, s.get("signature")):
         return None
     a = c.read_json(c.approval_path(name))
     if isinstance(a, dict) and a.get("commit") == tip:

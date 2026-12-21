@@ -203,9 +203,10 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         dep.push(f("묶음", g.clone()));
     }
     if let Some(ap) = &s.approval {
+        let scope = if ap.merges_only() { "병합만 받음" } else { "받음" };
         dep.push(f("승인", match ap.approvers.as_deref().filter(|a| !a.is_empty()) {
-            Some(list) => format!("받음 · 승인자 {}", list.join(", ")),
-            None => "받음 · 승인자 admin 계정".to_string(),
+            Some(list) => format!("{scope} · 승인자 {}", list.join(", ")),
+            None => format!("{scope} · 승인자 admin 계정"),
         }));
     }
     y = group(ui, x, y, w, Some("배포"), &dep);
