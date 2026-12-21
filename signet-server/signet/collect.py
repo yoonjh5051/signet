@@ -270,6 +270,11 @@ def notify_note():
         h = None
     if not isinstance(h, dict) or not isinstance(h.get("ok"), bool):
         return None
+    # signet-notify 가 쓴 값이다. 모양을 맞추고 길이를 자른다(그 부품이 뚫려도 사건과 상태에 아무 글이나 넣지 못하게)
+    ts = lambda v: v if isinstance(v, str) and c.TS_RE.match(v) else None      # noqa: E731
+    err = h.get("error")
+    h = {"ok": h["ok"], "error": "".join(ch for ch in err if ch.isprintable())[:160] if isinstance(err, str) else None,
+         "last_sent_at": ts(h.get("last_sent_at")), "since": ts(h.get("since"))}
     was = c.cache_get("notify_ok", 10 ** 9)[0]
     if was is not None and was != h["ok"]:
         if h["ok"]:

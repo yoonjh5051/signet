@@ -25,8 +25,9 @@ OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks",
             "/manage/password", "/manage/otp", "/manage/accounts", "/manage/github", "/manage/signers/remove",
             "/manage/signers/approve", "/manage/settings")
 
-ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports"}
+ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+TS_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")          # 사건·상태의 UTC 시각
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 # root 가 git 을 부를 때는 남의 설정을 읽지 않는다.
@@ -425,6 +426,7 @@ class Lock:
 
 EVENTS = f"{STATE}/events.jsonl"
 EVENTS_KEEP = 2000
+EVENTS_CRITICAL_KEEP = 200      # 잘라 낸 부분에서 더 남기는 긴급 사건 수
 
 
 GH_TOKEN_FILE = f"{ETC}/gh-token"   # fine-grained PAT, Actions 읽기 전용 (root 600)
@@ -639,7 +641,11 @@ def emit(etype, severity, title, detail="", **extra):
               "type": etype, "title": title, "detail": detail}
         ev.update({k: v for k, v in extra.items() if v is not None})
         lines.append(json.dumps(ev, ensure_ascii=False) + "\n")
-        lines = lines[-EVENTS_KEEP:]
+        if len(lines) > EVENTS_KEEP:
+            # 잘려 나가는 것 가운데 긴급 사건은 조금 더 남긴다. 사건을 쏟아 내 키 등록 같은 경보를 알림이
+            # 나가기 전에 밀어내지 못하게 하려는 것이다(번호 순서는 그대로).
+            old = [ln for ln in lines[:-EVENTS_KEEP] if '"severity": "critical"' in ln][-EVENTS_CRITICAL_KEEP:]
+            lines = old + lines[-EVENTS_KEEP:]
         tmp = EVENTS + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
         with os.fdopen(fd, "w", encoding="utf-8") as f:

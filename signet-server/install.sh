@@ -58,9 +58,26 @@ done
 
 # ── 받은 코드의 서명. 이 서버의 허용 키(없으면 저장소에 든 것)로 HEAD 를 확인한다 ──
 # signet 은 서명한 커밋만 배포한다. signet 자신도 같은 기준으로 설치할 수 있게 한다.
-G=(git -c safe.directory='*' -C "$SRC")
+# root 가 남의 저장소에서 git 을 돌리면 그 저장소의 .git/config(core.fsmonitor, gpg.ssh.program …)가 root 로
+# 프로그램을 실행할 수 있다. 소스 저장소는 root 소유여야 하고, 그래도 실행에 닿는 설정은 끈다.
+GITDIR=$(cd "$SRC" && git -c safe.directory='*' -c core.fsmonitor=false rev-parse --absolute-git-dir 2>/dev/null || true)
+if [[ -n $GITDIR ]] && [[ $(stat -c %u "$GITDIR") != 0 || $(stat -c %u "$GITDIR/config" 2>/dev/null || echo 0) != 0 ]]; then
+  echo "소스 저장소($GITDIR)의 주인이 root 가 아닙니다. root 로 git 을 돌리면 그 설정이 root 로 프로그램을 실행할 수 있어 설치하지 않습니다." >&2
+  echo "  sudo chown -R root:root $(dirname "$GITDIR")   또는 root 로 다시 clone 하세요." >&2
+  exit 1
+fi
+G=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c safe.directory='*' -c core.fsmonitor=false
+   -c core.hooksPath=/dev/null -c gpg.ssh.program=ssh-keygen -C "$SRC")
 VERSION=$(tr -d ' \n' < "$SRC/VERSION" 2>/dev/null || echo "?")
-SIGNERS=$ETC/allowed_signers; [[ -s $SIGNERS ]] || SIGNERS="$SRC/etc/allowed_signers"
+# 서명은 이 서버가 허락한 키로만 확인한다. 저장소에 든 키로 확인하면 받은 코드가 자기 자신을 보증하는 셈이다.
+SIGNERS=$ETC/allowed_signers
+if [[ ! -s $SIGNERS ]]; then
+  SIGNERS="$SRC/etc/allowed_signers"
+  if (( NEED_SIG )); then
+    echo "--require-signed: 이 서버에 허락한 키($ETC/allowed_signers)가 없어 서명을 확인할 수 없습니다. 설치하지 않습니다." >&2
+    exit 1
+  fi
+fi
 SIGNED=none
 if "${G[@]}" rev-parse HEAD >/dev/null 2>&1; then
   if "${G[@]}" status --porcelain -- . 2>/dev/null | grep -q .; then
@@ -100,9 +117,8 @@ install -d -o root   -g root       -m 755  $ETC/stacks.d $LIB/templates
 install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
 # 감시가 GitHub 에 붙을 때 확인하는 호스트 키. 없을 때만 넣는다.
 [[ -e $ETC/watch/known_hosts ]] || install -o root -g root -m 644 "$SRC/etc/github_known_hosts" $ETC/watch/known_hosts
-# 계정 관리를 맡길 화면이 있을 때 쓰는 곳(선택). 목록은 root 가 쓰고, requests 의 주인은 그 화면의 uid 로 직접 바꾼다.
-install -d -o root -g root -m 755 $VAR/accounts
-[[ -d $VAR/accounts/requests ]] || install -d -o root -g root -m 700 $VAR/accounts/requests
+# 0.13 에서 관리 화면의 계정 요청을 없앴다. 예전 폴더가 남아 있으면 알린다(바깥 화면이 물고 있을 수 있어 지우지 않는다).
+[[ -d $VAR/accounts ]] && echo "참고: $VAR/accounts 는 더 쓰지 않습니다. 이 폴더를 물고 있는 컨테이너에서 빼고 지워 주세요 (UPGRADING.md 0.13.0)."
 [[ -e $ETC/gh-owner ]] || install -o root -g root -m 644 /dev/null $ETC/gh-owner
 # 이 서버의 식별자(무작위). 앱이 서버 여러 대를 구분하는 데 쓴다. 없을 때만 만든다.
 if [[ ! -s $ETC/server-id ]]; then
@@ -125,8 +141,8 @@ chown root:root /usr/local/bin/signet.new; chmod 755 /usr/local/bin/signet.new; 
 rm -rf $LIB/signet.old; [[ -d $LIB/signet ]] && mv $LIB/signet $LIB/signet.old
 mv $LIB/signet.new $LIB/signet; rm -rf $LIB/signet.old
 
-COMMIT=$(git -c safe.directory='*' -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)
-DIRTY=$(git -c safe.directory='*' -C "$SRC" status --porcelain -- . 2>/dev/null | grep -q . && echo true || echo false)
+COMMIT=$("${G[@]}" rev-parse HEAD 2>/dev/null || echo unknown)
+DIRTY=$("${G[@]}" status --porcelain -- . 2>/dev/null | grep -q . && echo true || echo false)
 TAG=$("${G[@]}" describe --tags --exact-match HEAD 2>/dev/null || true)
 printf '{"version": "%s", "tag": "%s", "commit": "%s", "dirty": %s, "signed": %s, "installed_at": "%s"}\n' \
   "$VERSION" "$TAG" "$COMMIT" "$DIRTY" "$([[ $SIGNED == valid ]] && echo true || echo false)" "$(date -u +%FT%TZ)" > $LIB/VERSION.json

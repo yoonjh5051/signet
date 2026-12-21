@@ -40,7 +40,7 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 |---|---|---|
 | B1 | admin 이 `/manage/accounts` 로 자기/남의 `passwd`·`clear_otp` | 창구: 자기 계정의 `passwd`·`clear_otp` 는 `400 self`. 대상이 admin 이거나 `status.json` 의 어느 스택 `approval.approvers` 에 있으면 `approval`(action `account_reset`, target 계정 이름) 없으면 `400 signature_required`. root: 자기 `clear_otp` 거절(자기 `passwd` 는 현재 비밀번호를 확인한 `/manage/password` 의 것이라 둔다), 남의 것은 대상이 admin 이거나 설정의 `approvers` 에 있으면 `check_approval` |
 | B2 | `signet-notify` 가 `signet-ops` 그룹으로 계정 파일 등을 읽었다 | 유닛에 `TemporaryFileSystem=/etc/signet:ro /var/lib/signet:ro` 로 덮고 `projects.toml`·`notify-url`·`events.jsonl` 만 `BindReadOnlyPaths`, `notify` 폴더만 `BindPaths`. 같은 설정의 `systemd-run` 으로 서버에서 확인함(계정 파일·토큰·배포 기록 못 읽음, 필요한 셋은 읽음) |
-| B3 | 원격 키 등록이 이름 중복을 막지 않았다 | 이미 허용된 이름이면 `why = "이미 허용된 이름"` 으로 승인 대기. 창구도 `name_taken` 으로 `approval: pending` 을 미리 알린다. 같은 계정이 같은 이름으로 키를 바꾸는 경우도 예외 없이 승인을 받는다 |
+| B3 | 원격 키 등록이 이름 중복을 막지 않았다 | 0-B 에서 더 좁혔다: 첫 키 말고는 새 키가 전부 승인을 기다린다(이름이 겹치든 아니든) |
 
 ### 작은 것
 
@@ -54,7 +54,7 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 | C6 | `/manage/password`, `/manage/otp begin` 의 현재 비밀번호 확인을 `recheck` 로 바꿔 로그인과 같은 `_fails` 표에 센다(429) |
 | C7 | `signet-verify` 의 `ReadWritePaths` 를 `intake state pub pending` 으로 |
 | C8 | `signet-verify`·`signet-repos`·`signet-enroll` 에 `CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER`, `RestrictAddressFamilies`(verify·enroll `AF_UNIX`, repos 는 `AF_INET AF_INET6 AF_NETLINK` 도), `RestrictNamespaces`, `LockPersonality`. 설치본을 같은 설정의 `systemd-run` 으로 돌려 확인함 |
-| C9 | `mirror`·`pending` 750, 묶음과 표시 파일 0640. **`accounts/list.json` 은 그대로**(0644): 계정 관리를 맡기는 바깥 화면이 자기 uid 로 읽는 파일이라 그룹을 정하지 않고는 줄일 수 없다. 그 화면을 쓰는 서버가 있는지 보고 정한다 |
+| C9 | `mirror`·`pending` 750, 묶음과 표시 파일 0640. `accounts/list.json` 은 0-B 에서 바깥 계정 화면 길과 함께 없앴다 |
 | C10 | `common.read_untrusted`(O_NOFOLLOW·O_NONBLOCK·보통 파일·크기 한도)로 `notify/health.json`(collect, doctor)과 `read_git_head` 를 읽는다 |
 | C11 | 정해진 절차는 `--filter label=com.docker.compose.project=<검사한 설정의 name>`, 나중 정리는 `--filter label=com.docker.compose.project`. `[deploy] prune_images = false` 로 끈다 |
 | C12 | 주소가 없거나 `0.0.0.0`·`::` 인 `ports` 는 `allow.ports`(호스트 포트, `"*"` 는 전부)로 허락해야 한다. 기존 서버에는 바꿔야 할 수 있는 동작이라 `UPGRADING.md` 맨 앞에 적었다. 이 서버의 스택은 모두 주소를 정해 열고 있어 걸리지 않는다 |
@@ -71,6 +71,66 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 - compose 스택 하나를 재배포해 기록의 단계가 전과 같고 `deploy-home/<스택>.compose.json` 이 600 으로 남는지.
 - `signet doctor` 문제 없음, `systemctl status signet-notify` 가 성공하는지(알림 주소가 있는 서버), 저장소 목록이 앱에서 보이는지(admin).
 - 앱의 할 일: `account_reset` 승인 붙이기, `/status`·`/signers` 의 빠진 키 다루기, `/repos` 403 처리([../signet-client/HANDOVER.md](../signet-client/HANDOVER.md)).
+
+## 0-B. 재점검 뒤 고친 것 (2026-12-21, 0.13.0 에 들어간다)
+
+0-A 를 고친 뒤 서브에이전트 셋(원격 요청, 부품 권한, 배포 정책)으로 다시 읽고, 나온 것을 직접 확인한 다음 사용자 결정에 따라 한 번에 고쳤다.
+
+### 사용자 결정: 바깥 계정 화면 길(web_requests)을 없앤다
+
+"첫 관리 계정은 서버 명령으로 만들고, 앱에서는 첫 인증서 말고는 발급을 전부 서명으로 한다." 그래서:
+
+- `[accounts] web_requests`·`default_role`·`web_roles`, `/var/lib/signet/accounts/`(requests, list.json), `signet confirm-account`, 계정의 `unconfirmed` 를 없앴다(`admin.apply_request`, `enroll.account_requests`, `signet-enroll.path` 의 그 줄). 그 길로는 기본 역할 `admin` 계정이 생겼고, 이 서버에서는 컨테이너(uid 10001)가 그 폴더를 물고 있었다.
+- `[accounts] signer_requires`(설정 파일과 웹 설정의 `signer_approval`)도 없앴다. 첫 키 뒤의 새 키는 늘 승인을 기다린다. `/manage/settings` 의 `signer_approval` 은 `true` 로만 보이고, 끄려 하면 `400 fixed`.
+- 앱에서 하는 "발급"에는 이미 허용된 키의 서명 승인이 붙어야 한다(`enroll.check_approval`, root 가 판단).
+
+| 동작 | action | target | 비고 |
+|---|---|---|---|
+| 계정 만들기 | `account_add` | `<이름>:<역할>:<pw.hash 앞 16자>` | 창구는 앱이 계산한 scrypt 기록(`pw`)을 그대로 싣는다. 창구가 비밀번호나 역할을 바꿔치면 맞지 않는다 |
+| admin 으로 올리기 | `account_admin` | `<이름>` | 다른 역할로 바꾸는 것은 전처럼 서명 없이 |
+| 남의 비밀번호 재설정 | `account_reset` | `passwd:<이름>:<pw.hash 앞 16자>` | 대상이 admin 이거나 어느 스택의 승인자일 때(0-A B1) |
+| 남의 OTP 끄기 | `account_reset` | `clear_otp:<이름>` | 같은 조건 |
+| 이미 허용된 키의 토큰 다시 받기 | `token_renew` | 그 키의 지문 | **그 키로** 서명(`only_key`). 이름도 그 키가 허용된 이름이어야 한다. 공개 키만 아는 사람이 토큰을 받던 길을 막는다 |
+
+서버 명령(`signet add-account` 등)은 그대로 서명 없이 된다. root 로 돌면 `enroll` 과 같은 잠금(`c.Lock("enroll")`) 안에서 계정·키·토큰 파일을 고친다(`admin.LOCKED`).
+
+### 그 밖에 고친 것
+
+| 무엇이었나 | 어떻게 고쳤나 |
+|---|---|
+| 아무 기기의 `sgt_` 토큰으로 로그인 실패 잠금을 건너뛰었다 | 그 토큰의 계정이 로그인하려는 계정일 때만 면제(`serve.login`, `token_account`) |
+| `/events?wait=` 가 새 사건이 오면 `TypeError`(0.12 부터, 클로저 변수 `seen` 겹침) | 변수 이름을 `stamp` 로. 회귀 시험 `test_events_long_wait_returns_new_event` |
+| 웹 세션 상한이 계정을 가리지 않았다 | 계정마다 `max(2, web_sessions // 4)`, 같은 계정의 오래된 것부터 |
+| `/signers/check`·`recheck` 의 틀린 비밀번호가 알림으로 안 갔다 | `count_fail` 로 로그인 실패와 같이 세고 `auth_report` |
+| 창구가 연결 수 상한 없이 스레드를 만들었다 | `serve.Bounded`(동시 64, 넘으면 바로 닫음) |
+| 거부 사건이 쏟아지면 기록·알림이 밀렸다 | `enroll.noisy`: 10분에 30건까지 사건으로, 넘으면 그 창에 `requests_flood`(critical, admin) 한 번. 상태 파일 `state/.enroll-noise.json`(600) |
+| 기록을 자를 때 긴급 사건도 같이 사라졌다 | `common.emit` 이 잘리는 부분의 critical 을 200개까지 남긴다. `notify` 는 커서 뒤 번호가 비면 `events_lost` 를 먼저 보낸다 |
+| 사람이 읽는 알림에 요청 주소·키 지문이 나갔다 | `notify.build` 가 discord·slack·ntfy 에서 뺀다(json 은 그대로). Slack 은 `&<>` 이스케이프 |
+| `collect` 가 `notify/health.json` 값을 그대로 사건·상태에 실었다 | 출력 가능한 글자 160자, 시각은 `TS_RE` 만 |
+| `signet doctor` 가 대기 키 수를 늘 0 으로 셌다 | `pending_signers.json` 의 `{"pending": [...]}` 를 읽는다 |
+| compose 설정을 두 번 읽었다(검사한 것과 남기는 것이 다를 수 있었다) | `--no-env-resolution` 한 번. 그 출력이 검사 대상이자 `deploy-home/<스택>.compose.json`. 옛 compose 는 풀린 결과 + `ENV_FILE_UNSEEN` |
+| compose `name` 으로 다른 스택·signet 밖의 프로젝트를 덮을 수 있었다 | `deploy.project_conflict`: 다른 스택의 검사 파일 이름, `docker ps -a` 의 같은 프로젝트 라벨(내 검사 파일이나 배포 폴더에서 올린 것만 통과). docker ps 가 실패하면 거부 |
+| 포트 `::0`, `0:0:0:0:0:0:0:0`, `::ffff:0.0.0.0`, 공인 주소가 "주소를 정한 것"으로 통과 | `policy._private_ip`: 루프백·사설 주소만 허락 없이 |
+| 정책이 보지 않던 것 | `oom_score_adj` 음수·`oom_kill_disable` → `allow.privileged`, `scale`·`deploy.replicas` 20 초과는 거부, 로그 드라이버(json-file·local·journald·none 밖)나 주소 옵션 → `allow.host`, 바깥(external) 네트워크 → `allow.networks` |
+| 쓰기로 물린 배포 폴더 아래 경로를 다른 서비스·빌드가 다시 읽었다(심볼릭 링크 바꿔치기) | `policy.violations` 끝에서 거부(같은 경로 자체는 괜찮다: 마운트 지점은 컨테이너가 못 바꾼다) |
+| 배포 기록 크기 상한이 없었다 | `deploy.Log.LIMIT` 16 MiB |
+| watch 가 저장소의 모든 브랜치를 받았다 | 그 저장소를 쓰는 스택들의 브랜치만 |
+| collect·deploy 유닛이 덜 좁혀져 있었다 | collect: `PrivateDevices`, `ProtectHome=read-only`, `ProtectKernel*`, `ProtectControlGroups`, `RestrictNamespaces`, `LockPersonality`, `RestrictAddressFamilies`, `CapabilityBoundingSet`(설치본을 같은 설정의 `systemd-run` 으로 돌려 상태가 같게 나옴을 확인). deploy: `NoNewPrivileges`, `LockPersonality` 만(서버 스크립트가 있어서 더 줄이지 않았다) |
+| `install.sh` 가 root 로 남의 저장소에서 git 을 돌렸고, 서버 키가 없으면 저장소에 든 키로 자기 서명을 확인했다 | `.git` 주인이 root 가 아니면 중단. git 은 시스템·전역 설정 없이, `core.fsmonitor`·`core.hooksPath`·`gpg.ssh.program` 을 고정해 돌린다. `--require-signed` 인데 `/etc/signet/allowed_signers` 가 없으면 중단 |
+
+### 남은 위험(고치지 않은 것)
+
+- 창구(`signet-ops`)가 뚫리면 서명 없이 되는 관리 요청은 여전히 된다: admin·승인자가 아닌 계정의 비밀번호 재설정, deployer 이하 역할 바꾸기, 스택 재배포 요청 등. 서명 승인을 모든 관리 동작으로 넓힐지는 앱의 사용감과 같이 정한다.
+- `require_otp` 를 켜는 것은 서명 없이 된다(조이는 쪽이라 두었다).
+
+### 앱이 맞춰야 할 것
+
+[../signet-client/HANDOVER.md](../signet-client/HANDOVER.md) 0-D 절. 요약: 계정 만들기·admin 올리기·재설정에 서명과 scrypt 기록, 토큰 다시 받기에 `token_renew`, 새 키는 늘 대기로 보여 주기, 설정 화면의 "키 등록 승인" 스위치 빼기.
+
+### 이 서버에 올릴 때
+
+- 리버스 프록시와 같이 쓰는 바깥 네트워크를 붙인 스택이 여럿 있다. 올리기 전에 그 스택마다 `allow.networks = ["<그 네트워크>"]` 를 적어야 배포가 멈추지 않는다(새 정책으로 미리 대 봤다: 그 밖에 새로 걸리는 것은 없다). `sudo signet check` 가 스택마다 적을 줄을 알려 준다.
+- `projects.toml` 의 `web_requests = true` 줄은 지워도 되고 두어도 읽지 않는다. `/var/lib/signet/accounts` 를 물고 있는 바깥 화면 컨테이너는 마운트를 빼고, 그 폴더를 지운다.
 
 ## 1. 지금 코드에서 확인한 한계
 
@@ -210,7 +270,7 @@ Windows 앱을 옮기는 대신 Python 파일 하나(`signetctl.py`, 표준 라�
 - 같은 이름의 새 키: 요청·승인 사건, `approve-signer` 출력, `POST /signers` 응답(`replaces`)으로 기존 기기의 조회가 끊긴다고 알린다. 앱은 `replaces` 를 등록 화면에 보여야 한다(아직 안 됨).
 - 계정별 저장소 범위(`accounts.json` 의 `repos`, `signet set-repos`, 웹 설정 탭). 지금은 "보인다/안 보인다"뿐이다. 저장소마다 다른 권한을 주려면 `repos` 를 `{"소유자/저장소": 권한}` 꼴로 넓히고 `accounts.scope_of`·`sees` 와 `enroll.in_scope` 를 고친다. 스택별 `approvers` 와 겹치는 부분을 그때 정리한다.
 - 알림: 서버 명령과 주소를 문구에 적지 않는다. 관리 알림은 `admin` 에게만 나간다(그때는 `serve.ADMIN_EVENTS`, 지금은 `accounts.EVENT_ROLE` 표). 문구 규칙(같은 날 사용자가 다시 고쳐 줌): 제목은 짧게, 설명은 조각을 점으로 잇지 않고 사람이 쓰는 문장으로 적는다(`common.actor` 가 주어를 만든다). 거부 사건에 실리는 오류 문구도 같다.
-- 새 서명 키는 기본으로 전부 승인(`signer_requires` 기본이 `approve`). 웹 설정 탭의 보안 항목 둘(`/etc/signet/settings.json`, `accounts.site_settings`)이 `projects.toml` 보다 먼저다. OTP 필수는 로그인을 막지 않고 계정 화면만 열어 둔다(`serve.SETUP_GET`·`SETUP_POST`). 화면은 계정 화면(이름을 누르면)과 설정 탭(사이트 설정, admin 만)으로 나눴다.
+- 새 서명 키는 첫 키 말고 전부 승인(0.13 부터 끌 수 없다, 0-B 절). 웹 설정 탭의 보안 항목(`/etc/signet/settings.json`, `accounts.site_settings`)이 `projects.toml` 보다 먼저다. OTP 필수는 로그인을 막지 않고 계정 화면만 열어 둔다(`serve.SETUP_GET`·`SETUP_POST`). 화면은 계정 화면(이름을 누르면)과 설정 탭(사이트 설정, admin 만)으로 나눴다.
 - `POST /signers/check`(등록 전에 기기 이름이 쓰이는지), OTP 설정 화면의 QR 코드(`signet/qr.py`, 표준 라이브러리만).
 
 ### 이어받는 사람이 할 일 (0.11.0 뒤, 2026-12-21)

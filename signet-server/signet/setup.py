@@ -646,7 +646,8 @@ def doctor(argv):
             n = sum(1 for ln in f if ln.strip() and not ln.startswith("#"))
     except OSError:
         n = 0
-    pend = c.read_json(f"{c.ETC}/pending_signers.json", []) or []
+    pend = (c.read_json(f"{c.ETC}/pending_signers.json", {}) or {})
+    pend = pend.get("pending") if isinstance(pend, dict) and isinstance(pend.get("pending"), list) else []
     line(n > 0 or None, "서명 키", f"{n}개" + (f", 승인 대기 {len(pend)}개 (signet list-signers)" if pend else "")
          + ("" if n else " — 허락한 키가 없어 어떤 커밋도 배포되지 않습니다"))
 

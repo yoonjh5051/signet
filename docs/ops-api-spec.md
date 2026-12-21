@@ -258,11 +258,12 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `account_added` | critical | `account` | 서버에서 명령으로 계정을 만듦 |
 | `account_changed` | warning | `account` | 비밀번호 변경, OTP 등록·해제 (제목에 무엇인지 나온다) |
 | `account_removed` | warning | `account` | 계정 삭제 |
-| `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 |
+| `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 (v0.13 에서 그 길이 없어져 더 나오지 않는다) |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
 | `gh_token_rejected` | warning | — | GitHub 이 서버의 토큰을 거부함(만료·폐기) 또는 토큰 파일 형식 오류. 상태가 바뀔 때 한 번 |
 | `gh_token_ok` | info | — | 거부되던 토큰이 다시 통함 |
+| `requests_flood` | critical | — | 거부된 요청이 10분에 30건을 넘음. 그 뒤로 그 10분 동안의 거부는 사건으로 남기지 않는다 (v0.13) |
 | `gh_token_owner_changed` | critical | `owner` | 토큰을 다른 GitHub 계정의 것으로 바꿨다. 새 주인은 서명 승인으로 소유자에 더하기 전에는 믿지 않는다 (v0.13) |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
 
@@ -284,7 +285,8 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
   "password": "비밀번호",
   "otp": "123456",
   "public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI… git-signing",
-  "name": "dev-pc"
+  "name": "dev-pc",
+  "approval": { … }
 }
 ```
 
@@ -294,18 +296,20 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | `otp` | 계정에 OTP 가 켜져 있을 때만 필요. 처음에는 빼고 보낸다 |
 | `public_key` | `.pub` 파일의 한 줄. `ssh-ed25519` 또는 `sk-ssh-ed25519@openssh.com` 만 받는다. 뒤의 설명은 무시된다 |
 | `name` | 기기 이름. 영문·숫자·`.`·`_`·`-`, 1~32자, 첫 글자는 영문·숫자. 서명의 주체 이름과 토큰 이름이 된다 |
+| `approval` | (v0.13) 이 키가 이미 허용돼 있을 때만, 그리고 그때는 꼭. 6.14 의 서명한 승인으로 `action: token_renew`, `target: 그 키의 지문`, **이 키로** 서명한다. `name` 은 그 키가 허용된 이름이어야 한다 |
 
 응답:
 
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
 | 202 | `{"status": "accepted", "principal": "dev-pc", "fingerprint": "SHA256:…", "token": "sgt_…"}` | 토큰을 자격 증명 관리자에 저장. 등록은 몇 초 안에 반영된다 → `GET /signers` 에 지문이 보일 때까지 2초 간격으로 최대 30초 확인 |
-| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다. 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
+| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다(v0.13 부터 이 서버의 첫 키가 아니면 늘 그렇다). 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
 | 202 | 위와 같고 `"replaces": true` 가 더 있다(v0.11) | 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀌어 그 기기는 다시 등록해야 한다. 앱은 등록 결과 화면에 이를 알린다(다른 이름으로 다시 등록하면 피할 수 있다) |
 | 401 | `{"error": "otp_required"}` | OTP 입력 칸을 띄우고 `otp` 를 넣어 다시 보낸다 (틀린 시도로 세지 않는다) |
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
 | 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
+| 400 | `{"error": "signature_required"}` (v0.13) | 이미 허용된 키인데 `approval` 이 없다. 그 키로 `token_renew` 에 서명해 다시 보낸다 |
 | 429 | `{"error": "rate_limited"}` + `Retry-After: 600` | 같은 주소에서 10분에 5번(계정당 20번) 틀림, 또는 서버가 시도를 더 셀 수 없음. 10분 뒤에 |
 | 429 | `{"error": "otp_locked"}` + `Retry-After: <초>` | 비밀번호는 맞았고 OTP 를 5번 이어서 틀려 잠김. 처음 10분, 잠길 때마다 두 배(최대 하루) |
 | 404 | `{"error": "not_found"}` | 서버에서 등록 창구가 꺼져 있음 |
@@ -314,7 +318,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 규칙:
 
 - OTP 코드 하나는 **한 번만** 쓸 수 있다(로그인에 쓴 코드를 등록에 다시 쓸 수 없다). 같은 30초 칸에서 두 번 요청하면 두 번째는 `otp_invalid` 다.
-- 같은 키를 다시 등록하면 키는 그대로 두고 **토큰만 새로 발급**한다(같은 이름의 예전 토큰은 폐기). 토큰을 잃어버렸을 때 쓰는 방법이다.
+- 같은 키를 다시 등록하면 키는 그대로 두고 **토큰만 새로 발급**한다(같은 이름의 예전 토큰은 폐기). 토큰을 잃어버렸을 때 쓰는 방법이다. v0.13 부터는 그 키로 서명한 `token_renew` 승인이 있어야 한다(공개 키만 아는 사람이 토큰을 받지 못하게). 승인이 맞지 않으면 `signer_rejected` 사건이 온다.
 - 등록할 때마다 서버가 사건을 낸다: 새 키는 `signer_added`(critical), 토큰 재발급은 `signer_token_renewed`(warning). 내가 하지 않은 등록이 보이면 침해로 보고 대응한다.
 - 허용 키는 최대 8개. 키 삭제는 원격으로 할 수 없다(서버에서 `/etc/signet/allowed_signers` 를 고친다).
 - 비밀번호·OTP 는 앱이 저장하지 않는다. 요청을 보내고 바로 메모리에서 지운다.
@@ -326,11 +330,12 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 
 요청 `{"username", "password", "name", "public_key"?}`. 비밀번호만 본다. OTP 코드는 한 번만 쓸 수 있어서 여기서 받지 않는다(바로 이어지는 등록에 써야 한다). 틀린 시도는 로그인과 같이 센다.
 
-응답 `200 {"name", "in_use", "pending", "same_key"}`
+응답 `200 {"name", "in_use", "pending", "same_key", "server_id"}`
 
 - `in_use`: 그 이름의 기기(조회 토큰)나 서명 키가 이미 있다. 등록하면 기존 기기는 다시 등록해야 한다
 - `pending`: 그 이름으로 승인을 기다리는 키가 있다
-- `same_key`: 보낸 `public_key` 가 이미 허용된 키다(토큰만 다시 받는 등록이다. 덮어쓰기를 물을 필요가 없다)
+- `same_key`: 보낸 `public_key` 가 이미 허용된 키다(토큰만 다시 받는 등록이다. 덮어쓰기를 물을 필요가 없다). v0.13 부터 그때는 등록에 `token_renew` 승인을 붙인다(5절)
+- `server_id`(v0.13): 그 승인에 적을 서버 식별자. 로그인(`POST /session`)을 따로 하지 않아도 되게 여기서 준다
 
 오류: `401 invalid_credentials`, `403 forbidden`(viewer), `400 invalid_name`, `429 rate_limited`. 옛 서버는 `404` 다(그때는 묻지 않고 등록하고 응답의 `replaces` 를 본다).
 
@@ -559,7 +564,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 
 - `GET /manage/me` → `{"account", "role", "otp", "otp_required", "otp_set", "repos", "can": {"redeploy", "stacks", "accounts"}, "remote_admin", "rollback", "server_id"}`. `otp` 는 이 세션이 OTP 로 로그인한 것인지, `otp_set` 은 계정에 OTP 가 켜져 있는지다. `server_id` 는 승인에 서명할 때 쓴다.
 - `GET /manage/accounts`(admin) → `{"accounts": [{"name", "role", "otp", "repos", "created_at", "me"}], "max"}`
-- `GET /manage/settings`(admin) → `{"signer_approval": true|false, "require_otp": true|false}`
+- `GET /manage/settings`(admin) → `{"signer_approval": true, "require_otp": true|false}`. `signer_approval` 은 v0.13 부터 늘 `true` 다(끌 수 없다).
 - 대기 중인 서명 키는 `GET /signers` 의 `pending[]`, GitHub 토큰 상태는 `/status` 의 `github` 에 있다(조회 토큰으로 읽는다).
 
 쓰기는 전부 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유). root 부품이 계정·역할을 다시 본다.
@@ -567,14 +572,16 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`, `400 weak_password`(10자 미만).
 - `POST /manage/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(`qr` 은 0/1 문자열의 줄들. 키는 10분 동안 창구의 메모리에만 있다). `{"op": "confirm", "code"}` → `202`. 코드가 틀리면 `400 otp_invalid`. 이미 켠 계정이 새것으로 바꾸는 `begin` 은 OTP 로 로그인한 세션에서만(`403 otp_setup_required`). 켠 뒤에는 다시 로그인해야 OTP 를 확인한 세션이 된다.
 - 아래는 `admin` 만(`403 forbidden`). 서버가 `[ops] remote_admin = false` 면 `404`.
-  - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "role"?, "repos"?}`. 자기 계정의 `role`·`remove`·`passwd`·`clear_otp` 는 `400 self`(v0.13, 자기 비밀번호는 `/manage/password`). 다른 admin 이나 어느 스택의 `approvers` 에 든 계정의 `passwd`·`clear_otp` 는 **`approval` 필요**(v0.13). `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부).
+  - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "pw"?, "role"?, "repos"?, "approval"?}`. 자기 계정의 `role`·`remove`·`passwd`·`clear_otp` 는 `400 self`(v0.13, 자기 비밀번호는 `/manage/password`). `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부).
+  - v0.13 부터 **`approval` 필요**: `add`(`role` 도 꼭 보낸다), `role` 을 `admin` 으로, 다른 admin 이나 어느 스택의 `approvers` 에 든 계정의 `passwd`·`clear_otp`.
+  - 서명이 비밀번호에 묶이는 `add`·`passwd` 는 앱이 비밀번호를 scrypt 로 계산해 `pw` 로 보낸다: `{"salt": "<16진 32~128자>", "hash": "<16진 64자>", "n": 16384|32768|65536|131072, "r": 8, "p": 1}`. 계산: 비밀번호를 NFC 로 정규화한 UTF-8, 소금은 16진 글자의 바이트가 아니라 16진을 푼 바이트, 결과 32바이트. 비밀번호는 10자 이상이어야 한다. `pw` 가 형식에 맞으면 창구는 그것을 그대로 싣고, 아니면 `password` 로 계산한다(서명 없이 되는 경우).
   - `POST /manage/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. **`owner_add` 는 `approval` 필요.**
-  - `POST /manage/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.**
+  - `POST /manage/settings` `{"key": "require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.** `signer_approval` 은 `true` 면 `202`(바뀌는 것 없음), `false` 면 `400 fixed`(v0.13).
   - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
   - `POST /manage/signers/remove` `{"name"}`
 - OTP 필수인 서버에서 OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 그런 계정의 `POST /session` 은 이 세션을 내주며 응답에 `"otp_setup_required": true` 를 붙인다(6.1). 앱은 그때 내 계정 탭만 열어 OTP 를 켜게 한다.
 
-**서명한 승인(`approval`)**: 믿는 범위를 넓히는 세 가지에 붙인다. 계정과 OTP 만으로는 되지 않는다.
+**서명한 승인(`approval`)**: 믿는 범위를 넓히거나 무언가를 내주는 일에 붙인다. 계정과 OTP 만으로는 되지 않는다.
 
 ```json
 "approval": {"payload": "signet-approve v1
@@ -594,8 +601,12 @@ expires: 2026-12-21T02:10:00Z
 |---|---|---|
 | 서명 키 승인 | `signer_approve` | 그 키의 지문(`SHA256:…`) |
 | 저장소 소유자 추가 | `owner_add` | 소유자 이름(요청의 `owner` 와 글자까지 같게) |
-| 설정 끄기 | `setting_off` | `signer_approval` 또는 `require_otp` |
-| 다른 admin·승인자의 비밀번호 바꾸기, OTP 지우기 (v0.13) | `account_reset` | 그 계정 이름 |
+| 설정 끄기 | `setting_off` | `require_otp` |
+| 계정 만들기 (v0.13) | `account_add` | `<이름>:<역할>:<pw.hash 앞 16자>` |
+| `admin` 으로 올리기 (v0.13) | `account_admin` | 그 계정 이름 |
+| 다른 admin·승인자의 비밀번호 바꾸기 (v0.13) | `account_reset` | `passwd:<이름>:<pw.hash 앞 16자>` |
+| 다른 admin·승인자의 OTP 지우기 (v0.13) | `account_reset` | `clear_otp:<이름>` |
+| 이미 허용된 키로 토큰 다시 받기 (v0.13, 5절) | `token_renew` | 그 키의 지문. **그 키로** 서명한다 |
 
 - `payload` 는 위 여섯 줄 그대로다(줄마다 `
 `, 마지막 줄 뒤에도). `server` 는 `/manage/me` 의 `server_id`, `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
@@ -606,7 +617,7 @@ expires: 2026-12-21T02:10:00Z
 
 **첫 키**: 허용된 키도 대기 중인 키도 없는 서버에서 `admin` 계정이 보낸 `POST /signers` 는 승인 없이 등록된다(응답에 `approval` 이 없다). 서버에서 `signet add-signer` 로 넣을 수도 있다. 한 번이라도 키를 폐기한 서버는 첫 키가 아니다(v0.13): 키를 모두 지운 뒤에는 서버에서 `signet add-signer` 로 넣는다.
 
-**이미 허용된 이름**(v0.13): 그 이름의 키가 이미 허용돼 있으면 새 키는 `signer_requires` 와 상관없이 승인을 기다린다(응답에 `"approval": "pending"`).
+**새 키**(v0.13): 첫 키가 아니면 새 키는 OTP 를 확인했어도, 이름이 겹치든 아니든 늘 승인을 기다린다(응답에 `"approval": "pending"`). 서버 설정 `signer_requires` 는 없어졌다.
 
 **토큰 주인**(v0.13): `op=token` 으로 다른 GitHub 계정의 토큰을 넣으면 그 주인은 저장소 소유자로 믿지 않는다(`gh_token_owner_changed` 사건, `/status` 의 `remote_stacks.owners` 에 빠진다). 믿으려면 `owner_add`(서명 승인)로 더한다.
 
@@ -696,7 +707,7 @@ v0.11: 형식은 더하기만 했다.
 - `admin` 이 아닌 계정에는 계정·로그인·GitHub 토큰·SSH 차단·외부 알림 사건이 오지 않고, 사건의 `ip` 가 빠진다. 계정이 적혀 있지 않은 예전 조회 토큰은 그대로 전부 받는다.
 - 사건의 `detail` 을 사람이 읽는 문장으로 고쳤다(예: `alice 계정이 OTP 없이 요청했습니다. 지문은 SHA256:…입니다.`). `title` 은 짧은 표기 그대로다. 서버 명령과 주소를 적지 않는다. 분기는 지금처럼 `type` 으로 한다.
 - `POST /signers/check` 추가(5.1). OTP 켜기 응답에 `qr`(0/1 문자열의 줄들)이 온다.
-- 새 서명 키는 기본으로 전부 승인을 기다린다(`"approval": "pending"`). 서버가 `signer_requires = "otp"` 일 때만 OTP 를 확인한 요청이 바로 등록된다.
+- 새 서명 키는 기본으로 전부 승인을 기다린다(`"approval": "pending"`). 서버가 `signer_requires = "otp"` 일 때만 OTP 를 확인한 요청이 바로 등록된다(v0.13 에서 이 설정은 없어졌다).
 - OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다(v0.12 부터 `/session` 은 OTP 를 켜는 세션을 내준다, 6.1). 앱은 OTP 설정으로 안내한다(v0.12 부터 OTP 는 앱에서 켠다, 6.14). 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
 - `POST /web/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`(admin). 끄는 것은 OTP 로 로그인한 세션만(`403 otp_setup_required`). 사건 `settings_changed`. `/web/me` 의 `settings` 로 지금 값을 준다.
 - `/status` 의 `github` 에 `excess`(토큰에 있는 필요 없는 권한의 이름들. 없으면 `[]`, 아직 보지 않았으면 `null`), `kind`(`fine-grained`|`classic`), `expires`(없으면 `null`), `checked_at`. 사건 `gh_token_excess`(warning, admin 에게만).
@@ -714,7 +725,12 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 - OTP 필수인 서버에서 OTP 가 없는 계정의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 준다(`"otp_setup_required": true`, 6.1). `POST /signers` 는 그대로 `403 otp_setup_required` 다.
 - `/events` 가 역할에 맞는 사건만 준다. `viewer`: 배포·배포 조작·스택 추가와 제외·컨테이너. `deployer`: 거기에 `signer_added`·`signer_removed`. 나머지(서명 키 승인 대기, 서버 상태, 계정·보안)는 `admin` 만. 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 역할과 무관하게 온다. `deploy_approval_pending` 은 승인할 수 없는 계정에는 `severity` 가 `info` 로 온다. `container_unhealthy`·`container_recovered` 에 `stack` 이 붙는다. 서버가 모르는 종류는 `admin` 에게만 준다. 앱은 고칠 것이 없다(오지 않는 사건이 생길 뿐이다).
 
-v0.13: 창구의 경로와 요청 형식은 그대로다.
+v0.13: 창구의 경로는 그대로다. 요청 형식은 아래가 달라졌다.
+
+- 발급은 서명으로만 한다(6.14 의 승인 표). 계정 만들기(`account_add`, `role` 필수, `pw`), `admin` 으로 올리기(`account_admin`), 남의 재설정(`account_reset` 의 target 이 `passwd:<이름>:<해시 앞 16자>`·`clear_otp:<이름>` 으로 바뀌었다), 이미 허용된 키의 토큰 다시 받기(`POST /signers` 의 `approval`, `token_renew`).
+- 첫 키가 아닌 새 키는 늘 `"approval": "pending"` 이다. `signer_approval` 설정은 끌 수 없다(`400 fixed`).
+- 바깥 관리 화면의 계정 요청(`/var/lib/signet/accounts/requests`)이 없어졌다.
+- 사건 `requests_flood`. 앱 밖 알림에는 `ip`·`fingerprint` 를 본문에 싣지 않는다(`json` 형식은 그대로).
 
 - `/status` 의 `stacks[].host`: 저장소가 GitHub 밖에 있는 스택(서버 설정의 `host`)이면 그 호스트, 아니면 `null`(3.1). 이런 스택은 `ci.state` 가 늘 `none` 이고, 앱에서 추가할 수 없다(`/repos` 는 GitHub 저장소만 준다).
 - 웹 세션(`sgw_`)이 창구를 다시 시작해도 이어진다(서버의 `web_keep_sessions`, 기본 켜짐). 만료와 로그아웃은 그대로다. 관리 세션(`sgs_`)은 전처럼 다시 시작하면 끝난다.

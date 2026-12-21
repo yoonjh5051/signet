@@ -20,7 +20,6 @@ from . import collect
 from . import stacks
 
 ENROLL = f"{c.VAR}/enroll"
-ACCOUNT_REQUESTS = f"{c.VAR}/accounts/requests"   # 계정 관리를 맡은 화면이 내려놓는 곳(선택)
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 ALLOWED = f"{c.ETC}/allowed_signers"
 TOKENS = f"{c.ETC}/ops-tokens"
@@ -176,11 +175,13 @@ def publish(declined=()):
 
 
 def apply(req):
-    """서명 키 등록 요청. 새 키는 OTP 를 확인한 요청일 때만 바로 허락한다.
+    """서명 키 등록 요청.
 
-    그 밖의 요청(OTP 를 켜지 않은 계정, 관리 화면에서 만들거나 바꾼 뒤 서버에서 확인하지 않은 계정,
-    [accounts] signer_requires = "approve" 인 서버)은 대기 목록에 둔다. 서버에서
-    `signet approve-signer <이름>` 을 실행해야 그 키로 서명한 커밋이 배포된다.
+    - 이 서버의 첫 키(허용된 키도 폐기한 키도 없고, admin 계정이 보낸 것)만 바로 허락한다.
+    - 그 밖의 새 키는 늘 대기 목록에 둔다. 이미 허용된 키로 서명한 승인(앱) 또는
+      서버의 `signet approve-signer <이름>` 으로 허락해야 그 키로 서명한 커밋이 배포된다.
+    - 이미 허용된 키로 조회 토큰을 다시 받으려면 그 키로 서명한 token_renew 승인이 있어야 하고,
+      이름도 그 키가 허용된 이름이어야 한다(공개 키는 비밀이 아니므로 키를 가졌다는 증명을 받는다).
     """
     name, ktype, key = req.get("principal"), req.get("key_type"), req.get("key")
     tok = req.get("token_sha256")
@@ -197,29 +198,29 @@ def apply(req):
 
     who = req.get("account") if isinstance(req.get("account"), str) and NAME_RE.match(req["account"]) else None
     asked = c.actor(who) if who else "알 수 없는 계정이"
-    known = any(len(l.split()) >= 4 and key in l.split() for l in _active(_lines(ALLOWED)))
-    if known:
+    owner = next((k[0] for k in (_key_of(l) for l in _active(_lines(ALLOWED))) if k and k[2] == key), None)
+    if owner is not None:
+        # 이미 허용된 키: 조회 토큰만 다시 준다. 공개 키는 커밋 서명에 그대로 들어 있어 누구나 가질 수 있으므로,
+        # 그 키로 서명한 승인(token_renew)이 있어야 하고 이름도 그 키의 이름이어야 한다.
+        if name != owner:
+            raise ValueError(f"이 키는 {owner} 이름으로 허용돼 있습니다. 같은 이름으로 등록해 주세요.")
+        check_approval(req, "token_renew", fp, only_key=(ktype, key))
         _set_token(name, tok, who)
         publish()
         c.emit("signer_token_renewed", "warning", f"조회 토큰 재발급: {name}",
                f"{asked} 조회 토큰을 다시 받았습니다. 지문은 {fp}입니다.", principal=name, fingerprint=fp, ip=ip, account=who)
         return
 
-    why = accts.signer_wait(req.get("otp") is True, (accts.load().get(who) or {}) if who else {},
-                            settings()["signer_requires"])
+    # 새 키는 이미 허용된 키의 서명 승인(signer_approve)으로만 들어간다. 요청은 대기 목록에 둔다.
+    why = "새 서명 키는 이미 허용된 키로 서명해 승인한다"
     # 첫 키: 허용된 키도 기다리는 키도 없는 서버에서 admin 계정이 보낸 요청은 승인 없이 넣는다.
     # 승인에 서명할 키가 아직 없기 때문이다. 둘째 키부터는 이미 있는 키의 서명이 필요하다.
     # 한 번이라도 키를 폐기한 서버는 처음이 아니다. 키를 모두 지워 이 길을 다시 여는 일을 막는다
     # (그때는 서버에서 signet add-signer 로 넣는다).
     first = (not _active(_lines(ALLOWED)) and not pending() and not _active(_lines(REVOKED)) and who is not None
-             and accts.role_of(accts.load().get(who) or {"role": "viewer"}) == "admin"
-             and not (accts.load().get(who) or {}).get("unconfirmed"))
+             and accts.role_of(accts.load().get(who) or {"role": "viewer"}) == "admin")
     if first:
         why = None
-    # 이미 허용된 이름: 스택의 signers 제한은 이름만 본다. 남의 기기 이름으로 바로 등록되면 그 사람의
-    # 스택에 배포할 수 있고 조회 토큰도 가져간다. 그런 요청은 바로 허락하지 않고 승인을 기다리게 한다.
-    if why is None and any(k and k[0] == name for k in (_key_of(l) for l in _active(_lines(ALLOWED)))):
-        why = "이미 허용된 이름"
     # 같은 이름의 기기가 이미 있으면, 이 키가 허락될 때 그 기기의 조회 토큰이 새것으로 바뀐다
     dup = name in token_devices()
     if why is None:
@@ -361,6 +362,31 @@ def list_signers():
     return "\n".join(out)
 
 
+NOISE_WINDOW, NOISE_MAX = 600, 30
+
+
+def noisy():
+    """거부·로그인 실패 사건을 낼 수 있는가(10분에 30건까지). 넘으면 세기만 하고, 그 창에 한 번 긴급 사건을 낸다.
+
+    창구가 뚫리면 요청 파일을 얼마든지 내려놓을 수 있다. 그 하나하나가 사건이 되면 사건 기록이 넘쳐
+    키 등록 같은 경보가 알림으로 나가기 전에 밀려난다.
+    """
+    now = time.time()
+    noise = f"{c.STATE}/.enroll-noise.json"          # 부를 때 정한다(시험이 c.STATE 를 옮긴다)
+    st = c.read_json(noise, {}) or {}
+    if not isinstance(st, dict) or not isinstance(st.get("start"), (int, float)) or now - st["start"] >= NOISE_WINDOW:
+        st = {"start": now, "n": 0, "told": False}
+    st["n"] = int(st.get("n", 0)) + 1
+    ok = st["n"] <= NOISE_MAX
+    if not ok and not st.get("told"):
+        st["told"] = True
+        c.emit("requests_flood", "critical", "거부한 요청이 쏟아짐",
+               f"10분 동안 거부하거나 실패한 요청이 {NOISE_MAX}건을 넘었습니다. 창구가 뚫렸을 수 있습니다. "
+               "이 창이 끝날 때까지 나머지는 사건으로 남기지 않습니다.")
+    c.write_json(noise, st, 0o600)
+    return ok
+
+
 def auth_report(req):
     """창구가 알린 로그인 실패. 값은 표시에만 쓴다."""
     kind = req.get("kind")
@@ -375,47 +401,6 @@ def auth_report(req):
                f"{ip}에서 비밀번호는 맞히고 OTP를 {n}번 틀렸습니다.", account=who, ip=ip)
     else:
         raise ValueError("알 수 없는 알림입니다.")
-
-
-def account_requests():
-    """계정 요청은 이 폴더에서만 받는다 — 창구가 쓰는 폴더(enroll)에 놓인 것은 받지 않는다."""
-    rc_all = 0
-    try:
-        names = sorted(os.listdir(ACCOUNT_REQUESTS))
-    except OSError:
-        return 0
-    enabled = settings()["web_requests"]
-    for fn in names:
-        if not fn.endswith(".json") or fn.startswith("."):
-            continue
-        path = os.path.join(ACCOUNT_REQUESTS, fn)
-        rid = fn[:-5] if ID_RE.match(fn[:-5]) else "?"
-        res = {"id": rid, "action": None, "name": None, "ok": False, "error": None, "at": c.now()}
-        try:
-            if not enabled:
-                raise ValueError("관리 화면의 계정 요청은 꺼져 있습니다. 켜려면 projects.toml 에 "
-                                 "[accounts] web_requests = true")
-            req = read_request(path)
-            if not isinstance(req, dict) or req.get("action") not in admin.REQUEST_ACTIONS:
-                raise ValueError("처리할 수 없는 요청입니다.")
-            res["action"] = req["action"]
-            res["name"] = req.get("name") if isinstance(req.get("name"), str) else None
-            admin.apply_request(req)
-            res["ok"] = True
-            print(f"[{fn}] 처리: {req['action']}")
-        except Exception as e:
-            rc_all = 1
-            res["error"] = str(e)[:200]
-            res["name"] = res["name"][:32] if res["name"] else None
-            print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
-            c.emit("account_rejected", "warning", "계정 요청 거부", str(e)[:200])
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-        admin.write_list(res)
-    return rc_all
 
 
 def authorize(req, what):
@@ -451,12 +436,13 @@ def approval_text(server, action, target, nonce, expires):
     return f"signet-approve v1\nserver: {server}\naction: {action}\ntarget: {target}\nnonce: {nonce}\nexpires: {expires}\n"
 
 
-def check_approval(req, action, target):
+def check_approval(req, action, target, only_key=None):
     """믿는 범위를 넓히는 요청에 붙은 승인 서명을 확인한다. 통과하면 서명한 키의 이름을 돌려준다.
 
     창구는 계정과 세션을 확인하지만, 창구가 뚫리면 그 확인도 꾸며낼 수 있다. 이 서명은 PC 에만 있는
     서명 키로 만든 것이라 창구가 만들어 낼 수 없다. 허용된(폐기하지 않은) 키의 서명이어야 하고,
     이 서버, 이 일, 이 대상을 가리켜야 하며, 한 번만 쓸 수 있다.
+    only_key=(종류, 키) 면 바로 그 키의 서명이어야 한다(키를 가졌다는 증명).
     """
     a = req.get("approval")
     if not (isinstance(a, dict) and isinstance(a.get("payload"), str) and isinstance(a.get("signature"), str)):
@@ -479,6 +465,8 @@ def check_approval(req, action, target):
     if nonce in used:
         raise ValueError("이미 쓴 승인입니다.")
     keys = [k for k in (_key_of(l) for l in _active(_lines(ALLOWED))) if k and not is_revoked(k[2])]
+    if only_key:
+        keys = [k for k in keys if (k[1], k[2]) == tuple(only_key)]
     if not keys:
         raise ValueError("허용된 서명 키가 없습니다. 첫 키는 앱에서 등록하거나 서버에서 signet add-signer 로 넣습니다.")
     d = tempfile.mkdtemp(prefix="signet-approve-")
@@ -501,6 +489,14 @@ def check_approval(req, action, target):
     used[nonce] = exp
     c.write_json(USED, used, 0o600)
     return who
+
+
+def reset_target(op, name, pw):
+    """account_reset 승인의 대상. passwd 는 새 비밀번호 해시의 앞 16자까지 묶는다(창구가 바꿔 넣지 못하게)."""
+    if op == "passwd":
+        h = pw.get("hash") if isinstance(pw, dict) and isinstance(pw.get("hash"), str) else ""
+        return f"passwd:{name}:{h[:16]}"
+    return f"clear_otp:{name}"
 
 
 def is_approver(name):
@@ -590,18 +586,26 @@ def manage(req):
     if op == "clear_otp" and name == who:
         raise ValueError("자기 OTP는 지울 수 없습니다.")
     # 자기 비밀번호는 창구가 현재 비밀번호를 확인한 요청(/manage/password)이다. root 는 원문을 받지 않아 다시 볼 수 없다.
+    # 서명한 승인은 그 일 하나에 묶는다: 비밀번호는 새 해시의 앞 16자까지, OTP 지우기는 그 일만
     if op in ("passwd", "clear_otp") and name != who and (accts.role_of(acc.get(name)) == "admin" or is_approver(name)):
-        check_approval(req, "account_reset", name)
+        check_approval(req, "account_reset", reset_target(op, name, req.get("pw")))
     if op in ("add", "passwd"):
         if not accts.valid_pw_record(req.get("pw")):
             raise ValueError("비밀번호 형식이 올바르지 않습니다.")
         pw = {k: req["pw"][k] for k in ("salt", "hash", "n", "r", "p")}
         if op == "add":
-            return admin.add_account(name, pw=pw, by=by, role=req.get("role"))
+            # 계정을 만드는 일(발급)은 서명한 승인으로만 한다. 역할도 승인에 묶는다.
+            role = req.get("role")
+            if role not in accts.ROLES:
+                raise ValueError("역할을 정해 주세요.")
+            check_approval(req, "account_add", f"{name}:{role}:{pw['hash'][:16]}")
+            return admin.add_account(name, pw=pw, by=by, role=role)
         return admin.passwd(name, pw=pw, by=by)
     if op == "role":
         if name == who or (req.get("role") != "admin" and last_admin(name)):
             raise ValueError("마지막 admin 계정의 역할은 바꿀 수 없습니다." if name != who else "자기 역할은 바꿀 수 없습니다.")
+        if req.get("role") == "admin":           # admin 으로 올리는 일은 서명한 승인으로만
+            check_approval(req, "account_admin", name)
         return admin.set_role(name, req.get("role"), by=by)
     if op == "clear_otp":
         return admin.clear_otp(name, by=by)
@@ -613,17 +617,16 @@ def manage(req):
         return out
     if op == "setting":
         key, val = req.get("key"), req.get("value")
-        if key not in ("signer_approval", "require_otp") or not isinstance(val, bool):
-            raise ValueError("처리할 수 없는 요청입니다.")
+        if key == "signer_approval" and val is True:
+            return "설정 변경 없음"            # 새 키는 늘 서명 승인을 받는다(0.13). 끌 수 없다
+        if key != "require_otp" or not isinstance(val, bool):
+            raise ValueError("처리할 수 없는 요청입니다." if key != "signer_approval" else
+                             "새 서명 키는 늘 서명한 승인으로 넣습니다. 이 설정은 끌 수 없습니다.")
         if val is False:                       # 느슨하게 바꾸는 일은 서명한 승인이 있어야 한다
             check_approval(req, "setting_off", key)
         cur = accts.site_settings(c.ETC)
-        if key == "signer_approval":
-            cur["signer_requires"] = "approve" if val else "otp"
-            what = "서명 키를 등록할 때 관리자 승인을 받도록" if val else "OTP를 확인한 서명 키는 승인 없이 등록되도록"
-        else:
-            cur["require_otp"] = val
-            what = "OTP를 필수로" if val else "OTP를 선택으로"
+        cur["require_otp"] = val
+        what = "OTP를 필수로" if val else "OTP를 선택으로"
         c.write_json(f"{c.ETC}/settings.json", cur, 0o644)
         c.emit("settings_changed", "warning", "설정 변경", f"{c.actor(by)} {what} 바꿨습니다.", account=who)
         return "설정 변경"
@@ -687,7 +690,6 @@ def manage(req):
 def main():
     rc_all = 0
     with c.Lock("enroll"):
-        rc_all |= account_requests()
         for fn in sorted(os.listdir(ENROLL)) if os.path.isdir(ENROLL) else []:
             if not fn.endswith(".json") or fn.startswith("."):
                 continue
@@ -728,7 +730,8 @@ def main():
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
                     os.close(fd)
                 elif action == "auth_report":
-                    auth_report(req)
+                    if noisy():
+                        auth_report(req)
                 elif action is None:
                     authorize(req, "signer")
                     apply(req)
@@ -741,7 +744,9 @@ def main():
                 # 어느 스택의 요청이었는지 실어 준다(앱과 웹 화면이 자기 요청의 답을 가려낸다)
                 nm = req.get("name") if isinstance(req, dict) else None
                 on = nm if isinstance(nm, str) and c.NAME_RE.match(nm) else None
-                if action == "manage":
+                if not noisy():
+                    pass                          # 거부가 쏟아지는 중: 세기만 하고 사건은 내지 않는다
+                elif action == "manage":
                     c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200])
                 elif action == "deploy_approve":
                     c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200], stack=on)

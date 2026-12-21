@@ -303,8 +303,10 @@ def env_secrets(deploy_dir):
 
 class Log:
     mask = ()
+    LIMIT = 16 << 20            # 배포 하나의 기록 상한(빌드 출력이 아무리 커도 디스크를 채우지 않게)
 
     def __init__(self, did):
+        self.size = 0
         os.makedirs(f"{c.STATE}/deploy-logs", mode=0o2750, exist_ok=True)
         self.path = f"{c.STATE}/deploy-logs/{did}.log"
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o640)
@@ -315,7 +317,13 @@ class Log:
         for secret in self.mask:
             if secret in line:
                 line = line.replace(secret, "***")
-        self.f.write(f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n")
+        text = f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n"
+        if self.size >= self.LIMIT:
+            return
+        self.size += len(text.encode("utf-8", "replace"))
+        if self.size >= self.LIMIT:
+            text = f"{time.strftime('%H:%M:%S')} … 기록이 {self.LIMIT >> 20} MiB 를 넘어 여기서 줄임\n"
+        self.f.write(text)
         self.f.flush()
 
     def close(self):
@@ -401,10 +409,19 @@ def checked_path(name):
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
-    프로필로 꺼 둔 서비스까지 전부 본다(--profile "*"). 결과에는 .env 의 값이 풀려 들어 있다. 기록에 남기지 않는다.
+    프로필로 꺼 둔 서비스까지 전부 본다(--profile "*"). .env 의 값은 풀려 들어 있다. 기록에 남기지 않는다.
+
+    한 번만 읽는다. 검사한 것과 남겨 두고 올리는 것(RAW)이 같은 출력이어야 한다. 두 번 읽으면 그 사이에
+    배포 폴더를 쓸 수 있는 쪽이 파일을 바꿔치기할 수 있다. env_file 은 풀지 않고(--no-env-resolution)
+    경로째 남겨 검사한다. 올릴 때 compose 가 그 파일을 읽는다(그 경로는 정책 검사가 본다).
+    이 옵션을 모르는 옛 compose 에서는 풀린 결과를 쓰고, env_file 경로는 보지 못했다고 표시한다.
     """
-    cmd = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
-    rc, out, err = c.run(cmd, cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+    base = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
+    rc, out, err = c.run(base + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+    unseen = False
+    if rc != 0 and "no-env-resolution" in err:         # 옛 compose
+        rc, out, err = c.run(base, cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+        unseen = True
     if rc != 0:
         return None, (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
     try:
@@ -413,20 +430,9 @@ def compose_config(name, st):
         return None, "docker compose config 의 결과를 읽지 못함"
     if not isinstance(cfg, dict) or not isinstance(cfg.get("services"), dict):
         return None, "docker compose config 의 결과를 읽지 못함"
-    raw_text = out
-    # env_file 은 위 결과에서 값으로 풀려 사라진다. 어느 파일을 읽는지는 한 번 더 물어야 보인다.
-    rc, out, _ = c.run(cmd + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
-    try:
-        raw = json.loads(out)["services"] if rc == 0 else None
-    except (ValueError, KeyError, TypeError):
-        raw = None
-    if isinstance(raw, dict):
-        for n, svc in raw.items():
-            if isinstance(svc, dict) and svc.get("env_file") and isinstance(cfg["services"].get(n), dict):
-                cfg["services"][n]["env_file"] = svc["env_file"]
-    else:                               # 이 옵션을 모르는 옛 compose
+    if unseen:
         cfg[ENV_FILE_UNSEEN] = True
-    cfg[RAW] = raw_text
+    cfg[RAW] = out
     return cfg, None
 
 
@@ -444,6 +450,9 @@ def policy_check(name, st, log, dp=None):
     if cfg.pop(ENV_FILE_UNSEEN, None):
         log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
     bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st))
+    why = project_conflict(name, st, cfg.get("name"))
+    if why:
+        bad.append(why)
     for when in ("before", "after"):    # 검사하지 않은 서비스를 docker compose run 으로 올리지 못하게
         for it in (dp or {}).get(when) or []:
             if it["service"] not in cfg["services"]:
@@ -458,10 +467,38 @@ def policy_check(name, st, log, dp=None):
     return None
 
 
+def project_conflict(name, st, project):
+    """compose 프로젝트 이름이 다른 스택이나 signet 밖의 compose 프로젝트와 겹치는가. 겹치면 그 문구.
+
+    프로젝트 이름은 컨테이너를 묶는 열쇠다. 스택 A 의 커밋이 name 을 스택 B 의 것으로 적으면 B 의 컨테이너를
+    A 의 정의로 바꾸고, 되돌리기(--remove-orphans)는 B 의 나머지를 지운다. 스택마다 서명자를 정해 둔 제한이
+    그렇게 무력해지지 않게 한다.
+    """
+    if not (isinstance(project, str) and PROJECT_RE.match(project)):
+        return f"compose 프로젝트 이름 {str(project)[:40]!r} 을 쓸 수 없음"
+    mine = checked_path(name)
+    for fn in os.listdir(HOME) if os.path.isdir(HOME) else []:
+        other = fn[:-len(".compose.json")] if fn.endswith(".compose.json") else None
+        if other and other != name and checked_project(other) == project:
+            return f"compose 프로젝트 이름 {project} 을 스택 {other} 이 쓰고 있음"
+    rc, out, _ = c.run(["docker", "ps", "-a", "--filter", f"label={PRUNE_LABEL}={project}", "--format",
+                        '{{.Label "com.docker.compose.project.config_files"}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+                       env=compose_env(), timeout=60)
+    if rc != 0:
+        return "compose 프로젝트 이름을 확인하지 못함 (docker ps 실패)"
+    dd = os.path.realpath(st["deploy_dir"])
+    for line in out.splitlines():
+        files, _, wd = line.partition("\t")
+        if mine in files.split(",") or (wd and os.path.realpath(wd) == dd):
+            continue                    # 이 스택이 올린 것(검사한 설정으로, 또는 예전처럼 배포 폴더에서)
+        return f"compose 프로젝트 이름 {project} 을 이 스택 밖의 컨테이너가 쓰고 있음 ({(wd or files)[:80]})"
+    return None
+
+
 def keep_checked(name, text):
     """검사한 설정을 그대로 적어 둔다. 배포 폴더의 compose 파일과 .env 는 검사 뒤에도 바뀔 수 있다
     (배포 폴더를 물고 있는 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
-    값(.env, env_file)은 이미 풀려 있고 경로는 절대 경로다."""
+    .env 의 값은 이미 풀려 있고 경로는 절대 경로다. env_file 은 경로째 남아 올릴 때 compose 가 읽는다."""
     os.makedirs(HOME, mode=0o700, exist_ok=True)
     path = checked_path(name)
     tmp = f"{path}.tmp.{os.getpid()}"

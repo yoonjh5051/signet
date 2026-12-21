@@ -120,7 +120,8 @@ class Fake(BaseHTTPRequestHandler):
             if b.get("username") != "alice" or b.get("password") != PW:
                 return self.reply(401, {"error": "invalid_credentials"})
             return self.reply(200, {"name": b.get("name"), "in_use": b.get("name") in s.get("devices", ()),
-                                    "pending": False, "same_key": False})
+                                    "pending": False, "same_key": b.get("public_key") in s.get("allowed", ()),
+                                    "server_id": "ab" * 16})
         if path == "/signers":
             if not self.login(b):
                 return
@@ -300,6 +301,37 @@ class CliTest(unittest.TestCase):
         self.state["old_server"] = True                                  # 확인 경로가 없는 옛 서버: 묻지 않고 등록한다
         self.answers, self.secrets = [], [PW]
         self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")[0], 0)
+
+    def test_enroll_again_signs_with_the_key(self):
+        """이미 등록된 키로 다시 등록하면(토큰을 잃었을 때) 그 키로 token_renew 에 서명해 보낸다."""
+        import shutil
+        import subprocess
+        if not shutil.which("ssh-keygen"):
+            self.skipTest("ssh-keygen 없음")
+        priv = os.path.join(self.tmp.name, "real")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", priv], check=True)
+        pub = priv + ".pub"
+        key = " ".join(read(pub).split()[:2])
+        self.state["allowed"] = [key]
+        self.secrets = [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", pub, "--user", "alice")
+        self.assertEqual((code, err), (0, ""))
+        ap = self.posts("/signers")[-1]["body"]["approval"]
+        lines = ap["payload"].split("\n")
+        self.assertEqual(lines[:3], ["signet-approve v1", "server: " + "ab" * 16, "action: token_renew"])
+        fp = subprocess.run(["ssh-keygen", "-lf", pub], capture_output=True, text=True).stdout.split()[1]
+        self.assertEqual(lines[3], "target: " + fp)
+        allowed = os.path.join(self.tmp.name, "allowed")
+        write(allowed, f"dev-pc {key}\n")
+        sig = os.path.join(self.tmp.name, "sig")
+        write(sig, ap["signature"])
+        with open(os.path.join(self.tmp.name, "msg"), "w", newline="") as f:
+            f.write(ap["payload"])
+        with open(os.path.join(self.tmp.name, "msg"), "rb") as f:
+            v = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", "dev-pc", "-n", "signet-approve",
+                                "-s", sig], stdin=f, capture_output=True, text=True)
+        self.assertEqual(v.returncode, 0, v.stderr)
+        self.assertNotIn("OPENSSH PRIVATE KEY", json.dumps(self.state["seen"]))   # 비밀 키는 보내지 않는다
 
     def test_enroll_pending_and_refusals(self):
         self.state["approval"] = True

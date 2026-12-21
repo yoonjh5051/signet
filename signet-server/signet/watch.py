@@ -54,9 +54,11 @@ def main():
         if not os.path.isdir(mirror):
             c.run(["git", "init", "-q", "--bare", mirror], env=env)
         if repo not in fetched:
+            # 배포할 브랜치만 받는다(이 저장소를 쓰는 스택들의 브랜치). 다른 브랜치까지 받을 까닭이 없다.
+            heads = sorted({s["branch"] for s in cfg["stacks"].values() if s["repo"] == repo})
             rc, out, err = c.run(
-                ["git", "-C", mirror, "fetch", "-q", "--no-tags", "--prune", url,
-                 "+refs/heads/*:refs/heads/*"], env=env, timeout=600)
+                ["git", "-C", mirror, "fetch", "-q", "--no-tags", "--prune", url]
+                + [f"+refs/heads/{b}:refs/heads/{b}" for b in heads], env=env, timeout=600)
             if rc != 0:
                 print(f"[{name}] 가져오기 실패: {err.strip()[:200]}", file=sys.stderr)
                 rc_all = 1

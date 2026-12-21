@@ -161,7 +161,7 @@ class DeployTest(unittest.TestCase):
         self.addCleanup(setattr, deploy, "run_script", deploy.run_script)
         ran = []
         deploy.run_script = lambda *x, **k: (ran.append(1), (True, None))[1]
-        deploy.compose_config = lambda name, st: ({"services": {"web": {"privileged": True}}}, None)
+        deploy.compose_config = lambda name, st: ({"name": "s", "services": {"web": {"privileged": True}}}, None)
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("failed", "정책 검사"))
         self.assertIn("privileged", d["reason"])
@@ -173,7 +173,7 @@ class DeployTest(unittest.TestCase):
         deploy.compose_config = lambda name, st: (None, "yaml: line 3: did not find expected key")
         self.assertEqual(self.tick()["failed_step"], "정책 검사")
         # [deploy] 에 적은 서비스가 검사한 설정에 없으면 올리지 않는다(프로필로 숨긴 서비스를 run 으로 올리는 길)
-        deploy.compose_config = lambda name, st: ({"services": {"web": {}}}, None)
+        deploy.compose_config = lambda name, st: ({"name": "s", "services": {"web": {}}}, None)
         self.commit({"a.txt": "5", "signet.config.toml": '[deploy]\nbefore = [{ service = "hidden", run = "sh" }]\n'})
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"], ran), ("failed", "정책 검사", [1]))
@@ -194,15 +194,48 @@ class DeployTest(unittest.TestCase):
         def fake(cmd, **kw):
             calls.append((cmd, kw.get("env")))
             raw = {"services": {"web": {"image": "x", "env_file": [{"path": "/srv/other/.env"}]}}}
-            if "--no-env-resolution" in cmd:
-                return 0, json.dumps(raw), ""
-            return 0, json.dumps({"services": {"web": {"image": "x"}}}), ""
+            return 0, json.dumps(raw), ""
         c.run = fake
         cfg, err = deploy.compose_config("s", self.st)
         self.assertEqual((err, cfg["services"]["web"]["env_file"]), (None, [{"path": "/srv/other/.env"}]))
+        # 한 번만 읽는다(검사한 것과 남겨 두는 것이 같은 출력이어야 한다)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--no-env-resolution", calls[0][0])
+        self.assertEqual(json.loads(cfg[deploy.RAW])["services"]["web"]["env_file"], [{"path": "/srv/other/.env"}])
         self.assertTrue(all(cmd[:4] == ["docker", "compose", "--profile", "*"] and e == env for cmd, e in calls))
-        c.run = lambda cmd, **kw: (1, "", "unknown flag") if "--no-env-resolution" in cmd else (0, '{"services": {}}', "")
+        c.run = lambda cmd, **kw: ((1, "", "unknown flag: --no-env-resolution") if "--no-env-resolution" in cmd
+                                   else (0, '{"services": {}}', ""))
         self.assertTrue(deploy.compose_config("s", self.st)[0][deploy.ENV_FILE_UNSEEN])   # 옛 compose: 못 봤다고 남긴다
+
+    def test_project_name_must_be_its_own(self):
+        """compose 프로젝트 이름은 다른 스택의 것이나 signet 밖에서 쓰는 이름이면 받지 않는다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        ps = []
+        c.run = lambda cmd, **kw: (0, "\n".join(ps), "")
+        dd = os.path.realpath(self.st["deploy_dir"])
+        self.assertIsNone(deploy.project_conflict("s", self.st, "s"))
+        for bad in ("", "Bad Name", "-x", "a" * 300, None):
+            self.assertIn("쓸 수 없음", deploy.project_conflict("s", self.st, bad))
+        deploy.keep_checked("t", json.dumps({"name": "shop"}))                  # 스택 t 가 shop 을 쓴다
+        self.assertIn("스택 t", deploy.project_conflict("s", self.st, "shop"))
+        ps.append(f"{deploy.checked_path('s')}\t/somewhere")                     # 이 스택의 검사 파일로 올린 것
+        ps.append(f"/old/docker-compose.yml\t{dd}")                              # 예전처럼 배포 폴더에서 올린 것
+        self.assertIsNone(deploy.project_conflict("s", self.st, "s"))
+        ps.append("/srv/other/compose.yml\t/srv/other")                          # signet 밖의 compose 프로젝트
+        self.assertIn("밖의 컨테이너", deploy.project_conflict("s", self.st, "s"))
+        c.run = lambda cmd, **kw: (1, "", "daemon down")
+        self.assertIn("docker ps 실패", deploy.project_conflict("s", self.st, "s"))
+
+    def test_log_is_capped(self):
+        deploy.Log.LIMIT = 4096
+        self.addCleanup(setattr, deploy.Log, "LIMIT", 16 << 20)
+        log = deploy.Log("big")
+        for i in range(500):
+            log.w("x" * 50)
+        log.close()
+        text = open(f"{c.STATE}/deploy-logs/big.log").read()
+        self.assertLess(len(text.encode()), 4096 + 200)
+        self.assertEqual(text.count("기록이"), 1)
 
     def test_log_masks_env_values(self):
         open(f"{self.d}/dest/.env", "w").write("# c\nTOKEN='s3cr3t-value-123'\nSHORT=abc\nURL=postgres://u:pw@db/x\n")

@@ -37,6 +37,7 @@ Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않�
 막지 않는 것: 다른 스택의 볼륨·네트워크를 external 로 붙이는 것, 다른 스택이 쓰는 이미지 이름으로
 빌드하는 것. 스택끼리 서로 믿지 못하는 서버라면 스택을 다른 서버로 나눈다.
 """
+import ipaddress
 import os
 
 HOST_KEYS = ("network_mode", "pid", "ipc", "userns_mode", "cgroup", "uts")
@@ -48,16 +49,20 @@ SERVICE_PLAIN = frozenset((
     "cpu_count", "cpu_percent", "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime", "cpu_shares",
     "cpus", "cpuset", "depends_on", "develop", "dns", "dns_opt", "dns_search", "domainname", "entrypoint",
     "environment", "expose", "extra_hosts", "group_add", "healthcheck", "hostname", "image", "init",
-    "isolation", "labels", "links", "log_driver", "log_opt", "logging", "mac_address", "mem_limit", "mem_reservation", "mem_swappiness",
-    "memswap_limit", "oom_kill_disable", "oom_score_adj", "pids_limit", "platform", "ports", "profiles",
-    "pull_policy", "pull_refresh_after", "read_only", "restart", "scale", "secrets", "shm_size", "stdin_open",
+    "isolation", "labels", "links", "mac_address", "mem_limit", "mem_reservation", "mem_swappiness",
+    "memswap_limit", "pids_limit", "platform", "profiles",
+    "pull_policy", "pull_refresh_after", "read_only", "restart", "secrets", "shm_size", "stdin_open",
     "stop_grace_period", "stop_signal", "storage_opt", "sysctls", "tmpfs", "tty", "ulimits", "user",
     "working_dir"))
 # 아래 violations 가 값을 보고 판단하는 항목
 SERVICE_CHECKED = frozenset(HOST_KEYS + (
     "build", "cap_add", "cgroup_parent", "deploy", "device_cgroup_rules", "devices", "env_file",
     "external_links", "gpus", "label_file", "networks", "post_start", "pre_stop", "privileged", "provider",
-    "runtime", "security_opt", "use_api_socket", "volumes", "volumes_from"))
+    "runtime", "security_opt", "use_api_socket", "volumes", "volumes_from",
+    "ports", "oom_kill_disable", "oom_score_adj", "scale", "logging", "log_driver", "log_opt"))
+MAX_REPLICAS = 20           # scale, deploy.replicas 의 상한(컨테이너 수백 개로 서버를 멈추지 못하게)
+LOG_DRIVERS = (None, "", "json-file", "local", "none", "journald")    # 호스트 밖 주소로 보내지 않는 것
+LOG_ADDRESS_OPTS = ("syslog-address", "fluentd-address", "gelf-address", "splunk-url", "awslogs-endpoint")
 BUILD_KEYS = frozenset((
     "context", "dockerfile", "dockerfile_inline", "args", "ssh", "cache_from", "cache_to", "additional_contexts",
     "entitlements", "extra_hosts", "isolation", "labels", "network", "no_cache", "platforms", "privileged",
@@ -87,6 +92,19 @@ def _inside(path, roots):
     return False
 
 
+def _private_ip(v):
+    """포트를 여는 주소가 이 호스트 안이나 사설망의 한 주소인가. 비었거나 모든 주소(0.0.0.0, ::, ::0,
+    ::ffff:0.0.0.0 …)이거나 공인 주소이거나 읽을 수 없으면 False."""
+    if not isinstance(v, str) or not v.strip():
+        return False
+    try:
+        ip = ipaddress.ip_address(v.strip().strip("[]"))
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return not ip.is_unspecified and (ip.is_loopback or ip.is_private) and not ip.is_multicast
+
+
 def _list(v):
     """허락 목록의 값들(문자열). 포트처럼 숫자로 적은 것도 문자열로 읽는다."""
     if not isinstance(v, list):
@@ -109,7 +127,7 @@ def _unknown(where, d, known):
 
 def read_allow(st):
     a = st.get("allow") if isinstance(st.get("allow"), dict) else {}
-    return {k: _list(a.get(k)) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports")}
+    return {k: _list(a.get(k)) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks")}
 
 
 def suggest(found, allow=None):
@@ -118,11 +136,12 @@ def suggest(found, allow=None):
     허락할 수 없는 것(빌드 컨텍스트 등)은 들어가지 않는다. allow 를 주면 이미 허락한 것에 더한 전체를 돌려준다.
     """
     import re
-    need = {k: list((allow or {}).get(k) or []) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports")}
+    need = {k: list((allow or {}).get(k) or []) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks")}
     pats = (("binds", r"^.*?: 호스트 경로 (\S+) \("), ("cap_add", r"^.*?: cap_add (\S+) — "),
             ("devices", r"^.*?: device (\S+) — "), ("security_opt", r"^.*?: security_opt (\S+) — "),
             ("privileged", r"^([^:]+): .* allow\.privileged$"), ("host", r"^([^:]+): .* allow\.host$"),
-            ("ports", r"^.*?: 포트 (\S+) 를 모든 주소에 연다"))
+            ("ports", r"^.*?: 포트 (\S+) 를 모든 주소에 연다"),
+            ("networks", r"^.*?: 바깥 네트워크 (\S+) — "))
     for line in found:
         for key, pat in pats:
             m = re.match(pat, line)
@@ -167,7 +186,12 @@ def violations(cfg, deploy_dir, allow):
     binds_ok = [b for b in allow["binds"] if b.startswith("/")]
     caps = {x.upper().removeprefix("CAP_") for x in allow["cap_add"]}
 
+    used = []        # 배포 폴더 안에서 docker·compose 가 올릴 때 다시 읽는 경로: (누가, 무엇, 경로)
+    rw = []          # 쓰기로 물리는 바인드의 원본(배포 폴더 안)
+
     def host_path(svc, what, src):
+        if isinstance(src, str) and src.startswith("/"):
+            used.append((svc, what, src))
         if not isinstance(src, str) or not src.startswith("/"):
             out.append(f"{svc}: {what} 의 경로를 알 수 없음")
         elif not _inside(src, [dd]) and not _inside(src, binds_ok):
@@ -194,10 +218,23 @@ def violations(cfg, deploy_dir, allow):
             if not isinstance(p, dict):
                 out.append(f"{name}: ports 형식 오류")
                 continue
-            if str(p.get("host_ip") or "") in ("", "0.0.0.0", "::", "[::]"):
+            if not _private_ip(p.get("host_ip")):
                 pub = str(p.get("published") or p.get("target") or "?")
                 if pub not in allow["ports"] and "*" not in allow["ports"]:
                     out.append(f"{name}: 포트 {pub} 를 모든 주소에 연다 — 주소를 정하거나(127.0.0.1:{pub}:…) 허락하려면 allow.ports")
+        # 호스트가 메모리에 몰릴 때 호스트 프로세스(sshd 등)보다 오래 살아남게 하는 설정
+        if (isinstance(svc.get("oom_score_adj"), int) and svc["oom_score_adj"] < 0 or svc.get("oom_kill_disable")) \
+                and name not in allow["privileged"]:
+            out.append(f"{name}: oom_score_adj 음수·oom_kill_disable — 허락하려면 allow.privileged")
+        reps = [svc.get("scale"), (svc.get("deploy") or {}).get("replicas") if isinstance(svc.get("deploy"), dict) else None]
+        if any(isinstance(r, int) and r > MAX_REPLICAS for r in reps):
+            out.append(f"{name}: 컨테이너 수가 {MAX_REPLICAS} 개를 넘는다 (scale·deploy.replicas)")
+        lg = svc.get("logging") if isinstance(svc.get("logging"), dict) else {}
+        drv = lg.get("driver", svc.get("log_driver"))
+        opts = lg.get("options") if isinstance(lg.get("options"), dict) else (svc.get("log_opt") or {})
+        if drv not in LOG_DRIVERS or (isinstance(opts, dict) and any(k in opts for k in LOG_ADDRESS_OPTS)):
+            if name not in allow["host"]:
+                out.append(f"{name}: 로그 드라이버 {drv} (docker 가 호스트에서 다른 곳으로 보낸다) — 허락하려면 allow.host")
         if svc.get("use_api_socket") and name not in allow["privileged"]:
             out.append(f"{name}: use_api_socket (docker 소켓을 내준다) — 허락하려면 allow.privileged")
         for hook in ("post_start", "pre_stop"):
@@ -221,6 +258,13 @@ def violations(cfg, deploy_dir, allow):
                         and name not in allow["privileged"]:
                     out.append(f"{name}: deploy.resources 의 devices (gpu 등 호스트 장치) — 허락하려면 allow.privileged")
         sn = svc.get("networks")
+        # 서버에서 만든 바깥 네트워크에 붙는 것은 허락한 것만. 그 네트워크의 다른 컨테이너(docker 소켓 프록시,
+        # 다른 스택의 DB 등)에 닿기 때문이다.
+        for n in sorted(set(sn) if isinstance(sn, (dict, list)) else {"default"}):
+            net = nets.get(n) if isinstance(nets.get(n), dict) else {}
+            ext = net.get("name") or n
+            if net.get("external") and n not in host_nets and ext not in allow["networks"]:
+                out.append(f"{name}: 바깥 네트워크 {ext} — 허락하려면 allow.networks")
         for n in sorted((set(sn) if isinstance(sn, (dict, list)) else {"default"}) & host_nets):
             if name not in allow["host"]:
                 out.append(f"{name}: 네트워크 {n} 은 호스트의 네트워크 — 허락하려면 allow.host")
@@ -252,6 +296,8 @@ def violations(cfg, deploy_dir, allow):
                 out.append(f"{name}: volumes 형식 오류")
             elif vol.get("type") == "bind":
                 host_path(name, f"→ {vol.get('target')}", vol.get("source"))
+                if not vol.get("read_only") and isinstance(vol.get("source"), str) and _inside(vol["source"], [dd]):
+                    rw.append((name, vol["source"]))
             elif vol.get("type") not in MOUNT_TYPES:
                 out.append(f"{name}: 마운트 종류 {vol.get('type')}")
         for key in ("env_file", "label_file"):       # 다른 스택의 .env 같은 호스트 파일을 읽어 들인다
@@ -263,15 +309,20 @@ def violations(cfg, deploy_dir, allow):
         if isinstance(b, dict):
             out += _unknown(f"{name}: build", b, BUILD_KEYS)
             ctx = _local_path(b.get("context") or ".", dd)
+            if ctx is not None:
+                used.append((name, "빌드 context", ctx))
             if ctx is not None and not _inside(ctx, [dd]):
                 out.append(f"{name}: 빌드 context 가 배포 폴더 밖 ({ctx})")
             for k, v in (b.get("additional_contexts") or {}).items():
                 p = _local_path(v, dd)
+                if p is not None:
+                    used.append((name, f"빌드 additional_contexts.{k}", p))
                 if p is not None and not _inside(p, [dd]):
                     out.append(f"{name}: 빌드 additional_contexts.{k} 가 배포 폴더 밖 ({p})")
             df = b.get("dockerfile")
             if isinstance(df, str) and df and ctx is not None:      # 원격 컨텍스트의 Dockerfile 은 그 안에 있다
                 p = df if df.startswith("/") else os.path.join(ctx, df)
+                used.append((name, "빌드 dockerfile", p))
                 if not _inside(p, [dd]):
                     out.append(f"{name}: 빌드 dockerfile 이 배포 폴더 밖 ({p})")
             for key in ("cache_from", "cache_to"):
@@ -300,6 +351,14 @@ def violations(cfg, deploy_dir, allow):
             out += _unknown(f"{kind}.{key}", item, FILE_KEYS)
             if isinstance(item, dict) and item.get("file"):
                 host_path(f"{kind}.{key}", "file", item["file"])
+    # 쓰기로 물린 폴더 아래의 경로: 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면, 다음에 docker 가 그 경로를
+    # 읽을 때(재시작, 다음 배포의 빌드) 호스트의 다른 곳을 읽는다. 검사는 지금의 경로만 보므로 미리 막는다.
+    for who, src in rw:
+        top = os.path.realpath(src).rstrip("/") + "/"
+        for svc, what, p in used:
+            rp = os.path.realpath(p)
+            if rp.startswith(top):
+                out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 물고 있는 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
     for nname, net in nets.items():
         if not isinstance(net, dict) or net.get("external"):
             continue                                 # 바깥 네트워크는 서버에서 만든 것이다(host 는 위에서 봤다)

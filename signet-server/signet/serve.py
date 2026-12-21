@@ -177,15 +177,6 @@ def reset_needs_signature(name, acc):
     return False
 
 
-def name_taken(name):
-    """그 이름의 서명 키가 이미 허용돼 있는가. 그런 등록은 늘 승인을 기다린다(판단은 root 부품이 한다)."""
-    try:
-        with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
-            return any(ln.split()[:1] == [name] for ln in f if ln.strip() and not ln.lstrip().startswith("#"))
-    except OSError:
-        return False
-
-
 def any_signer():
     """허용했거나 폐기한 서명 키가 하나라도 있는가(그러면 첫 키가 아니다). 판단은 root 부품이 한다.
     여기서는 앱에 미리 알려 주려고 본다."""
@@ -523,6 +514,14 @@ class H(BaseHTTPRequestHandler):
         mac = self.device_mac(name, acc[name], int(m.group(2)))
         return bool(mac) and hmac.compare_digest(mac, m.group(3))
 
+    def count_fail(self, kind, account, ip, keys):
+        """틀린 시도를 세고, 쌓이면 로그인 실패와 같이 알린다."""
+        note_fail(*keys)
+        with _lock:
+            n = max(len(_fails.get(k, [])) for k in keys)
+        if n >= REPORT_AT:
+            report(kind, account, ip, n)
+
     def recheck(self, acc, name, password):
         """세션을 가진 사람에게 현재 비밀번호를 다시 묻는다. 틀린 시도는 로그인과 같은 표에 센다
         (훔친 세션으로 비밀번호를 맞혀 보는 길이 되지 않게). 통과하면 True, 아니면 응답을 보내고 False."""
@@ -532,7 +531,7 @@ class H(BaseHTTPRequestHandler):
             return False
         if accounts.check_password(acc, name, password):
             return True
-        note_fail(*keys)
+        self.count_fail("login", name, self.peer(), keys)
         time.sleep(1)
         self.send(403, {"error": "invalid_credentials"})
         return False
@@ -546,7 +545,8 @@ class H(BaseHTTPRequestHandler):
         # 이미 등록한 기기(조회 토큰을 붙인 요청)는 계정 단위 제한에 걸리지 않는다. 남이 틀린 비밀번호를
         # 계속 보내 계정을 잠가도 주인의 기기는 로그인된다. 주소 단위 제한은 그대로 받는다.
         # 앱은 로그인할 때 자기 조회 토큰을 Authorization: Bearer sgt_… 로 같이 보낸다.
-        if self.headers.get("Authorization", "").startswith("Bearer sgt_") and self.authed():
+        if (self.headers.get("Authorization", "").startswith("Bearer sgt_") and self.authed()
+                and self.token_account == name):          # 그 계정이 등록한 기기의 토큰일 때만
             keys = keys[:1]
         if throttled(*keys):
             self.send_response(429)
@@ -653,6 +653,9 @@ class H(BaseHTTPRequestHandler):
             with _lock:
                 for k in [k for k, v in _web.items() if v[0] <= now]:
                     del _web[k]
+                mine = [k for k, v in _web.items() if v[1] == got[0]]      # 한 계정은 표의 일부만 쓴다(C3 과 같다)
+                while mine and (len(mine) >= max(2, LIMITS["web_sessions"] // 4) or len(_web) >= LIMITS["web_sessions"]):
+                    del _web[mine.pop(0)]
                 while len(_web) >= LIMITS["web_sessions"]:
                     del _web[next(iter(_web))]
                 _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1])
@@ -715,7 +718,7 @@ class H(BaseHTTPRequestHandler):
                 self.extra_headers = [("Retry-After", str(FAIL_WINDOW))]
                 return self.send(429, {"error": "rate_limited"})
             if not accounts.check_password(acc, name, b.get("password")):
-                note_fail(*keys)
+                self.count_fail("login", name if name in acc else "", ip, keys)
                 return self.send(401, {"error": "invalid_credentials"})
             if not accounts.can(accounts.role_of(acc.get(name)), "signer"):
                 return self.send(403, {"error": "forbidden"})
@@ -727,7 +730,9 @@ class H(BaseHTTPRequestHandler):
                      or any(x.get("principal") == text("name") for x in sg.get("signers", [])))
             return self.send(200, {"name": text("name"), "in_use": taken,
                                    "pending": any(x.get("principal") == text("name") for x in sg.get("pending", [])),
-                                   "same_key": bool(m and key_allowed(m.group(2)))})
+                                   "same_key": bool(m and key_allowed(m.group(2))),
+                                   # 이미 허용된 키로 토큰을 다시 받을 때 서명할 서버 식별자(로그인을 한 번 더 하지 않게)
+                                   "server_id": c.server_id()})
 
         if path == "/signers":
             got = self.login(acc, b)
@@ -742,6 +747,14 @@ class H(BaseHTTPRequestHandler):
             m = KEY_RE.match(" ".join(text("public_key").split()[:2]))
             if not m:
                 return self.send(400, {"error": "invalid_key"})
+            # 이미 허용된 키로 토큰을 다시 받으려면 그 키로 서명한 승인(token_renew)을 붙인다(키를 가졌다는 증명)
+            ap = b.get("approval")
+            renew = None
+            if key_allowed(m.group(2)):
+                if not (isinstance(ap, dict) and isinstance(ap.get("payload"), str) and isinstance(ap.get("signature"), str)
+                        and 0 < len(ap["payload"]) <= 1000 and 0 < len(ap["signature"]) <= 4000):
+                    return self.send(400, {"error": "signature_required"})
+                renew = {"payload": ap["payload"], "signature": ap["signature"]}
             try:
                 blob = base64.b64decode(m.group(2), validate=True)
             except ValueError:
@@ -751,7 +764,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 drop({"principal": text("name"), "key_type": m.group(1), "key": m.group(2),
                       "fingerprint": fp, "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
-                      "ip": ip, "otp": got[1], "account": got[0], "at": at})
+                      "ip": ip, "otp": got[1], "account": got[0], "at": at, **({"approval": renew} if renew else {})})
             except OSError:
                 return self.send(500, {"error": "unavailable"})
             res = {"status": "accepted", "principal": text("name"), "fingerprint": fp, "token": token}
@@ -759,8 +772,7 @@ class H(BaseHTTPRequestHandler):
             # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
             if not key_allowed(m.group(2)):
                 first = not any_signer() and accounts.role_of(acc.get(got[0])) == "admin"    # 첫 키는 승인 없이 등록된다
-                if (not first and accounts.signer_wait(got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"])) \
-                        or name_taken(text("name")):
+                if not first:                   # 그 밖의 새 키는 이미 허용된 키의 서명 승인을 기다린다
                     res["approval"] = "pending"
                 # 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀐다(앱이 미리 알린다).
                 if any(d == text("name") for d, _ in tokens().values()):
@@ -914,16 +926,18 @@ class H(BaseHTTPRequestHandler):
                         isinstance(x, str) and REPO_RE.match(x) for x in rp)):
                     return self.send(400, {"error": "invalid_repo"})
                 req["repos"] = rp
-            if op in ("passwd", "clear_otp") and reset_needs_signature(name, acc):
-                # 다른 admin 이나 배포 승인자의 비밀번호·OTP 를 바꾸면 그 사람으로 로그인해 그 사람의 일을 할 수 있다
+            # 서명이 필요한 일: 계정 만들기(발급), admin 으로 올리기, 다른 admin·배포 승인자의 비밀번호·OTP 바꾸기.
+            # 승인은 그 일 하나에 묶이고(명세 6.14), 비밀번호는 앱이 계산한 scrypt 기록(pw)의 해시까지 묶는다.
+            if (op == "add" or (op == "role" and text("role") == "admin")
+                    or (op in ("passwd", "clear_otp") and reset_needs_signature(name, acc))):
                 req["approval"] = approval()
                 if not req["approval"]:
                     return self.send(400, {"error": "signature_required"})
             if op in ("add", "passwd"):
-                rec = pw(text("password"))
+                rec = b.get("pw") if accounts.valid_pw_record(b.get("pw")) else pw(text("password"))
                 if not rec:
                     return self.send(400, {"error": "weak_password"})
-                req["pw"] = rec
+                req["pw"] = {k: rec[k] for k in ("salt", "hash", "n", "r", "p")}
         elif path == "/manage/github":
             op = text("op")
             if op == "token":
@@ -943,6 +957,9 @@ class H(BaseHTTPRequestHandler):
         elif path == "/manage/settings":              # 사이트 설정: 키 등록 승인, OTP 필수
             if text("key") not in ("signer_approval", "require_otp") or not isinstance(b.get("value"), bool):
                 return self.send(400, {"error": "bad_request"})
+            if text("key") == "signer_approval":       # 새 키는 늘 서명 승인으로 넣는다(0.13). 끌 수 없다
+                return self.send(400 if b["value"] is False else 200,
+                                 {"error": "fixed"} if b["value"] is False else {"status": "ok"})
             req.update(op="setting", key=text("key"), value=b["value"])
             if b["value"] is False:                # 끄는 것(느슨하게 바꾸는 것)은 서명한 승인이 필요하다
                 req["approval"] = approval()
@@ -1016,7 +1033,7 @@ class H(BaseHTTPRequestHandler):
                      "created_at": r.get("created_at") if isinstance(r, dict) else None, "me": n == who[0]}
                     for n, r in sorted(accounts.load().items())], "max": LIMITS["accounts"]})
             if path == "/manage/settings":
-                return self.send(200, {"signer_approval": accounts.settings(c.ETC)["signer_requires"] == "approve",
+                return self.send(200, {"signer_approval": True,
                                        "require_otp": need})
             return self.send(404, {"error": "not_found"})
         # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
@@ -1141,13 +1158,13 @@ class H(BaseHTTPRequestHandler):
         evs, cursor, done = fresh()
         if not done and wait and _waiting.acquire(blocking=False):
             try:
-                seen = mtime("events.jsonl")
+                stamp = mtime("events.jsonl")         # seen(보이는 스택)과 이름이 겹치지 않게
                 end = time.monotonic() + wait
                 while time.monotonic() < end:
                     time.sleep(1)
                     m = mtime("events.jsonl")
-                    if m != seen:
-                        seen = m
+                    if m != stamp:
+                        stamp = m
                         evs, cursor, done = fresh()
                         if done:
                             break
@@ -1187,10 +1204,35 @@ def main():
     host, _, port = listen.rpartition(":")
     host = os.environ.get("SIGNET_OPS_HOST", host)
     port = int(os.environ.get("SIGNET_OPS_PORT", port))
-    srv = ThreadingHTTPServer((host, port), H)
+    srv = Bounded((host, port), H)
     srv.daemon_threads = True
     print(f"signet-ops 대기 중: {host}:{port}", file=sys.stderr)
     srv.serve_forever()
+
+
+class Bounded(ThreadingHTTPServer):
+    """동시에 붙드는 연결 수에 상한을 둔다. 넘으면 바로 닫는다(느린 연결을 많이 열어 스레드를 쌓지 못하게)."""
+    MAX = 64
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.slots = threading.BoundedSemaphore(self.MAX)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 if __name__ == "__main__":

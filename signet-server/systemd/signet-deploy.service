@@ -15,3 +15,6 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+# 서버 스크립트를 돌리는 스택이 있어 권한은 더 줄이지 않는다. 새 권한을 얻는 길(setuid)만 막는다.
+NoNewPrivileges=yes
+LockPersonality=yes

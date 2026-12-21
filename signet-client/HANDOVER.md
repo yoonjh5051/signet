@@ -2,6 +2,19 @@
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(올리지 않는 파일)에 있다. 없으면 `.signet.env.example` 을 복사해 채운다.
 
+## 0-D. 서버 0.13: 발급은 서명으로만 (2026-12-21 밤, 사용자 결정) — 앱 할 일
+
+사용자 결정: "첫 관리 계정은 서버 명령으로 만들고, 앱에서는 첫 인증서 말고는 발급을 전부 서명으로 한다." 서버 쪽은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-B 절, 형식은 명세(`docs/ops-api-spec.md`) 5절과 6.14. 0-C 의 `account_reset` 은 target 이 바뀌었으니 아래를 따른다.
+
+- **계정 만들기.** `POST /manage/accounts {"op": "add", "name", "role", "pw", "approval"}`. 역할은 꼭 고르게 한다(기본값을 두지 않는다). 비밀번호는 앱이 scrypt 로 계산해 `pw` 로 보낸다(NFC UTF-8, 소금 16바이트 무작위를 소문자 16진으로, `n=32768 r=8 p=1`, 결과 32바이트를 소문자 16진으로). 10자 미만은 앱이 먼저 막는다(서버는 해시만 받아 길이를 모른다). 승인은 `account_add`, target `<이름>:<역할>:<hash 앞 16자>`.
+- **admin 으로 올리기.** `{"op": "role", "name", "role": "admin", "approval"}`, 승인 `account_admin`, target 그 이름. 다른 역할로 바꾸는 것은 전처럼 서명 없이.
+- **남의 재설정.** 대상이 admin 이거나 승인자면: 비밀번호는 `pw` 를 계산해 `{"op": "passwd", "name", "pw", "approval"}`, 승인 `account_reset`, target `passwd:<이름>:<hash 앞 16자>`. OTP 지우기는 target `clear_otp:<이름>`.
+- **토큰 다시 받기.** 이 PC 의 키가 이미 허용돼 있으면 `POST /signers` 에 `approval` 을 붙인다: action `token_renew`, target 그 키의 지문, **이 키로** 서명. `server_id` 는 `/signers/check` 응답에 있다(로그인을 한 번 더 하면 OTP 코드를 또 써야 해서 거기에 실었다). 없으면 `400 signature_required`. 기기 이름은 그 키가 허용된 이름이어야 한다(`/signers/check` 의 `same_key` 로 안다).
+- **새 키는 늘 대기.** 첫 키가 아니면 `"approval": "pending"` 이 늘 온다. "관리자의 승인을 기다립니다"를 기본 안내로 둔다. 0-C 의 "같은 이름의 키" 문구는 이 안내에 합친다.
+- **설정 화면.** "서명 키 등록 시 관리자 승인" 스위치를 뺀다(`signer_approval` 은 늘 `true`, 끄면 `400 fixed`). OTP 필수만 남는다.
+- **새 사건 `requests_flood`**(critical, admin 만): "요청 거부가 쏟아짐". 누가 창구로 요청을 쏟고 있다는 뜻이라 사건 목록을 열어 보게 한다.
+- 서명 승인을 만드는 코드는 `owner_add` 와 같은 길(`src/app/manage.rs`)을 쓴다. 이 PC 의 키가 아직 허용되지 않았으면 위 일들은 할 수 없다고 미리 알린다.
+
 ## 0-C. 서버 0.13 점검 수정에 맞출 것 (2026-12-21 밤) — 앱 할 일
 
 서버가 과한 동작 점검(A1~C13)을 고치면서 앱이 받는 것이 조금 바뀌었다. 자세한 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절과 명세(`docs/ops-api-spec.md` 3.1, 3.4, 6.2, 6.14).

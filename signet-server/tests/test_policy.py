@@ -82,6 +82,48 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(self.check(svc, {"ports": [8080, "53"]}), [])
         self.assertEqual(self.check(svc, {"ports": ["*"]}), [])
 
+    def test_port_address_spellings(self):
+        """모든 주소를 뜻하는 표기는 다 같이 본다. 루프백·사설 주소만 허락 없이 받는다."""
+        for ip in ("", "0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0", "[::]", "8.8.8.8", "localhost", "x"):
+            svc = {"web": {"image": "x", "ports": [{"target": 80, "published": "80", "host_ip": ip}]}}
+            self.assertEqual(len(self.check(svc)), 1, ip)
+        for ip in ("127.0.0.1", "::1", "10.1.2.3", "172.28.0.1", "192.168.0.5", "fd00::1"):
+            svc = {"web": {"image": "x", "ports": [{"target": 80, "published": "80", "host_ip": ip}]}}
+            self.assertEqual(self.check(svc), [], ip)
+
+    def test_resource_and_logging_limits(self):
+        """OOM 을 피하는 설정·많은 복제·바깥으로 보내는 로그 드라이버는 허락을 받는다."""
+        cases = {"oom_score_adj": ({"oom_score_adj": -500}, "privileged"),
+                 "oom_kill_disable": ({"oom_kill_disable": True}, "privileged"),
+                 "syslog": ({"logging": {"driver": "syslog"}}, "host"),
+                 "gelf 주소": ({"logging": {"driver": "json-file", "options": {"gelf-address": "udp://1.2.3.4"}}}, "host")}
+        for label, (extra, key) in cases.items():
+            svc = {"web": dict({"image": "x"}, **extra)}
+            self.assertEqual(len(self.check(svc)), 1, label)
+            self.assertEqual(self.check(svc, {key: ["web"]}), [], label)
+        for extra in ({"oom_score_adj": 300}, {"logging": {"driver": "json-file", "options": {"max-size": "10m"}}},
+                      {"logging": {"driver": "local"}}, {"scale": 3}, {"deploy": {"replicas": 20}}):
+            self.assertEqual(self.check({"web": dict({"image": "x"}, **extra)}), [], extra)
+        for extra in ({"scale": 21}, {"deploy": {"replicas": 500}}):              # 허락으로도 넘지 못한다
+            self.assertEqual(len(self.check({"web": dict({"image": "x"}, **extra)}, {"privileged": ["web"]})), 1, extra)
+
+    def test_paths_under_a_writable_bind(self):
+        """쓰기로 물린 배포 폴더 아래의 경로를 다른 곳(빌드, env_file 이 아닌 바인드)에서 쓰면 거부한다."""
+        dd = self.dd
+        os.makedirs(f"{dd}/data/conf")
+        w = {"type": "bind", "source": f"{dd}/data", "target": "/data"}
+        r = {"type": "bind", "source": f"{dd}/data/conf", "target": "/conf", "read_only": True}
+        got = self.check({"a": {"image": "x", "volumes": [w]}, "b": {"image": "x", "volumes": [r]}})
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("쓰기로 물고", got[0])
+        got = self.check({"a": {"image": "x", "volumes": [w]}, "b": {"build": {"context": f"{dd}/data/conf"}}})
+        self.assertEqual(len(got), 1, got)
+        ro = dict(w, read_only=True)                                               # 읽기 전용으로 물면 된다
+        self.assertEqual(self.check({"a": {"image": "x", "volumes": [ro]}, "b": {"image": "x", "volumes": [r]}}), [])
+        os.makedirs(f"{dd}/data2")                                                 # 이름만 비슷한 옆 폴더는 상관없다
+        r2 = dict(r, source=f"{dd}/data2")
+        self.assertEqual(self.check({"a": {"image": "x", "volumes": [w]}, "b": {"image": "x", "volumes": [r2]}}), [])
+
     def test_allow_list(self):
         svc = {"x": {"privileged": True, "pid": "host", "cap_add": ["NET_ADMIN", "CAP_NET_RAW"],
                      "devices": [{"source": "/dev/dri/card0"}], "security_opt": ["apparmor:unconfined"],
@@ -116,8 +158,11 @@ class PolicyTest(unittest.TestCase):
         ok = {"x": {"build": {"context": dd, "ssh": ["default"], "secrets": [{"source": "s"}]},
                     "env_file": [{"path": f"{dd}/app.env"}, "local.env"], "networks": {"front": None},
                     "post_start": [{"command": ["sh"]}], "security_opt": ["no-new-privileges"]}}
-        self.assertEqual(self.check(ok, secrets={"s": {"file": f"{dd}/s.txt"}},
+        self.assertEqual(self.check(ok, {"networks": ["proxy"]}, secrets={"s": {"file": f"{dd}/s.txt"}},
                                     networks={"front": {"external": True, "name": "proxy"}}), [])
+        # 바깥 네트워크는 허락한 것만(그 네트워크의 다른 컨테이너에 닿는다)
+        got = self.check(ok, secrets={"s": {"file": f"{dd}/s.txt"}}, networks={"front": {"external": True, "name": "proxy"}})
+        self.assertEqual((len(got), policy.suggest(got)), (1, {"networks": ["proxy"]}))
         allow = {"privileged": ["x"], "host": ["x"], "binds": ["/srv/other"]}
         for label in ("docker 소켓을 내주는 서비스", "훅의 privileged", "이름이 host 인 바깥 네트워크",
                       "다른 스택의 .env 를 읽는 env_file", "build.entitlements"):
