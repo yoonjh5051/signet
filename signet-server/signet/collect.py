@@ -264,9 +264,17 @@ def gh_probe():
 
 def notify_note():
     """알림 부품이 남긴 결과를 보고, 상태가 바뀌었을 때만 사건을 낸다(그 부품은 사건을 쓸 권한이 없다)."""
-    h = c.read_json(f"{c.VAR}/notify/health.json")
+    try:                     # signet-notify 가 쓰는 파일: 링크·FIFO 를 따라가지 않는다
+        h = json.loads(c.read_untrusted(f"{c.VAR}/notify/health.json", 65536))
+    except (OSError, ValueError):
+        h = None
     if not isinstance(h, dict) or not isinstance(h.get("ok"), bool):
         return None
+    # signet-notify 가 쓴 값이다. 모양을 맞추고 길이를 자른다(그 부품이 뚫려도 사건과 상태에 아무 글이나 넣지 못하게)
+    ts = lambda v: v if isinstance(v, str) and c.TS_RE.match(v) else None      # noqa: E731
+    err = h.get("error")
+    h = {"ok": h["ok"], "error": "".join(ch for ch in err if ch.isprintable())[:160] if isinstance(err, str) else None,
+         "last_sent_at": ts(h.get("last_sent_at")), "since": ts(h.get("since"))}
     was = c.cache_get("notify_ok", 10 ** 9)[0]
     if was is not None and was != h["ok"]:
         if h["ok"]:

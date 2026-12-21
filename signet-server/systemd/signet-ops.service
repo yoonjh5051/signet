@@ -1,7 +1,6 @@
 [Unit]
 Description=signet 창구 (조회, 계정이 있으면 등록 요청 접수)
 After=docker.service
-Wants=docker.service
 
 [Service]
 User=signet-ops

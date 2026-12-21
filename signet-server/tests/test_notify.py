@@ -99,6 +99,50 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(notify.main(), 0)
         self.assertEqual((len(self.got), open(f"{notify.DIR}/cursor").read().strip()), (1, "1000000"))
 
+    def test_readable_formats_leave_out_address_and_key(self):
+        """사람이 읽는 알림에는 요청한 주소와 키 지문을 싣지 않는다. json 에는 그대로 둔다. Slack 표기는 글자로 보낸다."""
+        ev = {"id": "000001", "severity": "critical", "type": "signer_pending", "title": "키 <!channel> 등록 요청",
+              "ip": "203.0.113.9", "fingerprint": "SHA256:" + "Q" * 43,
+              "detail": "203.0.113.9에서 pc1 키를 요청했습니다. 지문은 SHA256:" + "Q" * 43 + "입니다."}
+        for fmt in ("discord", "slack", "ntfy"):
+            body = notify.build(ev, {"name": "home", "format": fmt})[0].decode()
+            self.assertNotIn("203.0.113.9", body, fmt)
+            self.assertNotIn("Q" * 43, body, fmt)
+            self.assertIn("어떤 주소에서", body, fmt)
+        slack = json.loads(notify.build(ev, {"name": "home", "format": "slack"})[0])["text"]
+        self.assertIn("&lt;!channel&gt;", slack)
+        self.assertNotIn("<!channel>", slack)
+        raw = json.loads(notify.build(ev, {"name": "home", "format": "json"})[0])
+        self.assertEqual(raw["event"]["ip"], "203.0.113.9")
+
+    def test_critical_events_outlive_the_trim(self):
+        """사건 기록을 자를 때도 긴급 사건은 따로 남긴다."""
+        self.addCleanup(setattr, c, "EVENTS_KEEP", c.EVENTS_KEEP)
+        self.addCleanup(setattr, c, "EVENTS_CRITICAL_KEEP", c.EVENTS_CRITICAL_KEEP)
+        c.EVENTS_KEEP, c.EVENTS_CRITICAL_KEEP = 10, 2
+        for i in range(3):
+            c.emit("x", "critical", f"긴급 {i}", "")
+        for i in range(30):
+            c.emit("x", "info", f"보통 {i}", "")
+        titles = [json.loads(l)["title"] for l in open(c.EVENTS)]
+        self.assertEqual(titles[:2], ["긴급 1", "긴급 2"])
+        self.assertEqual(len(titles), 12)
+        self.assertEqual(titles[-1], "보통 29")
+
+    def test_health_values_are_cleaned(self):
+        """알림 부품이 남긴 상태 값은 모양을 맞춰 쓴다(그 부품이 뚫려도 사건에 아무 글이나 넣지 못하게)."""
+        from signet import collect
+        os.makedirs(notify.DIR, exist_ok=True)
+        with open(f"{notify.DIR}/health.json", "w") as f:
+            json.dump({"ok": False, "error": "x\n\u202e<b>" + "y" * 500, "last_sent_at": "어제", "since": "2026-01-02T03:04:05Z"}, f)
+        got = collect.notify_note()
+        self.assertEqual(got, {"ok": False, "last_sent_at": None, "since": "2026-01-02T03:04:05Z"})
+        ev = json.loads(open(c.EVENTS).readlines()[-1])
+        self.assertEqual(ev["type"], "notify_failed")
+        self.assertNotIn("\n", ev["detail"])
+        self.assertNotIn("\u202e", ev["detail"])
+        self.assertLess(len(ev["detail"]), 220)
+
     def test_batch_age_and_address(self):
         notify.main()
         for i in range(25):
@@ -108,10 +152,18 @@ class NotifyTest(unittest.TestCase):
         notify.main()
         self.assertEqual(len(self.got), 25)
         old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * 86400))
+        nxt = f"{int(json.loads(open(c.EVENTS).readlines()[-1])['id']) + 1:06d}"
         with open(c.EVENTS, "a") as f:
-            f.write(json.dumps({"id": "000999", "at": old, "severity": "critical", "type": "x", "title": "하루가 지난 사건"}) + "\n")
+            f.write(json.dumps({"id": nxt, "at": old, "severity": "critical", "type": "x", "title": "하루가 지난 사건"}) + "\n")
         notify.main()
         self.assertEqual(len(self.got), 25)
+        # 보내기 전에 기록에서 밀려난 사건이 있으면(번호가 건너뛰면) 그 사실을 먼저 알린다
+        with open(c.EVENTS, "a") as f:
+            f.write(json.dumps({"id": f"{int(nxt) + 5:06d}", "at": c.now(), "severity": "critical", "type": "x",
+                                "title": "뒤의 사건"}) + "\n")
+        notify.main()
+        self.assertEqual(len(self.got), 27)
+        self.assertIn("4건", self.got[-2][1].decode())
         for bad in ("http://example.com/hook", "ftp://x", "https://a b"):   # https 만 받는다
             self.conf("discord", url=bad)
             self.assertIsNone(notify.settings())

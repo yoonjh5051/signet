@@ -120,7 +120,8 @@ class Fake(BaseHTTPRequestHandler):
             if b.get("username") != "alice" or b.get("password") != PW:
                 return self.reply(401, {"error": "invalid_credentials"})
             return self.reply(200, {"name": b.get("name"), "in_use": b.get("name") in s.get("devices", ()),
-                                    "pending": False, "same_key": False})
+                                    "pending": False, "same_key": b.get("public_key") in s.get("allowed", ()),
+                                    "server_id": "ab" * 16})
         if path == "/signers":
             if not self.login(b):
                 return
@@ -161,7 +162,7 @@ class CliTest(unittest.TestCase):
         self.addCleanup(self.srv.shutdown)
         self.base = f"http://127.0.0.1:{self.srv.server_port}/ops/v1"
         self.cfg = os.path.join(self.tmp.name, "cfg", "config.json")
-        saved = {k: os.environ.get(k) for k in ("SIGNETCTL_CONFIG", "SIGNET_SERVER", "SIGNET_TOKEN")}
+        saved = {k: os.environ.get(k) for k in ("SIGNETCTL_CONFIG", "SIGNET_SERVER", "SIGNET_TOKEN", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")}
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in saved.items()])
         os.environ["SIGNETCTL_CONFIG"] = self.cfg
         os.environ.pop("SIGNET_SERVER", None)
@@ -196,6 +197,9 @@ class CliTest(unittest.TestCase):
             self.assertIn(st["name"], out)
         self.assertIn("signet 0.12.0", out)
         self.assertIn("확인됨 (alice)", out)                          # signature.status 와 principal
+        self.state["status"]["stacks"][1]["host"] = "git.example.com:2222"
+        self.assertIn("git.example.com:2222/", self.run_cli("status")[1])  # GitHub 밖의 저장소는 호스트를 붙인다
+        self.state["status"]["stacks"][1]["host"] = None
         self.assertIn("오래됐습니다", out)                            # 예시의 generated_at 은 지난 시각이다
         self.state["status"]["generated_at"] = cli.time.strftime("%Y-%m-%dT%H:%M:%SZ", cli.time.gmtime())
         self.assertNotIn("오래됐습니다", self.run_cli("status")[1])
@@ -298,6 +302,37 @@ class CliTest(unittest.TestCase):
         self.answers, self.secrets = [], [PW]
         self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")[0], 0)
 
+    def test_enroll_again_signs_with_the_key(self):
+        """이미 등록된 키로 다시 등록하면(토큰을 잃었을 때) 그 키로 token_renew 에 서명해 보낸다."""
+        import shutil
+        import subprocess
+        if not shutil.which("ssh-keygen"):
+            self.skipTest("ssh-keygen 없음")
+        priv = os.path.join(self.tmp.name, "real")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", priv], check=True)
+        pub = priv + ".pub"
+        key = " ".join(read(pub).split()[:2])
+        self.state["allowed"] = [key]
+        self.secrets = [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", pub, "--user", "alice")
+        self.assertEqual((code, err), (0, ""))
+        ap = self.posts("/signers")[-1]["body"]["approval"]
+        lines = ap["payload"].split("\n")
+        self.assertEqual(lines[:3], ["signet-approve v1", "server: " + "ab" * 16, "action: token_renew"])
+        fp = subprocess.run(["ssh-keygen", "-lf", pub], capture_output=True, text=True).stdout.split()[1]
+        self.assertEqual(lines[3], "target: " + fp)
+        allowed = os.path.join(self.tmp.name, "allowed")
+        write(allowed, f"dev-pc {key}\n")
+        sig = os.path.join(self.tmp.name, "sig")
+        write(sig, ap["signature"])
+        with open(os.path.join(self.tmp.name, "msg"), "w", newline="") as f:
+            f.write(ap["payload"])
+        with open(os.path.join(self.tmp.name, "msg"), "rb") as f:
+            v = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", "dev-pc", "-n", "signet-approve",
+                                "-s", sig], stdin=f, capture_output=True, text=True)
+        self.assertEqual(v.returncode, 0, v.stderr)
+        self.assertNotIn("OPENSSH PRIVATE KEY", json.dumps(self.state["seen"]))   # 비밀 키는 보내지 않는다
+
     def test_enroll_pending_and_refusals(self):
         self.state["approval"] = True
         self.secrets = [PW]
@@ -381,6 +416,26 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.run_cli("reject", "shop", "-y")[0], 0)
         self.assertEqual(self.posts("/deploys/approve")[1]["body"]["action"], "reject")
         self.assertEqual(self.run_cli("approve", "nope", "-y")[0], 1)
+
+    def test_windows_config_stays_on_this_pc(self):
+        """Windows 에서는 로밍 프로필(%APPDATA%)이 아니라 %LOCALAPPDATA% 에 둔다. 예전 위치의 파일은 읽고, 저장할 때 지운다."""
+        os.environ.pop("SIGNETCTL_CONFIG")
+        os.environ["APPDATA"] = os.path.join(self.tmp.name, "roaming")
+        os.environ["LOCALAPPDATA"] = os.path.join(self.tmp.name, "local")
+        os.environ["XDG_CONFIG_HOME"] = os.path.join(self.tmp.name, "xdg")
+        orig = cli.os.name
+        cli.os.name = "nt"
+        try:
+            self.assertEqual(cli.config_path(), os.path.join(self.tmp.name, "local", "signetctl", "config.json"))
+            old = cli.legacy_config_path()
+            os.makedirs(os.path.dirname(old))
+            write(old, json.dumps({"server": self.base, "token": TOKEN}))
+            self.assertEqual(cli.load_config()["token"], TOKEN)          # 예전 위치를 읽는다
+            cli.save_config(cli.load_config())
+            self.assertFalse(os.path.exists(old))                       # 로밍 프로필에 남기지 않는다
+            self.assertEqual(cli.load_config()["token"], TOKEN)
+        finally:
+            cli.os.name = orig
 
     def test_git_config_only_prints(self):
         self.enrolled()

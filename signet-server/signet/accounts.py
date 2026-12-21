@@ -115,7 +115,7 @@ SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}$")
 
 
 def valid_pw_record(rec):
-    """남이 계산해 넘긴 비밀번호 해시(관리 화면)를 받아도 되는지. 창구가 감당할 크기만 받는다."""
+    """앱이 계산해 넘긴 비밀번호 해시(서명이 비밀번호에 묶이는 요청)를 받아도 되는지. 창구가 감당할 크기만 받는다."""
     try:
         return (isinstance(rec, dict) and rec["n"] in (2 ** 14, 2 ** 15, 2 ** 16, 2 ** 17)
                 and rec["r"] == 8 and rec["p"] == 1
@@ -216,25 +216,13 @@ def otp_uri(name, secret, issuer="signet"):
 
 
 def settings(etc="/etc/signet"):
-    """projects.toml 의 [accounts]. 파일이 없거나 읽지 못하면 기본값이다(새 키는 OTP 로, 화면의 계정 요청은 받지 않음)."""
-    try:
-        import tomllib
-        with open(f"{etc}/projects.toml", "rb") as f:
-            acc = tomllib.load(f).get("accounts")
-    except (OSError, ValueError):
-        acc = None
-    acc = acc if isinstance(acc, dict) else {}
-    site = site_settings(etc)
-    # 새 서명 키: 기본은 전부 승인을 받는다. "otp" 로 두면 OTP 를 확인한 요청은 바로 허락한다.
-    # 웹 설정에서 고른 값(settings.json)이 projects.toml 보다 먼저다.
-    req = site.get("signer_requires") or acc.get("signer_requires")
-    return {"signer_requires": "otp" if req == "otp" else "approve",
-            "require_otp": site.get("require_otp"),
-            "web_requests": acc.get("web_requests") is True,
-            # 새 계정의 역할. 적지 않으면 admin(지금까지와 같다)
-            "default_role": acc.get("default_role") if acc.get("default_role") in ROLES else "admin",
-            # 관리 화면의 요청이 역할을 정하거나 바꿀 수 있는가. 기본은 못 한다
-            "web_roles": acc.get("web_roles") is True}
+    """계정에 관한 사이트 설정. 지금은 OTP 필수 여부뿐이다(앱의 설정 탭에서 고르고 root 부품이 settings.json 에 쓴다).
+
+    새 서명 키는 첫 키를 빼고 전부 이미 허용된 키의 서명 승인으로 들어간다(0.13). 예전의
+    [accounts] signer_requires = "otp"(OTP 만으로 바로 허락)와 관리 화면의 계정 요청(web_requests,
+    default_role, web_roles)은 더 읽지 않는다.
+    """
+    return {"require_otp": site_settings(etc).get("require_otp")}
 
 
 def site_settings(etc="/etc/signet"):
@@ -246,23 +234,7 @@ def site_settings(etc="/etc/signet"):
         return {}
     out = {}
     if isinstance(d, dict):
-        if d.get("signer_requires") in ("approve", "otp"):
-            out["signer_requires"] = d["signer_requires"]
         if isinstance(d.get("require_otp"), bool):
             out["require_otp"] = d["require_otp"]
     return out
 
-
-def signer_wait(otp_ok, rec, requires):
-    """새 서명 키를 바로 허락하지 않고 서버의 승인을 기다리게 하는 이유. 바로 허락하면 None.
-
-    판단은 root 부품(enroll)이 한다. 창구는 같은 규칙으로 앱에 미리 알려 줄 뿐이다.
-    rec: 요청한 계정의 기록(없으면 빈 dict). requires: [accounts] signer_requires.
-    """
-    if requires == "approve":
-        return "이 서버는 키 등록을 서버에서 승인한다"
-    if otp_ok is not True:
-        return "OTP 를 확인하지 않은 요청"
-    if isinstance(rec, dict) and rec.get("unconfirmed"):
-        return "관리 화면에서 만들거나 바꾼 뒤 서버에서 확인하지 않은 계정"
-    return None

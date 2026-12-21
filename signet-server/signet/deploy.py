@@ -49,10 +49,14 @@ SCRIPT_TIMEOUT = 40 * 60
 PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로그(root 만 읽는다). 창구로 나가지 않는다
 ROLLBACK_WAIT = 180
 # 서버 설정에서 읽어 두는 값. main()·manual() 이 채운다.
-OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1}
+OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1,
+        "prune_images": True}
+PRUNE_LABEL = "com.docker.compose.project"     # compose 가 빌드한 이미지에 붙는 라벨. 이것이 붙은 것만 정리한다
+PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 ROUND_SEC = 30          # 함께 돌릴 때: 긴 배포가 도는 동안 다른 스택을 다시 살피는 간격(타이머의 주기와 같다)
 SPAWN_WINDOW = 3600     # 함께 돌릴 때: 이만큼 지나면 새 일을 시작하지 않고, 돌던 것이 끝나면 물러난다(다음 주기가 잇는다)
 ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
+RAW = "\0raw"                  # compose_config 가 검사한 설정의 원문을 실어 보내는 열쇠(검사 전에 뺀다)
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
@@ -299,8 +303,10 @@ def env_secrets(deploy_dir):
 
 class Log:
     mask = ()
+    LIMIT = 16 << 20            # 배포 하나의 기록 상한(빌드 출력이 아무리 커도 디스크를 채우지 않게)
 
     def __init__(self, did):
+        self.size = 0
         os.makedirs(f"{c.STATE}/deploy-logs", mode=0o2750, exist_ok=True)
         self.path = f"{c.STATE}/deploy-logs/{did}.log"
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o640)
@@ -311,7 +317,13 @@ class Log:
         for secret in self.mask:
             if secret in line:
                 line = line.replace(secret, "***")
-        self.f.write(f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n")
+        text = f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n"
+        if self.size >= self.LIMIT:
+            return
+        self.size += len(text.encode("utf-8", "replace"))
+        if self.size >= self.LIMIT:
+            text = f"{time.strftime('%H:%M:%S')} … 기록이 {self.LIMIT >> 20} MiB 를 넘어 여기서 줄임\n"
+        self.f.write(text)
         self.f.flush()
 
     def close(self):
@@ -389,13 +401,27 @@ def script_env(name, st, tip=""):
     return {**compose_env(), "DEPLOY_DIR": st["deploy_dir"], "SIGNET_STACK": name, "SIGNET_COMMIT": tip}
 
 
+def checked_path(name):
+    """정책 검사를 통과한 compose 설정을 두는 곳(root 600). 배포 절차와 되돌리기는 이 파일로만 올린다."""
+    return f"{HOME}/{name}.compose.json"
+
+
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
-    프로필로 꺼 둔 서비스까지 전부 본다(--profile "*"). 결과에는 .env 의 값이 풀려 들어 있다. 기록에 남기지 않는다.
+    프로필로 꺼 둔 서비스까지 전부 본다(--profile "*"). .env 의 값은 풀려 들어 있다. 기록에 남기지 않는다.
+
+    한 번만 읽는다. 검사한 것과 남겨 두고 올리는 것(RAW)이 같은 출력이어야 한다. 두 번 읽으면 그 사이에
+    배포 폴더를 쓸 수 있는 쪽이 파일을 바꿔치기할 수 있다. env_file 은 풀지 않고(--no-env-resolution)
+    경로째 남겨 검사한다. 올릴 때 compose 가 그 파일을 읽는다(그 경로는 정책 검사가 본다).
+    이 옵션을 모르는 옛 compose 에서는 풀린 결과를 쓰고, env_file 경로는 보지 못했다고 표시한다.
     """
-    cmd = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
-    rc, out, err = c.run(cmd, cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+    base = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
+    rc, out, err = c.run(base + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+    unseen = False
+    if rc != 0 and "no-env-resolution" in err:         # 옛 compose
+        rc, out, err = c.run(base, cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+        unseen = True
     if rc != 0:
         return None, (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
     try:
@@ -404,18 +430,9 @@ def compose_config(name, st):
         return None, "docker compose config 의 결과를 읽지 못함"
     if not isinstance(cfg, dict) or not isinstance(cfg.get("services"), dict):
         return None, "docker compose config 의 결과를 읽지 못함"
-    # env_file 은 위 결과에서 값으로 풀려 사라진다. 어느 파일을 읽는지는 한 번 더 물어야 보인다.
-    rc, out, _ = c.run(cmd + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
-    try:
-        raw = json.loads(out)["services"] if rc == 0 else None
-    except (ValueError, KeyError, TypeError):
-        raw = None
-    if isinstance(raw, dict):
-        for n, svc in raw.items():
-            if isinstance(svc, dict) and svc.get("env_file") and isinstance(cfg["services"].get(n), dict):
-                cfg["services"][n]["env_file"] = svc["env_file"]
-    else:                               # 이 옵션을 모르는 옛 compose
+    if unseen:
         cfg[ENV_FILE_UNSEEN] = True
+    cfg[RAW] = out
     return cfg, None
 
 
@@ -424,13 +441,18 @@ def policy_check(name, st, log, dp=None):
 
     dp: 저장소의 [deploy]. 거기 적은 서비스는 검사한 설정 안에 있는 것이어야 한다.
     """
+    drop_checked(name)                  # 검사하지 않은 설정이 남아 쓰이지 않게, 통과했을 때만 새로 둔다
     cfg, err = compose_config(name, st)
     if cfg is None:
         log.w(f"compose 설정 오류: {err}")
         return "compose 설정 오류"
+    raw = cfg.pop(RAW, None)
     if cfg.pop(ENV_FILE_UNSEEN, None):
         log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
     bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st))
+    why = project_conflict(name, st, cfg.get("name"))
+    if why:
+        bad.append(why)
     for when in ("before", "after"):    # 검사하지 않은 서비스를 docker compose run 으로 올리지 못하게
         for it in (dp or {}).get(when) or []:
             if it["service"] not in cfg["services"]:
@@ -440,12 +462,76 @@ def policy_check(name, st, log, dp=None):
     if bad:
         log.w(f"  서버의 projects.toml [stacks.{name}.allow] 에 적은 것만 통과한다")
         return f"허락되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
+    keep_checked(name, raw if raw is not None else json.dumps(cfg))
     log.w("통과")
     return None
 
 
+def project_conflict(name, st, project):
+    """compose 프로젝트 이름이 다른 스택이나 signet 밖의 compose 프로젝트와 겹치는가. 겹치면 그 문구.
+
+    프로젝트 이름은 컨테이너를 묶는 열쇠다. 스택 A 의 커밋이 name 을 스택 B 의 것으로 적으면 B 의 컨테이너를
+    A 의 정의로 바꾸고, 되돌리기(--remove-orphans)는 B 의 나머지를 지운다. 스택마다 서명자를 정해 둔 제한이
+    그렇게 무력해지지 않게 한다.
+    """
+    if not (isinstance(project, str) and PROJECT_RE.match(project)):
+        return f"compose 프로젝트 이름 {str(project)[:40]!r} 을 쓸 수 없음"
+    mine = checked_path(name)
+    for fn in os.listdir(HOME) if os.path.isdir(HOME) else []:
+        other = fn[:-len(".compose.json")] if fn.endswith(".compose.json") else None
+        if other and other != name and checked_project(other) == project:
+            return f"compose 프로젝트 이름 {project} 을 스택 {other} 이 쓰고 있음"
+    rc, out, _ = c.run(["docker", "ps", "-a", "--filter", f"label={PRUNE_LABEL}={project}", "--format",
+                        '{{.Label "com.docker.compose.project.config_files"}}\t{{.Label "com.docker.compose.project.working_dir"}}'],
+                       env=compose_env(), timeout=60)
+    if rc != 0:
+        return "compose 프로젝트 이름을 확인하지 못함 (docker ps 실패)"
+    dd = os.path.realpath(st["deploy_dir"])
+    for line in out.splitlines():
+        files, _, wd = line.partition("\t")
+        if mine in files.split(",") or (wd and os.path.realpath(wd) == dd):
+            continue                    # 이 스택이 올린 것(검사한 설정으로, 또는 예전처럼 배포 폴더에서)
+        return f"compose 프로젝트 이름 {project} 을 이 스택 밖의 컨테이너가 쓰고 있음 ({(wd or files)[:80]})"
+    return None
+
+
+def keep_checked(name, text):
+    """검사한 설정을 그대로 적어 둔다. 배포 폴더의 compose 파일과 .env 는 검사 뒤에도 바뀔 수 있다
+    (배포 폴더를 물고 있는 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
+    .env 의 값은 이미 풀려 있고 경로는 절대 경로다. env_file 은 경로째 남아 올릴 때 compose 가 읽는다."""
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    path = checked_path(name)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def checked_project(name):
+    """검사한 설정의 compose 프로젝트 이름. 읽지 못하거나 모양이 다르면 None."""
+    try:
+        with open(checked_path(name), encoding="utf-8") as f:
+            v = json.load(f).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) and PROJECT_RE.match(v) else None
+
+
+def drop_checked(name):
+    try:
+        os.unlink(checked_path(name))
+    except FileNotFoundError:
+        pass
+
+
 def docker(name, st, *args, timeout=120):
-    return c.run(["docker", *args], cwd=st["deploy_dir"], env=compose_env(), timeout=timeout)
+    env = compose_env()
+    if args[:1] == ("compose",):        # 검사한 설정으로만 올린다(정해진 절차의 스택)
+        if not os.path.isfile(checked_path(name)):
+            return 1, "", "검사한 compose 설정이 없음"
+        env["COMPOSE_FILE"] = checked_path(name)
+    return c.run(["docker", *args], cwd=st["deploy_dir"], env=env, timeout=timeout)
 
 
 def snapshot_containers(name, st, log):
@@ -500,7 +586,16 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(body)
         extra = {"SIGNET_OPTIONAL": " ".join(dp["optional"]),
-                 "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"])}
+                 "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"]),
+                 "SIGNET_COMPOSE_FILE": checked_path(name)}
+        project_name = checked_project(name)
+        if project_name:                   # 끝날 때 이 프로젝트가 빌드한 이름 없는 이미지만 정리한다
+            extra["SIGNET_PRUNE_FILTER"] = f"label={PRUNE_LABEL}={project_name}"
+        if not OPTS["prune_images"] or not project_name:
+            extra["SIGNET_PRUNE_LATER"] = "1"
+        if OPTS["prune_images"] and OPTS["parallel"] > 1:   # 다른 스택이 빌드하는 중일 수 있다. 정리는 나중에 한 번
+            extra["SIGNET_PRUNE_LATER"] = "1"
+            want_prune()
     elif dp and (dp["before"] or dp["after"] or dp["optional"]):
         log.w(f"{project.FILE} 의 [deploy] 는 쓰지 않음 (서버의 배포 스크립트 사용)")
     env = script_env(name, st, tip)
@@ -845,6 +940,7 @@ def load_opts(cfg):
     ret = cfg.get("retention") if isinstance(cfg.get("retention"), dict) else {}
     dep = cfg.get("deploy") if isinstance(cfg.get("deploy"), dict) else {}
     OPTS["expose_container_logs"] = ops.get("expose_container_logs") is True
+    OPTS["prune_images"] = dep.get("prune_images") is not False
     par = dep.get("parallel")
     OPTS["parallel"] = par if isinstance(par, int) and not isinstance(par, bool) and 1 <= par <= 8 else 1
     for k, lo, hi in (("deploy_logs_days", 1, 3650), ("deploys_keep", 20, 100000)):
@@ -982,6 +1078,44 @@ def spawn(name, st, cfg, inherited=()):
             os._exit(code)
 
 
+def prune_flag():
+    return f"{STAGE}/.prune-images"
+
+
+def want_prune():
+    """함께 배포하는 서버: 배포가 끝나면 이름 없는 이미지를 정리해야 한다는 표시를 남긴다(prune_images 가 본다)."""
+    try:
+        os.close(os.open(prune_flag(), os.O_WRONLY | os.O_CREAT, 0o600))
+    except OSError:
+        pass
+
+
+def prune_images(cfg):
+    """표시가 있으면 이름 없는 이미지를 한 번 정리한다. 반환: 정리했는지.
+
+    도는 배포가 하나도 없을 때만 한다. 스택마다 잠금을 기다리지 않고 잡아 보고, 하나라도 잡혀 있으면
+    (손으로 돌리는 배포 등) 표시를 남겨 둔 채 다음 주기로 미룬다. 정리하는 동안에는 잠금을 쥐고 있어서
+    그 사이에 새 배포가 시작되지 않는다.
+    """
+    if not os.path.exists(prune_flag()):
+        return False
+    with contextlib.ExitStack() as locks:
+        try:
+            for name in cfg["stacks"]:
+                locks.enter_context(stack_lock(name, wait=False))
+        except BlockingIOError:
+            return False
+        try:
+            os.unlink(prune_flag())
+        except OSError:
+            pass
+        rc, _, err = c.run(["docker", "image", "prune", "-f", "--filter", f"label={PRUNE_LABEL}"],
+                           env=compose_env(), timeout=600)
+        if rc != 0:
+            print(f"이미지 정리: {err.strip()[:300]}", file=sys.stderr)
+    return True
+
+
 def dispatch(cfg, inherited=()):
     """스택마다 일꾼을 띄워 OPTS["parallel"] 개까지 함께 돌린다. 반환: 종료 코드.
 
@@ -1015,6 +1149,10 @@ def dispatch(cfg, inherited=()):
                 rc = 1
                 print(f"[{name}] 일꾼을 띄우지 못함: {e}", file=sys.stderr)
         if not workers and not queue:
+            try:
+                prune_images(cfg)
+            except Exception as e:      # 정리를 못 해도 배포 결과는 그대로다
+                print(f"이미지 정리: {type(e).__name__}: {e}", file=sys.stderr)
             return rc
         now = time.monotonic()
         if not queue and now - round_at >= ROUND_SEC and now - started < SPAWN_WINDOW:

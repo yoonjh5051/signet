@@ -117,7 +117,7 @@ pub fn start_pipe(vault: Arc<Vault>, key_path: Arc<Mutex<String>>) -> std::io::R
                 return Response::Denied { message: format!("Signet 키로는 git 서명만 합니다 (요청한 네임스페이스: {})", sa.namespace) };
             }
             let cwd = PathBuf::from(cwd);
-            let buf = match std::fs::read(&sa.file) {
+            let buf = match read_limited(&sa.file) {
                 Ok(b) => b,
                 Err(e) => return Response::Error { message: format!("서명할 내용을 읽지 못했습니다: {e}") },
             };
@@ -171,6 +171,20 @@ pub fn run_sign(job: Box<SignJob>, secret: Secret, vault: Arc<Vault>) {
     });
 }
 
+/// git 이 서명하라고 넘긴 파일을 읽는다. 커밋·태그 개체는 크지 않으므로 큰 파일은 받지 않는다
+/// (다른 프로그램이 아주 큰 파일을 넘겨 메모리를 채우지 못하게).
+fn read_limited(path: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)?.take(MAX_SIGN_BYTES + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > MAX_SIGN_BYTES {
+        return Err(std::io::Error::other(format!("{} MiB 보다 큽니다", MAX_SIGN_BYTES >> 20)));
+    }
+    Ok(buf)
+}
+
+const MAX_SIGN_BYTES: u64 = 8 << 20;
+
 /// 읽어 둔 내용(`job.buf`)을 이 앱이 만든 임시 파일에 적어 서명하고, 서명을 git 이 기다리는 `<파일>.sig` 에 옮겨 적는다.
 ///
 /// git 이 준 파일을 서명할 때 다시 읽지 않는다. 그 사이에 파일이 바뀌어도 서명 창에 보인 내용,
@@ -202,7 +216,13 @@ pub fn run_approve(key: String, payload: String, secret: Secret, vault: Arc<Vaul
         let file = dir.join(format!("signet-approve-{}.txt", random_hex(8)));
         let sig = PathBuf::from(format!("{}.sig", file.display()));
         let result = (|| -> Result<String, (String, bool)> {
-            std::fs::write(&file, payload.as_bytes()).map_err(|e| (format!("임시 파일을 만들지 못했습니다: {e}"), false))?;
+            // 새 파일로만 만든다(같은 이름을 미리 놓아 둔 것을 따라가지 않는다).
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .and_then(|mut f| f.write_all(payload.as_bytes()))
+                .map_err(|e| (format!("임시 파일을 만들지 못했습니다: {e}"), false))?;
             let args = ["-Y", "sign", "-f", &sshkey::priv_path(&key), "-n", signet::api::APPROVE_NAMESPACE, &file.to_string_lossy()].map(str::to_string);
             let nonce = vault.issue(secret.duplicate(), 1);
             let out = sshkey::sign(&args, &dir, &nonce);
@@ -242,4 +262,70 @@ pub fn run_keygen(key: String, comment: String, secret: Secret, vault: Arc<Vault
         vault.revoke(&nonce);
         post(Msg::KeyGenerated(result.map(|_| key)));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn keygen(args: &[&str], stdin: Option<&[u8]>) -> std::process::Output {
+        let mut cmd = Command::new(sshkey::keygen_exe());
+        cmd.args(args).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("ssh-keygen");
+        if let Some(b) = stdin {
+            child.stdin.take().unwrap().write_all(b).unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    /// 실제 ssh-keygen 으로 서명 경로를 돈다: 요청을 받을 때 읽어 둔 내용(`buf`)을 복사해 서명하고,
+    /// 서명은 git 이 기다리는 `<file>.sig` 에 놓는다. git 의 파일이 그 사이에 바뀌어도 서명은 읽어 둔 내용의 것이다.
+    /// 암호 없는 임시 키를 쓴다(창도 트레이도 없이 돈다). ssh-keygen 이 없는 PC 에서는 건너뛴다.
+    #[test]
+    fn sign_copy_signs_what_was_read() {
+        if Command::new(sshkey::keygen_exe()).arg("-?").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            eprintln!("ssh-keygen 이 없어 건너뜀");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("signet-test-{}", random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key");
+        let key_s = key.to_string_lossy().to_string();
+        assert!(keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", &key_s], None).status.success());
+
+        let file = dir.join("buffer");
+        let file_s = file.to_string_lossy().to_string();
+        let seen = b"tree 0000\nauthor alice\n\nwhat the prompt showed\n".to_vec();
+        std::fs::write(&file, b"swapped after the prompt").unwrap();
+        let argv: Vec<String> = ["-Y", "sign", "-n", "git", "-f", &key_s, &file_s].map(str::to_string).to_vec();
+        let sa = signlog::parse_sign_args(&argv).expect("git 의 인자 모양");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let job = SignJob { cwd: dir.clone(), sa, repo: RepoInfo::default(), payload: Payload::default(), buf: seen.clone(), reply: tx };
+
+        let (out, sig) = sign_copy(&job, "test").expect("sign_copy");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let sig = sig.expect("서명");
+        assert_eq!(std::fs::read(format!("{file_s}.sig")).unwrap(), sig);
+        assert!(String::from_utf8_lossy(&sig).starts_with("-----BEGIN SSH SIGNATURE-----"));
+
+        // 읽어 둔 내용에 대해 git 이름공간으로만 맞는다. 바뀐 파일 내용이나 다른 이름공간으로는 맞지 않는다.
+        let pubkey = std::fs::read_to_string(format!("{key_s}.pub")).unwrap();
+        let allowed = dir.join("allowed");
+        std::fs::write(&allowed, format!("test {}", pubkey.trim())).unwrap();
+        let allowed_s = allowed.to_string_lossy().to_string();
+        let sig_s = format!("{file_s}.sig");
+        let verify = |ns: &str, data: &[u8]| keygen(&["-Y", "verify", "-f", &allowed_s, "-I", "test", "-n", ns, "-s", &sig_s], Some(data)).status.success();
+        assert!(verify("git", &seen));
+        assert!(!verify("git", b"swapped after the prompt"));
+        assert!(!verify(signet::api::APPROVE_NAMESPACE, &seen));
+
+        // 복사본은 남지 않는다(이 시험이 만든 것만 본다: 서명이 같은 복사본의 .sig 가 없어야 한다).
+        let leftover = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.starts_with("signet-sign-") && n.ends_with(".sig") && std::fs::read(e.path()).ok().as_deref() == Some(sig.as_slice())
+        });
+        assert!(!leftover);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

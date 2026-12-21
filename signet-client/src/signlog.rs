@@ -179,11 +179,28 @@ pub fn append(rec: &SignRecord) {
     }
 }
 
+/// 서명 기록에 남길 줄 수. 낯선 커밋을 알아보는 데는 최근 것만 있으면 된다(서버의 끝 커밋은 최근 것이다).
+/// 저장소 경로, 브랜치, 커밋 제목이 남는 기록이라 끝없이 쌓지 않는다.
+const KEEP_RECORDS: usize = 5000;
+
+/// 서명 기록을 읽는다. `KEEP_RECORDS` 보다 많으면 오래된 것을 지운 파일로 바꿔 둔다.
 pub fn load_all() -> Vec<SignRecord> {
-    let Ok(text) = std::fs::read_to_string(paths::sign_log_file()) else {
+    let path = paths::sign_log_file();
+    let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
-    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() > KEEP_RECORDS {
+        let keep = &lines[lines.len() - KEEP_RECORDS..];
+        let tmp = path.with_extension("jsonl.tmp");
+        let mut body = keep.join("\n");
+        body.push('\n');
+        if std::fs::write(&tmp, body).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+        return keep.iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    }
+    lines.iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 #[cfg(test)]

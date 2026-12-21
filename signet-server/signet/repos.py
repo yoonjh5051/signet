@@ -20,7 +20,7 @@ def fetch():
     try:
         allowed = [o.lower() for o in c.owners(c.load_config())]
     except Exception:
-        allowed = [o.lower() for o in [c.gh_owner(refresh=False)] if o]
+        allowed = [o.lower() for o in [c.trusted_gh_owner()] if o]
     # 조직 저장소를 허락한 서버는 조직의 것도 받아 와 허락된 소유자의 것만 남긴다
     aff = "owner,organization_member" if len(allowed) > 1 else "owner"
     repos, page = [], 1

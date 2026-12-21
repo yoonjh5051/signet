@@ -153,3 +153,55 @@ class TokenAuditTest(unittest.TestCase):
                          call=lambda m, p: (200, {}) if m == "GET" else ((422 if p.endswith("/issues") else 403), {}))
         self.assertEqual(res["excess"], [])
         self.assertEqual(self.events(), [])
+
+class TokenOwnerTest(unittest.TestCase):
+    """토큰을 다른 계정의 것으로 바꾸면 그 주인을 저장소 소유자로 믿지 않는다(토큰 교체에는 서명이 없다)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.old = (c.STATE, c.EVENTS, c.GH_TOKEN_FILE, c.GH_OWNER_FILE, c.gh_get, c.ETC)
+        c.STATE, c.EVENTS, c.GH_TOKEN_FILE, c.GH_OWNER_FILE, c.ETC = d, f"{d}/events.jsonl", f"{d}/gh-token", f"{d}/gh-owner", d
+        self.login = "octocat"
+        c.gh_get = lambda path: {"login": self.login} if path == "user" else None
+
+    def tearDown(self):
+        c.STATE, c.EVENTS, c.GH_TOKEN_FILE, c.GH_OWNER_FILE, c.gh_get, c.ETC = self.old
+        self.tmp.cleanup()
+
+    def new_token(self):
+        open(c.GH_TOKEN_FILE, "w").write("github_pat_" + os.urandom(8).hex() + "\n")
+        t = os.stat(c.GH_TOKEN_FILE).st_mtime + 10
+        os.utime(c.GH_TOKEN_FILE, (t, t))
+
+    def kinds(self):
+        return [json.loads(l)["type"] for l in open(c.EVENTS)] if os.path.exists(c.EVENTS) else []
+
+    def test_owner_change_is_not_trusted(self):
+        self.new_token()
+        self.assertEqual(c.gh_owner(refresh=True), "octocat")              # 처음 받은 토큰의 주인은 믿는다
+        self.assertEqual(c.owners({}), ["octocat"])
+        self.new_token()                                                   # 같은 주인의 새 토큰(만료 갱신)
+        self.assertEqual((c.gh_owner(refresh=True), c.owners({})), ("octocat", ["octocat"]))
+        self.assertEqual(self.kinds(), [])
+        self.login = "mallory"
+        self.new_token()
+        self.assertEqual(c.gh_owner(refresh=True), "mallory")
+        self.assertEqual(c.owners({}), [])                                 # 새 주인은 믿지 않는다
+        self.assertEqual(c.owners({"remote_stacks": {"owners": ["mallory"]}}), ["mallory"])    # 서버 설정에 적으면 된다
+        self.assertEqual(self.kinds(), ["gh_token_owner_changed"])
+        self.new_token()                                                   # 같은 새 주인으로 다시: 알림은 한 번
+        c.gh_owner(refresh=True)
+        self.assertEqual(self.kinds(), ["gh_token_owner_changed"])
+        self.login = "octocat"                                             # 원래 주인으로 돌아오면 다시 믿는다
+        self.new_token()
+        self.assertEqual((c.gh_owner(refresh=True), c.owners({})), ("octocat", ["octocat"]))
+        os.unlink(c.GH_OWNER_FILE)                                         # 서버에서 지우면 다음 주인을 처음 것으로 믿는다
+        self.login = "mallory"
+        self.new_token()
+        self.assertEqual((c.gh_owner(refresh=True), c.owners({})), ("mallory", ["mallory"]))
+
+    def test_old_file_is_trusted(self):
+        open(c.GH_OWNER_FILE, "w").write("octocat\n")                    # 0.13 이전의 한 줄 형식
+        self.assertEqual((c.gh_owner(), c.trusted_gh_owner(), c.owners({})), ("octocat", "octocat", ["octocat"]))
+

@@ -11,14 +11,18 @@
         git 이 그 키로 커밋에 서명하게 하는 설정 명령을 보여 준다(직접 바꾸지는 않는다).
 
 표준 라이브러리만 쓴다. 비밀번호와 OTP 는 물어서 받고 어디에도 적지 않는다. 명령줄 인자로는 받지 않는다.
-조회 토큰은 읽기만 되는 값이고, 설정 파일(권한 600)에 둔다. 요청 형식은 docs/ops-api-spec.md 를 따른다.
+조회 토큰은 읽기만 되는 값이고, 주인만 읽는 설정 파일에 둔다. 요청 형식은 docs/ops-api-spec.md 를 따른다.
 """
 import argparse
+import base64
 import calendar
 import getpass
+import hashlib
 import json
 import os
 import re
+import secrets
+import subprocess
 import sys
 import time
 import unicodedata
@@ -79,18 +83,31 @@ def config_path():
     if os.environ.get("SIGNETCTL_CONFIG"):
         return os.environ["SIGNETCTL_CONFIG"]
     if os.name == "nt":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        # 토큰이 든 파일이라 다른 PC 로 따라가는 로밍 프로필(%APPDATA%)이 아니라 이 PC 의 폴더에 둔다.
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     else:
         base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(base, "signetctl", "config.json")
 
 
+def legacy_config_path():
+    """0.13 전의 Windows 위치(%APPDATA%). 남아 있으면 읽고, 새로 저장할 때 지운다."""
+    if os.name != "nt" or os.environ.get("SIGNETCTL_CONFIG") or not os.environ.get("APPDATA"):
+        return None
+    return os.path.join(os.environ["APPDATA"], "signetctl", "config.json")
+
+
 def load_config():
-    try:
-        with open(config_path(), encoding="utf-8") as f:
-            cfg = json.load(f)
-    except (OSError, ValueError):
-        cfg = {}
+    cfg = {}
+    for path in (config_path(), legacy_config_path()):
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                cfg = json.load(f)
+            break
+        except (OSError, ValueError):
+            cfg = {}
     return cfg if isinstance(cfg, dict) else {}
 
 
@@ -110,6 +127,12 @@ def save_config(cfg):
         except OSError:
             pass
         raise
+    old = legacy_config_path()
+    if old and os.path.abspath(old) != os.path.abspath(path):
+        try:
+            os.unlink(old)          # 로밍 프로필에 남은 토큰
+        except OSError:
+            pass
 
 
 def check_base(url):
@@ -297,7 +320,8 @@ def cmd_status(a):
         state = STATE.get(s.get("state"), s.get("state") or "?")
         if s.get("state") == "paused" and isinstance(s.get("paused"), dict) and s["paused"].get("reason"):
             state += f" ({s['paused']['reason']})"
-        rows.append([s.get("name"), state, f"{s.get('repo')}@{s.get('branch')}", short(s.get("github_tip")),
+        repo = (f"{s['host']}/" if isinstance(s.get("host"), str) and s["host"] else "") + f"{s.get('repo')}@{s.get('branch')}"
+        rows.append([s.get("name"), state, repo, short(s.get("github_tip")),
                      short(s.get("deployed_commit")), sig_text, CI.get((s.get("ci") or {}).get("state"), "-"),
                      s.get("mode") or "-"])
     if rows:
@@ -415,6 +439,28 @@ def read_public_key(path):
     return path, " ".join(line.split(" ")[:2])
 
 
+def sign_renew(key_path, key, server_id):
+    """이미 허용된 키로 조회 토큰을 다시 받을 때 붙이는 승인(명세 6.14 의 token_renew). 그 키로 서명한다.
+    ssh-agent 에 키가 있으면 공개 키 파일로, 없으면 옆의 비밀 키 파일로 ssh-keygen 이 서명한다(비밀 키는 이 도구가 읽지 않는다)."""
+    if not (isinstance(server_id, str) and re.fullmatch(r"[0-9a-f]{32}", server_id)):
+        raise Fail("이 키는 이미 등록돼 있는데, 서버가 서명에 쓸 식별자를 주지 않았습니다. 서버를 0.13 이상으로 올려 주세요.")
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(key.split()[1])).digest()).decode().rstrip("=")
+    exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 300))
+    payload = (f"signet-approve v1\nserver: {server_id}\naction: token_renew\ntarget: {fp}\n"
+               f"nonce: {secrets.token_hex(16)}\nexpires: {exp}\n")
+    tries = [key_path] + ([key_path[:-4]] if os.path.exists(key_path[:-4]) else [])
+    for f in tries:
+        try:
+            r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", f, "-n", "signet-approve"],
+                               input=payload.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.startswith(b"-----BEGIN SSH SIGNATURE-----"):
+            return {"payload": payload, "signature": r.stdout.decode("ascii")}
+    raise Fail("이 키는 이미 등록돼 있어 그 키로 서명해야 토큰을 다시 받을 수 있는데, 서명하지 못했습니다.\n"
+               "ssh-agent 에 키를 올리거나(ssh-add) 비밀 키 파일을 공개 키 옆에 두세요.")
+
+
 def cmd_enroll(a):
     base = check_base(a.server)
     if not NAME_RE.match(a.name):
@@ -422,19 +468,24 @@ def cmd_enroll(a):
     key_path, key = read_public_key(a.key)
     old = load_config()
 
+    extra = {}
+
     def send(cred):
-        if "otp" not in cred and not a.replace:
-            # 같은 이름의 기기가 있으면 그 기기의 조회 토큰이 바뀐다. 먼저 묻는다(옛 서버는 404 다)
+        if "otp" not in cred:
+            # 같은 이름의 기기가 있으면 그 기기의 조회 토큰이 바뀐다. 먼저 묻는다(옛 서버는 404 다).
+            # 이미 허용된 키면 토큰만 다시 받는 등록이고, 그 키로 서명한 승인을 붙인다(서버 0.13).
             try:
                 chk = call(base, "POST", "/signers/check", dict(cred, name=a.name, public_key=key))[1]
             except Api as e:
                 if e.status != 404:
                     raise
                 chk = {}
-            if chk.get("in_use") and not chk.get("same_key"):
+            if chk.get("same_key"):
+                extra["approval"] = sign_renew(key_path, key, chk.get("server_id"))
+            elif chk.get("in_use") and not a.replace:
                 if ask(f"'{a.name}' 이름의 기기가 이미 있습니다. 등록하면 그 기기는 다시 등록해야 합니다. 계속할까요? [y/N] ").lower() != "y":
                     raise Fail("그만두었습니다. 다른 --name 으로 등록할 수 있습니다.")
-        return call(base, "POST", "/signers", dict(cred, name=a.name, public_key=key))[1]
+        return call(base, "POST", "/signers", dict(cred, name=a.name, public_key=key, **extra))[1]
 
     user = a.user or ask("아이디: ")
     got = with_login(send, user)
@@ -444,7 +495,8 @@ def cmd_enroll(a):
     cfg = {"server": base, "token": token, "name": a.name, "account": user, "key": key_path}
     save_config(cfg)
     print(f"등록 요청을 보냈습니다: {a.name} · {clean(got.get('fingerprint') or '')}")
-    print(f"조회 토큰을 {config_path()} 에 적었습니다(읽기만 되는 값, 권한 600).")
+    where = "이 사용자만 읽는 폴더" if os.name == "nt" else "권한 600"
+    print(f"조회 토큰을 {config_path()} 에 적었습니다(읽기만 되는 값, {where}).")
     if old.get("server") and old.get("server") != base:
         print(f"(전에 등록한 서버 {clean(old['server'])} 의 설정은 덮어썼습니다.)")
     if got.get("approval") == "pending":

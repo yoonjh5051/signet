@@ -24,6 +24,9 @@ use crate::util::wide;
 const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
 const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
 const MAX_LINE: usize = 1024 * 1024;
+/// 한 번에 붙들고 있을 연결 수. 요청을 보내지 않고 붙어만 있는 프로그램이 스레드를 끝없이 늘리지 못하게 한다.
+/// git 은 서명마다 하나를 잠깐 쓰므로 이 정도면 넉넉하다.
+const MAX_CONNECTIONS: usize = 16;
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -178,6 +181,7 @@ where
 {
     let first = SendHandle(create_instance(true)?);
     let handler = std::sync::Arc::new(handler);
+    let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
         let mut current = first;
         loop {
@@ -200,13 +204,19 @@ where
                 continue;
             }
             let handler = handler.clone();
+            let active = active.clone();
+            let busy = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_CONNECTIONS;
             std::thread::spawn(move || {
                 let conn = conn;
                 let raw = conn.0;
                 let mut file = unsafe { File::from_raw_handle(raw.0) };
-                let mut response = match read_line(&mut file).and_then(|l| serde_json::from_slice::<Request>(&l).map_err(io::Error::other)) {
-                    Ok(req) => handler(req),
-                    Err(e) => Response::Error { message: format!("요청을 읽지 못했습니다: {e}") },
+                let mut response = if busy {
+                    Response::Error { message: "서명 요청이 너무 많이 열려 있습니다. 잠시 뒤에 다시 하세요.".into() }
+                } else {
+                    match read_line(&mut file).and_then(|l| serde_json::from_slice::<Request>(&l).map_err(io::Error::other)) {
+                        Ok(req) => handler(req),
+                        Err(e) => Response::Error { message: format!("요청을 읽지 못했습니다: {e}") },
+                    }
                 };
                 if let Ok(mut out) = serde_json::to_vec(&response) {
                     out.push(b'\n');
@@ -220,6 +230,7 @@ where
                     let _ = FlushFileBuffers(raw);
                     let _ = DisconnectNamedPipe(raw);
                 }
+                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 // file 이 버려지면서 핸들이 닫힌다.
             });
         }

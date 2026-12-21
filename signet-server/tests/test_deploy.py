@@ -2,6 +2,7 @@
 import json
 import os
 import subprocess
+import types
 import sys
 import tempfile
 import unittest
@@ -160,7 +161,7 @@ class DeployTest(unittest.TestCase):
         self.addCleanup(setattr, deploy, "run_script", deploy.run_script)
         ran = []
         deploy.run_script = lambda *x, **k: (ran.append(1), (True, None))[1]
-        deploy.compose_config = lambda name, st: ({"services": {"web": {"privileged": True}}}, None)
+        deploy.compose_config = lambda name, st: ({"name": "s", "services": {"web": {"privileged": True}}}, None)
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("failed", "정책 검사"))
         self.assertIn("privileged", d["reason"])
@@ -172,7 +173,7 @@ class DeployTest(unittest.TestCase):
         deploy.compose_config = lambda name, st: (None, "yaml: line 3: did not find expected key")
         self.assertEqual(self.tick()["failed_step"], "정책 검사")
         # [deploy] 에 적은 서비스가 검사한 설정에 없으면 올리지 않는다(프로필로 숨긴 서비스를 run 으로 올리는 길)
-        deploy.compose_config = lambda name, st: ({"services": {"web": {}}}, None)
+        deploy.compose_config = lambda name, st: ({"name": "s", "services": {"web": {}}}, None)
         self.commit({"a.txt": "5", "signet.config.toml": '[deploy]\nbefore = [{ service = "hidden", run = "sh" }]\n'})
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"], ran), ("failed", "정책 검사", [1]))
@@ -193,15 +194,48 @@ class DeployTest(unittest.TestCase):
         def fake(cmd, **kw):
             calls.append((cmd, kw.get("env")))
             raw = {"services": {"web": {"image": "x", "env_file": [{"path": "/srv/other/.env"}]}}}
-            if "--no-env-resolution" in cmd:
-                return 0, json.dumps(raw), ""
-            return 0, json.dumps({"services": {"web": {"image": "x"}}}), ""
+            return 0, json.dumps(raw), ""
         c.run = fake
         cfg, err = deploy.compose_config("s", self.st)
         self.assertEqual((err, cfg["services"]["web"]["env_file"]), (None, [{"path": "/srv/other/.env"}]))
+        # 한 번만 읽는다(검사한 것과 남겨 두는 것이 같은 출력이어야 한다)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--no-env-resolution", calls[0][0])
+        self.assertEqual(json.loads(cfg[deploy.RAW])["services"]["web"]["env_file"], [{"path": "/srv/other/.env"}])
         self.assertTrue(all(cmd[:4] == ["docker", "compose", "--profile", "*"] and e == env for cmd, e in calls))
-        c.run = lambda cmd, **kw: (1, "", "unknown flag") if "--no-env-resolution" in cmd else (0, '{"services": {}}', "")
+        c.run = lambda cmd, **kw: ((1, "", "unknown flag: --no-env-resolution") if "--no-env-resolution" in cmd
+                                   else (0, '{"services": {}}', ""))
         self.assertTrue(deploy.compose_config("s", self.st)[0][deploy.ENV_FILE_UNSEEN])   # 옛 compose: 못 봤다고 남긴다
+
+    def test_project_name_must_be_its_own(self):
+        """compose 프로젝트 이름은 다른 스택의 것이나 signet 밖에서 쓰는 이름이면 받지 않는다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        ps = []
+        c.run = lambda cmd, **kw: (0, "\n".join(ps), "")
+        dd = os.path.realpath(self.st["deploy_dir"])
+        self.assertIsNone(deploy.project_conflict("s", self.st, "s"))
+        for bad in ("", "Bad Name", "-x", "a" * 300, None):
+            self.assertIn("쓸 수 없음", deploy.project_conflict("s", self.st, bad))
+        deploy.keep_checked("t", json.dumps({"name": "shop"}))                  # 스택 t 가 shop 을 쓴다
+        self.assertIn("스택 t", deploy.project_conflict("s", self.st, "shop"))
+        ps.append(f"{deploy.checked_path('s')}\t/somewhere")                     # 이 스택의 검사 파일로 올린 것
+        ps.append(f"/old/docker-compose.yml\t{dd}")                              # 예전처럼 배포 폴더에서 올린 것
+        self.assertIsNone(deploy.project_conflict("s", self.st, "s"))
+        ps.append("/srv/other/compose.yml\t/srv/other")                          # signet 밖의 compose 프로젝트
+        self.assertIn("밖의 컨테이너", deploy.project_conflict("s", self.st, "s"))
+        c.run = lambda cmd, **kw: (1, "", "daemon down")
+        self.assertIn("docker ps 실패", deploy.project_conflict("s", self.st, "s"))
+
+    def test_log_is_capped(self):
+        deploy.Log.LIMIT = 4096
+        self.addCleanup(setattr, deploy.Log, "LIMIT", 16 << 20)
+        log = deploy.Log("big")
+        for i in range(500):
+            log.w("x" * 50)
+        log.close()
+        text = open(f"{c.STATE}/deploy-logs/big.log").read()
+        self.assertLess(len(text.encode()), 4096 + 200)
+        self.assertEqual(text.count("기록이"), 1)
 
     def test_log_masks_env_values(self):
         open(f"{self.d}/dest/.env", "w").write("# c\nTOKEN='s3cr3t-value-123'\nSHORT=abc\nURL=postgres://u:pw@db/x\n")
@@ -635,6 +669,153 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(deploy.main([]), 0)               # 잠금이 풀린 뒤에 남아 있는 표시는 도중에 꺼진 것이다
         d = c.read_json(deploy.dstate_path("s"))
         self.assertEqual((d["result"], d["failed_step"], d.get("running")), ("failed", "중단", None))
+
+    def docker_calls(self):
+        """`docker image prune` 를 부르지 않고 적어 둔다. 그 밖의 명령은 그대로 돈다(일꾼 프로세스에도 물려준다)."""
+        calls = []
+        orig = c.run
+
+        def run(cmd, **k):
+            if cmd[:3] == ["docker", "image", "prune"]:
+                calls.append(cmd)
+                return 0, "", ""
+            return orig(cmd, **k)
+        c.run = run
+        self.addCleanup(setattr, c, "run", orig)
+        return calls
+
+    def test_prune_images_waits_for_deploys(self):
+        """함께 배포하는 서버의 이미지 정리: 표시가 있을 때만, 도는 배포가 없을 때만 한 번 한다."""
+        os.makedirs(deploy.STAGE, exist_ok=True)
+        calls = self.docker_calls()
+        self.assertFalse(deploy.prune_images(self.cfg))                     # 표시가 없으면 하지 않는다
+        deploy.want_prune()
+        with deploy.stack_lock("s"):                                        # 손으로 돌리는 배포가 있다
+            self.assertFalse(deploy.prune_images(self.cfg))
+        self.assertTrue(os.path.exists(deploy.prune_flag()))               # 다음 주기로 미룬다
+        self.assertEqual(calls, [])
+        self.assertTrue(deploy.prune_images(self.cfg))
+        self.assertEqual(calls, [["docker", "image", "prune", "-f", "--filter", "label=com.docker.compose.project"]])
+        self.assertFalse(os.path.exists(deploy.prune_flag()))
+        self.assertFalse(deploy.prune_images(self.cfg))
+
+    def test_parallel_cycle_prunes_once_at_the_end(self):
+        """함께 배포한 주기는 일꾼이 모두 끝난 뒤에 정리한다. 하나씩 도는 서버는 표시를 보지 않는다(정리는 절차가 한다)."""
+        a, b = self.two_stacks()
+        calls = self.docker_calls()
+        self.script("true")
+        self.script("true", "t")
+        os.makedirs(deploy.STAGE, exist_ok=True)
+        deploy.want_prune()                       # 정해진 절차(compose)를 돌린 일꾼이 남기는 표시
+        self.assertEqual(deploy.main([]), 0)
+        self.assertEqual(calls, [])               # parallel = 1
+        self.cfg["deploy"] = {"parallel": 2}
+        self.assertEqual(deploy.main([]), 0)
+        self.assertEqual(calls, [["docker", "image", "prune", "-f", "--filter", "label=com.docker.compose.project"]])
+        self.assertFalse(os.path.exists(deploy.prune_flag()))
+
+    def test_template_leaves_pruning_for_later(self):
+        """정해진 절차는 SIGNET_PRUNE_LATER 가 있으면 끝날 때 이미지를 정리하지 않는다. 없으면 전처럼 정리한다."""
+        tpl = os.path.join(os.path.dirname(__file__), "..", "templates", "compose.sh")
+        work = f"{self.d}/tpl"
+        os.makedirs(f"{work}/bin")
+        with open(f"{work}/compose.yaml", "w") as f:
+            f.write("services:\n  web:\n    image: x\n")
+        with open(f"{work}/bin/docker", "w") as f:    # 부른 인자를 적고, 빌드에서 실패한다
+            f.write('#!/bin/sh\necho "$*" >> "$HOME/docker.log"\ncase "$*" in *build*) exit 1;; esac\nexit 0\n')
+        os.chmod(f"{work}/bin/docker", 0o755)
+
+        def run(later):
+            try:
+                os.unlink(f"{work}/docker.log")
+            except FileNotFoundError:
+                pass
+            env = dict(deploy.compose_env(), PATH=f"{work}/bin:{deploy.compose_env()['PATH']}", HOME=work, DEPLOY_DIR=work,
+                       SIGNET_COMPOSE_FILE=f"{work}/compose.yaml",
+                       SIGNET_PRUNE_FILTER="label=com.docker.compose.project=tpl")
+            if later:
+                env["SIGNET_PRUNE_LATER"] = "1"
+            p = subprocess.run(["/bin/bash", tpl], env=env, cwd=work, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(p.returncode, 0)          # 빌드에서 멈췄다
+            return open(f"{work}/docker.log").read().splitlines()
+        self.assertIn("image prune -f --filter label=com.docker.compose.project=tpl", run(False))    # 이 프로젝트의 것만
+        calls = run(True)
+        self.assertTrue(any("build" in x for x in calls))
+        self.assertFalse(any("image prune" in x for x in calls))
+
+    def test_template_uses_only_the_checked_config(self):
+        """정해진 절차는 정책 검사를 통과한 설정(SIGNET_COMPOSE_FILE)으로만 compose 를 부른다.
+        배포 폴더의 compose 파일과 .env 는 검사 뒤에 바뀌었을 수 있다. 검사한 설정이 없으면 시작하지 않는다."""
+        tpl = os.path.join(os.path.dirname(__file__), "..", "templates", "compose.sh")
+        work = f"{self.d}/tpl2"
+        os.makedirs(f"{work}/bin")
+        with open(f"{work}/compose.yaml", "w") as f:
+            f.write("services:\n  web:\n    image: x\n    privileged: true\n")      # 검사 뒤에 바뀐 파일
+        with open(f"{work}/bin/docker", "w") as f:    # 부른 인자와 COMPOSE_FILE 을 적는다
+            f.write('#!/bin/sh\necho "${COMPOSE_FILE:-없음} $*" >> "$HOME/docker.log"\n'
+                    'case "$*" in *"config --services"*) echo web;; esac\nexit 0\n')
+        os.chmod(f"{work}/bin/docker", 0o755)
+        checked = f"{self.d}/checked.json"
+        base = dict(deploy.compose_env(), PATH=f"{work}/bin:{deploy.compose_env()['PATH']}", HOME=work, DEPLOY_DIR=work,
+                    SIGNET_WAIT_TIMEOUT="30")
+        p = subprocess.run(["/bin/bash", tpl], env=base, cwd=work, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("검사한 compose 설정이 없음", p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(f"{work}/docker.log"))
+        p = subprocess.run(["/bin/bash", tpl], env=dict(base, SIGNET_COMPOSE_FILE=checked), cwd=work,
+                           capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(p.returncode, 0)                  # 파일이 없다
+        open(checked, "w").write('{"name": "tpl2", "services": {"web": {"image": "x"}}}')
+        p = subprocess.run(["/bin/bash", tpl], env=dict(base, SIGNET_COMPOSE_FILE=checked), cwd=work,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        calls = open(f"{work}/docker.log").read().splitlines()
+        compose = [x for x in calls if " compose " in f" {x.split(' ', 1)[1]} "]
+        self.assertGreaterEqual(len(compose), 4)
+        self.assertEqual({x.split(" ", 1)[0] for x in calls}, {checked})    # 모든 docker 호출이 검사한 설정을 본다
+
+    def test_policy_keeps_what_it_checked(self):
+        """정책 검사를 통과하면 검사한 설정의 원문을 root 600 으로 남기고, 통과하지 못하면 예전 것도 지운다.
+        되돌리기의 compose 호출도 그 파일만 본다."""
+        self.st["template"] = "compose"
+        log = types.SimpleNamespace(w=lambda *_: None)
+        self.addCleanup(setattr, c, "run", c.run)
+        text = '{"name": "s", "services": {"web": {"image": "x"}}}'
+        runs = []
+
+        def fake(cmd, **kw):
+            runs.append((cmd, dict(kw.get("env") or {})))
+            if "--no-env-resolution" in cmd:
+                return 0, text, ""
+            if "config" in cmd:
+                return 0, text, ""
+            return 0, "", ""
+        c.run = fake
+        self.assertIsNone(deploy.policy_check("s", self.st, log))
+        path = deploy.checked_path("s")
+        self.assertEqual((open(path).read(), os.stat(path).st_mode & 0o777), (text, 0o600))
+        self.assertTrue(all("COMPOSE_FILE" not in env for _, env in runs))     # 검사는 배포 폴더의 파일을 읽는다
+        runs.clear()
+        deploy.docker("s", self.st, "compose", "up", "-d")
+        deploy.docker("s", self.st, "image", "inspect", "x")
+        self.assertEqual([env.get("COMPOSE_FILE") for _, env in runs], [path, None])
+        text = '{"name": "s", "services": {"web": {"image": "x", "privileged": true}}}'
+        self.assertIsNotNone(deploy.policy_check("s", self.st, log))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(deploy.docker("s", self.st, "compose", "up", "-d")[0], 1)    # 검사한 설정이 없으면 올리지 않는다
+
+    def test_prune_only_this_project(self):
+        """정해진 절차는 검사한 설정의 프로젝트가 빌드한 이미지만 정리한다. [deploy] prune_images = false 면 정리하지 않는다."""
+        self.addCleanup(deploy.OPTS.update, dict(deploy.OPTS))
+        os.makedirs(deploy.HOME, exist_ok=True)
+        deploy.keep_checked("s", '{"name": "shop", "services": {}}')
+        self.assertEqual(deploy.checked_project("s"), "shop")
+        deploy.keep_checked("s", '{"name": "a b", "services": {}}')
+        self.assertIsNone(deploy.checked_project("s"))                 # 모양이 다르면 정리하지 않는다
+        deploy.load_opts({"deploy": {"prune_images": False}})
+        self.assertFalse(deploy.OPTS["prune_images"])
+        deploy.load_opts({})
+        self.assertTrue(deploy.OPTS["prune_images"])
 
     def test_lock_without_waiting(self):
         with c.Lock("x"):

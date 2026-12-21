@@ -137,6 +137,10 @@ impl App {
                 self.settings.lock_on_session_lock = !self.settings.lock_on_session_lock;
                 self.settings.save();
             }
+            Action::ToggleSilentSignNotify => {
+                self.settings.notify_silent_sign = !self.settings.notify_silent_sign;
+                self.settings.save();
+            }
             Action::ToggleSleepLock => {
                 self.settings.lock_on_sleep = !self.settings.lock_on_sleep;
                 self.settings.save();

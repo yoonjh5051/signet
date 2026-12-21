@@ -33,7 +33,7 @@ pub(super) fn rows_for(app: &App) -> Vec<Row> {
                     glyph: glyph::PACKAGE,
                     tone,
                     title: s.name.clone(),
-                    sub: format!("{} · {}", s.repo.as_deref().unwrap_or("?"), s.branch.as_deref().unwrap_or("?")),
+                    sub: format!("{} · {}", s.repo_label(), s.branch.as_deref().unwrap_or("?")),
                     right: label.to_string(),
                     dot: app.unknown_tip(s) == Some(true),
                 }

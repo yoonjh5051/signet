@@ -56,6 +56,14 @@ def build(ev, s):
     """반환: (본문 bytes, 헤더 dict)"""
     head = f"[{s['name']}] " if s["name"] else ""
     title, detail = str(ev.get("title") or ""), str(ev.get("detail") or "")
+    if s["format"] != "json":            # 사람이 읽는 형식에는 요청한 주소와 키 지문을 싣지 않는다(json 에만)
+        for k, alt in (("ip", "어떤 주소"), ("fingerprint", "그 키")):
+            v = ev.get(k)
+            if isinstance(v, str) and len(v) >= 3:
+                detail = detail.replace(f"{v}에서", f"{alt}에서").replace(f"지문은 {v}입니다.", "").replace(v, alt)
+    if s["format"] == "slack":           # <url|글>, <!channel> 같은 표기를 글자로 보낸다
+        title, detail = (x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") for x in (title, detail))
+        head = head.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     sev = ev.get("severity") if ev.get("severity") in SEV else "info"
     if s["format"] == "ntfy":
         hd = {"Title": (head + title).encode("utf-8").decode("latin-1", "ignore") or "signet",
@@ -136,6 +144,17 @@ def main():
     floor = SEV.index(s["min_severity"])
     todo = [e for e in evs if (c.event_no(e["id"]) or 0) > after]
     sent = 0
+    # 보내기 전에 기록에서 밀려난 사건이 있다(사건이 쏟아졌다). 무엇이 빠졌는지 모르니 그 사실을 먼저 알린다.
+    lost = (c.event_no(todo[0]["id"]) or 0) - after - 1 if todo else 0
+    if lost > 0:
+        try:
+            send({"id": todo[0]["id"], "at": c.now(), "severity": "critical", "type": "events_lost",
+                  "title": "알림 일부를 보내지 못함",
+                  "detail": f"사건 {lost}건이 알림으로 나가기 전에 기록에서 밀려났습니다. 앱에서 사건 기록을 확인해 주세요."}, s)
+        except (OSError, urllib.error.URLError, ValueError) as e:
+            health(False, f"{type(e).__name__}: {str(e)[:150]}", 0)
+            return 1
+        sent += 1
     for ev in todo:
         want = (ev.get("type") not in SKIP and SEV.index(ev.get("severity") if ev.get("severity") in SEV else "info") >= floor
                 and _age(ev) <= MAX_AGE)

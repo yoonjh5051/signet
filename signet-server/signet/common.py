@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 import tomllib
@@ -24,8 +25,9 @@ OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks",
             "/manage/password", "/manage/otp", "/manage/accounts", "/manage/github", "/manage/signers/remove",
             "/manage/signers/approve", "/manage/settings")
 
-ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host"}
+ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+TS_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")          # 사건·상태의 UTC 시각
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 # root 가 git 을 부를 때는 남의 설정을 읽지 않는다.
@@ -44,7 +46,7 @@ def now():
 
 
 STACKS_D = f"{ETC}/stacks.d"         # 원격으로 추가한 스택(<이름>.json)과 제외 표시(<이름>.removed)
-GH_OWNER_FILE = f"{ETC}/gh-owner"    # gh-token 주인의 계정 이름(조회해 저장해 둔 값)
+GH_OWNER_FILE = f"{ETC}/gh-owner"    # gh-token 주인의 계정 이름(조회해 저장해 둔 값)과, 믿기로 한 주인(trusted 줄)
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 
 
@@ -54,14 +56,7 @@ def gh_owner(refresh=False):
     조회 결과를 파일에 저장해 두고 쓴다. refresh=True 면 토큰이 저장값보다 새로울 때만
     GitHub 에 다시 묻는다(네트워크가 있는 수집 부품이 부른다).
     """
-    def read():
-        try:
-            with open(GH_OWNER_FILE, encoding="ascii") as f:
-                v = f.read().strip()
-            return v if OWNER_RE.match(v) else None
-        except (OSError, ValueError):
-            return None
-    cur = read()
+    cur = _owner_file()[0]
     if not refresh:
         return cur
     try:
@@ -76,13 +71,45 @@ def gh_owner(refresh=False):
         return cur
     login = (gh_get("user") or {}).get("login")
     if isinstance(login, str) and OWNER_RE.match(login):
+        trusted = _owner_file()[1] or login      # 처음 받은 토큰의 주인은 믿는다(서버에서 넣은 것)
         try:
             with open(GH_OWNER_FILE, "w", encoding="ascii") as f:   # 같은 파일에 덮어쓴다
-                f.write(login + "\n")
-            return login
+                f.write(f"{login}\ntrusted {trusted}\n")
         except OSError:
-            pass
+            return cur
+        if login.lower() != trusted.lower() and (cur or "").lower() != login.lower():
+            emit("gh_token_owner_changed", "critical", "GitHub 토큰 주인 바뀜",
+                 f"새 토큰의 주인은 {login}입니다. 이 계정의 저장소는 서명한 승인으로 소유자를 추가하기 전에는 "
+                 f"스택으로 넣을 수 없습니다.", owner=login)
+        return login
     return cur
+
+
+def _owner_file():
+    """gh-owner 파일: (토큰 주인, 믿기로 한 주인). 예전 형식(한 줄)이면 그 주인을 믿는다."""
+    try:
+        with open(GH_OWNER_FILE, encoding="ascii") as f:
+            rows = f.read(512).split("\n")
+    except (OSError, ValueError):
+        return None, None
+    login = rows[0].strip() if rows and OWNER_RE.match(rows[0].strip()) else None
+    trusted = login
+    for r in rows[1:]:
+        if r.startswith("trusted "):
+            t = r[8:].strip()
+            trusted = t if OWNER_RE.match(t) else None
+    return login, trusted
+
+
+def trusted_gh_owner():
+    """토큰 주인 가운데 저장소 소유자로 믿는 이름. 토큰을 다른 계정의 것으로 바꾸면 믿지 않는다.
+
+    원격으로 토큰을 바꾸는 데는 서명한 승인이 없다. 토큰 주인을 그대로 믿으면 토큰 교체가 서명 없는
+    소유자 추가가 된다. 새 주인을 믿으려면 서명한 승인으로 소유자를 추가하거나(owner_add), 서버에서
+    gh-owner 파일을 지운다(다음 수집이 그 토큰의 주인을 처음 것으로 믿는다).
+    """
+    login, trusted = _owner_file()
+    return login if login and trusted and login.lower() == trusted.lower() else None
 
 
 LIMITS = {"signers": 8, "pending_signers": 8, "accounts": 16, "remote_stacks": 16, "sessions": 8,
@@ -198,9 +225,10 @@ def added_owners():
 
 
 def owners(cfg):
-    """원격으로 추가할 수 있는 저장소의 소유자: gh-token 의 주인과 [remote_stacks] owners. 설정에 적힌 표기 그대로."""
+    """원격으로 추가할 수 있는 저장소의 소유자: 믿는 gh-token 주인과 [remote_stacks] owners, 서명해 더한 소유자.
+    설정에 적힌 표기 그대로."""
     out = []
-    me = gh_owner()
+    me = trusted_gh_owner()
     if me:
         out.append(me)
     for o in ((cfg.get("remote_stacks") or {}).get("owners") or []) + added_owners():
@@ -398,6 +426,7 @@ class Lock:
 
 EVENTS = f"{STATE}/events.jsonl"
 EVENTS_KEEP = 2000
+EVENTS_CRITICAL_KEEP = 200      # 잘라 낸 부분에서 더 남기는 긴급 사건 수
 
 
 GH_TOKEN_FILE = f"{ETC}/gh-token"   # fine-grained PAT, Actions 읽기 전용 (root 600)
@@ -612,7 +641,11 @@ def emit(etype, severity, title, detail="", **extra):
               "type": etype, "title": title, "detail": detail}
         ev.update({k: v for k, v in extra.items() if v is not None})
         lines.append(json.dumps(ev, ensure_ascii=False) + "\n")
-        lines = lines[-EVENTS_KEEP:]
+        if len(lines) > EVENTS_KEEP:
+            # 잘려 나가는 것 가운데 긴급 사건은 조금 더 남긴다. 사건을 쏟아 내 키 등록 같은 경보를 알림이
+            # 나가기 전에 밀어내지 못하게 하려는 것이다(번호 순서는 그대로).
+            old = [ln for ln in lines[:-EVENTS_KEEP] if '"severity": "critical"' in ln][-EVENTS_CRITICAL_KEEP:]
+            lines = old + lines[-EVENTS_KEEP:]
         tmp = EVENTS + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -622,11 +655,25 @@ def emit(etype, severity, title, detail="", **extra):
     return ev
 
 
+def read_untrusted(path, limit=1 << 20):
+    """남이 쓸 수 있는 곳의 파일을 읽는다. 링크를 따라가지 않고(마지막 칸), FIFO·장치 파일에서 멈추지 않으며,
+    보통 파일만, limit 바이트까지만 읽는다. 아니면 OSError."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"보통 파일이 아님: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read(limit).decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise OSError(str(e))
+    finally:
+        os.close(fd)
+
+
 def read_git_head(git_dir):
     """남의 소유 저장소에서 git 을 실행하지 않고 HEAD 커밋을 파일로 읽는다."""
     try:
-        with open(os.path.join(git_dir, "HEAD"), encoding="ascii") as f:
-            head = f.read().strip()
+        head = read_untrusted(os.path.join(git_dir, "HEAD"), 4096).strip()
         if SHA_RE.match(head):
             return head
         if not head.startswith("ref: "):
@@ -635,16 +682,14 @@ def read_git_head(git_dir):
         if ".." in ref or not ref.startswith("refs/"):
             return None
         try:
-            with open(os.path.join(git_dir, ref), encoding="ascii") as f:
-                sha = f.read().strip()
+            sha = read_untrusted(os.path.join(git_dir, ref), 4096).strip()
             return sha if SHA_RE.match(sha) else None
         except OSError:
             pass
-        with open(os.path.join(git_dir, "packed-refs"), encoding="ascii") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) == 2 and parts[1] == ref and SHA_RE.match(parts[0]):
-                    return parts[0]
+        for line in read_untrusted(os.path.join(git_dir, "packed-refs"), 16 << 20).splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == ref and SHA_RE.match(parts[0]):
+                return parts[0]
     except OSError:
         return None
     return None

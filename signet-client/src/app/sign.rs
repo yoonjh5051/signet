@@ -1,13 +1,13 @@
 //! 키와 잠금: 암호 창, 서명 요청과 승인 서명의 처리.
 
 use signet::ipc::Response;
-use signet::signlog::{self, Outcome, SignRecord};
+use signet::signlog::{self, Kind, Outcome, SignRecord};
 use signet::sshkey;
 use signet::util::{self, now_unix, Secret};
 
 use crate::manage::ApproveJob;
 use crate::signing::{self, SignJob, SignResult};
-use crate::tray::TrayState;
+use crate::tray::{Level, TrayState};
 use crate::win;
 
 use super::{post, App, EditId, Msg, Prompt, WinKind};
@@ -111,8 +111,10 @@ impl App {
         }
         let Some(job) = self.jobs.pop_front() else { return };
         match self.vault.secret() {
+            // 커밋도 태그도 아닌 내용은 풀려 있어도 묻는다. git 이 평소에 보내는 것이 아니다.
             None => self.open_prompt(Some(job), None),
-            // 풀려 있으면 어느 브랜치든 묻지 않고 서명한다.
+            Some(_) if job.payload.kind == Kind::Other => self.open_prompt(Some(job), None),
+            // 풀려 있으면 어느 브랜치든 묻지 않고 서명한다. 알림으로 알린다(on_sign_done).
             Some(secret) => {
                 self.signing = true;
                 signing::run_sign(job, secret, self.vault.clone());
@@ -170,11 +172,18 @@ impl App {
 
     pub(super) fn on_sign_done(&mut self, r: SignResult) {
         self.signing = false;
+        // 창 없이 서명한 것: 서명 창이 떠 있지 않았다.
+        let silent = self.prompt.is_none();
         if r.code == 0 {
             if !self.unlocked() {
                 self.vault.unlock(r.secret);
             }
             self.last_use = now_unix();
+            if silent && self.settings.notify_silent_sign {
+                let what = if r.job.payload.subject.is_empty() { r.job.payload.kind.label().to_string() } else { r.job.payload.subject.clone() };
+                let repo = std::path::Path::new(&r.job.repo.toplevel).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.tray.notify("Signet: 서명했습니다", &format!("{repo} · {what}"), Level::Info);
+            }
             self.record(&r.job, Outcome::Signed, r.object);
             let _ = r.job.reply.send(Response::Signed { code: 0, stdout: r.stdout, stderr: r.stderr });
             self.close_prompt();

@@ -36,8 +36,9 @@ python3 signet-cli/signetctl.py enroll https://example.com/ops/v1 --name my-lapt
 
 - `--name`은 기기 이름이고 서명자 이름이 됩니다. 다른 키는 `--key ~/.ssh/다른키.pub`로 고릅니다. 받는 키는 `ssh-ed25519`와 `sk-ssh-ed25519@openssh.com`입니다.
 - 공개 키(`.pub`)만 읽습니다. 비밀 키 파일은 열지 않습니다.
-- 서버 설정에 따라 새 키는 관리자의 승인을 기다립니다. 승인 전에는 조회가 되지 않습니다.
+- 서버의 첫 키가 아니면 새 키는 관리자의 승인을 기다립니다. 승인 전에는 조회가 되지 않습니다.
 - 같은 이름의 기기가 이미 있으면 먼저 묻습니다. 등록하면 그 기기는 다시 등록해야 합니다.
+- 이미 등록된 키로 다시 등록하면(조회 토큰을 잃었을 때) 그 키로 서명해 토큰만 다시 받습니다. `ssh-agent`에 키가 올라가 있거나 비밀 키 파일이 공개 키 옆에 있어야 합니다. 서버 0.13부터 필요합니다.
 
 ### 2. 커밋에 서명하기
 
@@ -66,7 +67,7 @@ python3 signet-cli/signetctl.py approve shop                # 기다리는 커�
 
 | 것 | 곳 |
 |---|---|
-| 서버 주소, 조회 토큰, 기기 이름, 계정 아이디 | `~/.config/signetctl/config.json` (권한 600. Windows에서는 `%APPDATA%\signetctl`) |
+| 서버 주소, 조회 토큰, 기기 이름, 계정 아이디 | `~/.config/signetctl/config.json` (권한 600. Windows에서는 이 PC에만 있는 `%LOCALAPPDATA%\signetctl`. 예전 위치 `%APPDATA%\signetctl`의 파일은 읽고, 다시 저장할 때 지웁니다) |
 | 비밀번호, OTP 코드 | 두지 않습니다. 물어서 받고, 요청을 보낸 뒤 버립니다. 명령줄 인자로는 받지 않습니다 |
 | 로그인 세션 | 두지 않습니다. 명령 하나가 끝나면 서버에 닫아 달라고 합니다 |
 

@@ -2,6 +2,49 @@
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(올리지 않는 파일)에 있다. 없으면 `.signet.env.example` 을 복사해 채운다.
 
+## 0-D. 서버 0.13: 발급은 서명으로만 (2026-12-21 밤, 사용자 결정) — 앱 할 일
+
+사용자 결정: "첫 관리 계정은 서버 명령으로 만들고, 앱에서는 첫 인증서 말고는 발급을 전부 서명으로 한다." 서버 쪽은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-B 절, 형식은 명세(`docs/ops-api-spec.md`) 5절과 6.14. 0-C 의 `account_reset` 은 target 이 바뀌었으니 아래를 따른다.
+
+- **계정 만들기.** `POST /manage/accounts {"op": "add", "name", "role", "pw", "approval"}`. 역할은 꼭 고르게 한다(기본값을 두지 않는다). 비밀번호는 앱이 scrypt 로 계산해 `pw` 로 보낸다(NFC UTF-8, 소금 16바이트 무작위를 소문자 16진으로, `n=32768 r=8 p=1`, 결과 32바이트를 소문자 16진으로). 10자 미만은 앱이 먼저 막는다(서버는 해시만 받아 길이를 모른다). 승인은 `account_add`, target `<이름>:<역할>:<hash 앞 16자>`.
+- **admin 으로 올리기.** `{"op": "role", "name", "role": "admin", "approval"}`, 승인 `account_admin`, target 그 이름. 다른 역할로 바꾸는 것은 전처럼 서명 없이.
+- **남의 재설정.** 대상이 admin 이거나 승인자면: 비밀번호는 `pw` 를 계산해 `{"op": "passwd", "name", "pw", "approval"}`, 승인 `account_reset`, target `passwd:<이름>:<hash 앞 16자>`. OTP 지우기는 target `clear_otp:<이름>`.
+- **토큰 다시 받기.** 이 PC 의 키가 이미 허용돼 있으면 `POST /signers` 에 `approval` 을 붙인다: action `token_renew`, target 그 키의 지문, **이 키로** 서명. `server_id` 는 `/signers/check` 응답에 있다(로그인을 한 번 더 하면 OTP 코드를 또 써야 해서 거기에 실었다). 없으면 `400 signature_required`. 기기 이름은 그 키가 허용된 이름이어야 한다(`/signers/check` 의 `same_key` 로 안다).
+- **새 키는 늘 대기.** 첫 키가 아니면 `"approval": "pending"` 이 늘 온다. "관리자의 승인을 기다립니다"를 기본 안내로 둔다. 0-C 의 "같은 이름의 키" 문구는 이 안내에 합친다.
+- **설정 화면.** "서명 키 등록 시 관리자 승인" 스위치를 뺀다(`signer_approval` 은 늘 `true`, 끄면 `400 fixed`). OTP 필수만 남는다.
+- **새 사건 `requests_flood`**(critical, admin 만): "요청 거부가 쏟아짐". 누가 창구로 요청을 쏟고 있다는 뜻이라 사건 목록을 열어 보게 한다.
+- 서명 승인을 만드는 코드는 `owner_add` 와 같은 길(`src/app/manage.rs`)을 쓴다. 이 PC 의 키가 아직 허용되지 않았으면 위 일들은 할 수 없다고 미리 알린다.
+
+## 0-C. 서버 0.13 점검 수정에 맞출 것 (2026-12-21 밤) — 앱 할 일
+
+서버가 과한 동작 점검(A1~C13)을 고치면서 앱이 받는 것이 조금 바뀌었다. 자세한 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절과 명세(`docs/ops-api-spec.md` 3.1, 3.4, 6.2, 6.14).
+
+- **`account_reset` 승인.** 관리 화면의 계정 목록에서 다른 admin 이나 어느 스택의 `approvers` 에 든 계정의 비밀번호 바꾸기, OTP 지우기는 `approval`(action `account_reset`, target 그 계정 이름)을 붙인다. 없으면 `400 signature_required`. 승인을 만드는 길은 `owner_add` 와 같다(`src/app/manage.rs`). 누가 승인자인지는 `/status` 의 `stacks[].approval.approvers` 로 안다. 모르면 늘 붙여도 된다(서버가 필요 없는 승인은 보지 않는다).
+- **자기 계정.** 계정 목록에서 자기 계정의 비밀번호 바꾸기, OTP 지우기 단추를 감춘다(`400 self`). 자기 비밀번호는 내 계정 탭(`/manage/password`)에서 바꾼다.
+- **`/status` 의 빠진 키.** admin 이 아니면 `github`, `backups`, `remote_stacks`, `host.ssh_banned`, `host.updates` 가 없다. 그 칸을 감추고, 없다고 오류로 보지 않는다.
+- **`/signers` 의 대기 키.** admin 이 아니면 `pending[]` 에 `ip`·`account` 가 없다.
+- **`/repos`.** admin 이 아닌 계정의 토큰에는 `403 forbidden`. 스택 추가 화면은 admin 에게만 열리므로 평소에는 닿지 않는다. 받았으면 목록 칸을 비운다.
+- **새 사건 `gh_token_owner_changed`**(critical, admin 만): "GitHub 토큰 주인 바뀜". 그 주인의 저장소를 쓰려면 서명해 소유자로 더하라는 안내로 소유자 화면을 연다.
+- **같은 이름의 키**: 이미 허용된 이름으로 등록하면 OTP 를 확인했어도 `"approval": "pending"` 이 온다. "같은 이름의 기기가 이미 있어 관리자 승인을 기다립니다"로 안내한다.
+- **첫 키**: 키를 한 번이라도 폐기한 서버에서는 첫 키도 승인을 기다린다. 승인할 키가 없으면 서버에서 `signet add-signer` 로 넣으라고 안내한다.
+- **현재 비밀번호 재확인**: 틀리면 로그인 실패로 세므로 `429 rate_limited` 가 올 수 있다. 10분 뒤에 다시 하라고 안내한다.
+
+## 0-B. 과한 동작 점검에서 고친 것 (2026-12-21 저녁, 사용자 요청)
+
+앱과 명령줄 도구에서 필요보다 많이 하던 것을 고쳤다. 서버에서 나온 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절에 남겼다.
+
+- **창 없이 한 서명 알림.** 키가 풀려 있어 묻지 않고 서명하면 Windows 알림(저장소 폴더 이름 · 커밋 제목)을 띄운다. 같은 사용자의 다른 프로그램이 파이프로 서명을 받아 가도 알아채게 하려는 것이다. 설정의 잠금 묶음에 끄는 단추(`notify_silent_sign`, 기본 켜짐). 창이 떠 있었는지는 `on_sign_done` 에서 `self.prompt` 로 가린다.
+- **커밋·태그가 아닌 내용은 늘 묻는다.** `signlog::describe` 가 `Kind::Other` 로 읽은 내용은 풀려 있어도 서명 창을 띄운다(`pump_jobs`). git 이 평소에 보내는 것이 아니다.
+- **잠금 기본값은 그대로 두었다.** 검토는 자동 잠금 기본 켜기를 권했지만 3절 3번(부팅 뒤 첫 사용 때 한 번)이 사용자가 정한 것이라 바꾸지 않았다. 바꾸려면 사용자에게 먼저 묻는다.
+- **git 서명 설정 되돌리기.** "적용"이 처음 쓸 때 네 값(`gpg.format`, `user.signingkey`, `commit.gpgsign`, `tag.gpgsign`)의 이전 값을 `settings.git.signing_before` 에 적어 두고, "제거"가 그 값으로 되돌린다. 기록이 없으면(0.13 전에 적용) 전처럼 지운다. 다른 서명 방식(OpenPGP 등)을 쓰던 사람이 제거하면 원래 설정이 돌아온다.
+- **파이프 상한.** 한 번에 붙드는 연결은 16개(`ipc::MAX_CONNECTIONS`). 넘으면 바로 오류로 답하고 닫는다. 서명할 내용은 8 MiB 까지만 읽는다(`signing::read_limited`). 승인 서명의 임시 파일도 `create_new` 로 만든다.
+- **배포 기록은 창이 보일 때만.** `/deploys` 는 화면에만 쓰여 창이 숨어 있으면 받지 않는다(`net::Shared::visible`, 창을 열면 바로 새로 받는다). `/status`, `/signers` 는 트레이 경고에 쓰여 그대로 받는다.
+- **서명 기록 상한.** `sign-log.jsonl` 은 읽을 때 5000건이 넘으면 최근 5000건만 남긴다.
+- **남는 토큰.** 빌드에 넣은 서버 주소가 바뀌면 예전 서버의 조회 토큰을 자격 증명 관리자에서 지운다.
+- **명령줄 도구.** Windows 에서 설정(토큰)을 로밍 프로필(`%APPDATA%`)이 아니라 `%LOCALAPPDATA%` 에 둔다. 예전 파일은 읽고, 다시 저장할 때 지운다. Windows 에서 "권한 600" 이라고 찍던 것을 고쳤다.
+- **시험.** `signing::tests::sign_copy_signs_what_was_read`(실제 ssh-keygen, 임시 키), `settings::tests::defaults`(새 항목의 기본값), 명령줄 도구 `test_windows_config_stays_on_this_pc`.
+- **지우는 순서.** 앱을 지울 때 쓸 정리 기능은 만들지 않고 README 보안 메모에 순서를 적었다(git 연동 끄기 → 서명 설정 제거 → 폴더와 자격 증명 지우기). 순서를 어기면 git 이 없는 `signet-sign.exe` 를 불러 서명이 실패한다(안전한 쪽으로 실패한다).
+
 ## 0-A. 앱에서 더한 것 (2026-12-21 오후, 사용자 요청)
 
 0-0 절을 넣은 뒤 사용자가 차례로 요청해 넣은 것이다. 자세한 사용법은 README.

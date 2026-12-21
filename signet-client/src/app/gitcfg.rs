@@ -9,6 +9,9 @@ use signet::util::now_unix;
 
 use super::{post, App, Deferred, GitState, Msg, RegStatus, SigningState};
 
+/// "적용"이 쓰는 global git 설정. "제거"는 적용하기 전의 값으로 되돌린다.
+const SIGNING_KEYS: [&str; 4] = ["gpg.format", "user.signingkey", "commit.gpgsign", "tag.gpgsign"];
+
 impl App {
     // ── git 연동 ──
 
@@ -135,6 +138,11 @@ impl App {
         if self.settings.key_path.is_empty() {
             return Err("먼저 서명 키를 설정하세요".into());
         }
+        // 처음 적용할 때만 지금 값을 적어 둔다("켜기"로 다시 켤 때 덮어쓰면 원래 값을 잃는다).
+        if self.settings.git.signing_before.is_none() && self.signing_state() == SigningState::None {
+            self.settings.git.signing_before = Some(SIGNING_KEYS.iter().map(|k| (k.to_string(), git::config_get(k))).collect());
+            self.settings.save();
+        }
         git::config_set("gpg.format", "ssh")?;
         git::config_set("user.signingkey", &key)?;
         git::config_set("commit.gpgsign", "true")?;
@@ -152,15 +160,21 @@ impl App {
         Ok(())
     }
 
-    /// 앱이 적용한 서명 설정(`gpg.format`·`user.signingkey`·`commit.gpgsign`·`tag.gpgsign`)을 지운다.
-    /// 다른 키를 가리키는 설정은 이 앱이 한 것이 아니므로 건드리지 않는다.
+    /// 앱이 적용한 서명 설정(`gpg.format`·`user.signingkey`·`commit.gpgsign`·`tag.gpgsign`)을 적용하기 전의 값으로 되돌린다.
+    /// 그 기록이 없으면 지운다. 다른 키를 가리키는 설정은 이 앱이 한 것이 아니므로 건드리지 않는다.
     pub(super) fn git_remove_signing(&mut self) -> Result<(), String> {
         if self.signing_state() == SigningState::None {
             return Err("이 키로 적용된 git 서명 설정이 없습니다".into());
         }
-        for key in ["commit.gpgsign", "tag.gpgsign", "user.signingkey", "gpg.format"] {
-            git::config_unset(key)?;
+        let before = self.settings.git.signing_before.clone().unwrap_or_default();
+        for key in SIGNING_KEYS {
+            match before.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_deref()) {
+                Some(v) => git::config_set(key, v)?,
+                None => git::config_unset(key)?,
+            }
         }
+        self.settings.git.signing_before = None;
+        self.settings.save();
         self.refresh_git();
         Ok(())
     }

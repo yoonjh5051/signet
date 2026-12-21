@@ -55,6 +55,8 @@ pub struct Settings {
     pub auto_lock_minutes: u32,
     pub lock_on_session_lock: bool,
     pub lock_on_sleep: bool,
+    /// 키가 풀려 있어 창 없이 서명했을 때 Windows 알림을 띄울지. 내가 하지 않은 서명을 알아채게 한다.
+    pub notify_silent_sign: bool,
     /// info 사건도 Windows 알림으로 띄울지.
     pub notify_info: bool,
     /// 주 창을 닫으면 끝내지 않고 트레이로 숨길지. 끄면 닫을 때 앱이 끝난다.
@@ -96,9 +98,11 @@ impl Default for Settings {
             key_path: String::new(),
             device_name: String::new(),
             server_url: DEFAULT_SERVER.to_string(),
+            // 부팅 뒤 처음 쓸 때 한 번만 묻는다(사용자가 정한 것, HANDOVER 3절 3번). 풀린 동안 창 없이 한 서명은 알림으로 알린다.
             auto_lock_minutes: 0,
             lock_on_session_lock: false,
             lock_on_sleep: false,
+            notify_silent_sign: true,
             notify_info: false,
             close_to_tray: true,
             git: GitIntegration::default(),
@@ -111,6 +115,9 @@ impl Default for Settings {
 #[serde(default)]
 pub struct GitIntegration {
     pub global: Option<Registration>,
+    /// 서명 설정(`gpg.format` 등)을 처음 적용하기 전에 있던 값. 없던 키는 `None`. "제거"할 때 이 값으로 되돌린다.
+    /// 이 기록이 없으면(0.13 전에 적용함) 전처럼 지우기만 한다.
+    pub signing_before: Option<Vec<(String, Option<String>)>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -269,6 +276,10 @@ mod tests {
         assert!(s.close_to_tray);
         assert_eq!(s.theme, ThemeMode::System);
         assert_eq!(s.sidebar_width, SIDEBAR_DEFAULT);
+        // 이 항목이 없던 때의 설정 파일도 창 없이 한 서명을 알린다. 잠금은 부팅 뒤 한 번 그대로다.
+        assert!(s.notify_silent_sign);
+        assert_eq!((s.auto_lock_minutes, s.lock_on_session_lock, s.lock_on_sleep), (0, false, false));
+        assert!(s.git.signing_before.is_none());
     }
 
     #[test]

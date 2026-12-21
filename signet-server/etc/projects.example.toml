@@ -17,18 +17,13 @@ listen = "127.0.0.1:3300"        # 창구가 듣는 주소. 리버스 프록시�
 # remote_rollback = true              # 앱에서 이전 배포본으로 되돌릴 수 있게 한다(admin 계정). 기본은 서버 명령으로만
 # rollback_depth = 5                  # 되돌릴 수 있는 최근 배포본 개수(1~20)
 
-# [accounts]
-# signer_requires = "otp"        # OTP 를 확인한 요청의 새 서명 키는 승인 없이 바로 허락한다. 기본 "approve": 전부 관리자가 승인한다(웹 화면 또는 signet approve-signer). 웹 설정 탭에서 고르면 그 값이 먼저다
-# web_requests = true            # 직접 만든 관리 화면이 내려놓는 계정 요청을 받는다. 기본은 받지 않는다
-# default_role = "viewer"        # 새 계정의 역할: viewer(조회) · deployer(+키 등록·재배포) · admin(+스택 추가·제외). 기본 "admin"
-# web_roles = true               # 관리 화면이 역할을 정하거나 바꿀 수 있게 한다. 기본은 못 한다
-
 # [retention]
 # deploy_logs_days = 90
 # deploys_keep = 1000
 
 # [deploy]
 # parallel = 2                   # 스택을 이 수만큼 함께 배포한다(1~8). 기본 1: 차례로 하나씩. 빌드가 겹치는 만큼 메모리를 더 쓴다
+# prune_images = false          # 배포가 끝나면 그 스택이 빌드하다 남은 이름 없는 이미지를 지운다(기본). 끄면 지우지 않는다
 
 # 원격 스택 추가(계정·OTP 확인을 거친 요청). 적지 않으면 꺼져 있다.
 # 추가할 수 있는 저장소는 /etc/signet/gh-token 주인의 것뿐이고, 배포 폴더는 이 아래 <스택 이름> 이다.

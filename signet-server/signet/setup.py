@@ -474,6 +474,7 @@ def check(argv):
             if conf is None:
                 line(False, f"compose 설정 ({src})", err)
             else:
+                conf.pop(deploy.RAW, None)
                 if conf.pop(deploy.ENV_FILE_UNSEEN, None):
                     line(None, "env_file", "이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못합니다")
                 allow = policy.read_allow(st)
@@ -613,7 +614,11 @@ def doctor(argv):
     from . import notify as nt
     if os.path.exists(f"{c.ETC}/notify-url"):
         ns = nt.settings()
-        h = c.read_json(f"{c.VAR}/notify/health.json", {}) or {}
+        try:
+            h = json.loads(c.read_untrusted(f"{c.VAR}/notify/health.json", 65536))
+        except (OSError, ValueError):
+            h = {}
+        h = h if isinstance(h, dict) else {}
         if ns is None:
             line(False, "앱 밖 알림", f"{c.ETC}/notify-url 의 주소를 쓸 수 없습니다 (https:// 로 시작하는 한 줄이어야 합니다)")
         elif h.get("ok") is False:
@@ -641,7 +646,8 @@ def doctor(argv):
             n = sum(1 for ln in f if ln.strip() and not ln.startswith("#"))
     except OSError:
         n = 0
-    pend = c.read_json(f"{c.ETC}/pending_signers.json", []) or []
+    pend = (c.read_json(f"{c.ETC}/pending_signers.json", {}) or {})
+    pend = pend.get("pending") if isinstance(pend, dict) and isinstance(pend.get("pending"), list) else []
     line(n > 0 or None, "서명 키", f"{n}개" + (f", 승인 대기 {len(pend)}개 (signet list-signers)" if pend else "")
          + ("" if n else " — 허락한 키가 없어 어떤 커밋도 배포되지 않습니다"))
 
