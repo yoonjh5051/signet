@@ -113,7 +113,7 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 
 1~4는 앱에 반영했다(2026-12-21): 등록 전 `POST /signers/check`, `replaces` 표시와 "다른 이름으로 다시 등록", "관리자 승인 대기" 문구, `signer_declined`, `otp_setup_required` 안내, "OTP 를 넣으면 바로 등록" 문구 삭제.
 
-- **서버에 부탁할 것:** 대기 중인 PC 의 조회 토큰은 승인 전에 `401` 이라 그 PC 는 `signer_declined` 사건을 받지 못한다. 거부된 토큰(또는 대기 중인 토큰)에 구별되는 오류 코드를 주면 앱이 바로 알릴 수 있다.
+- **앱이 부탁한 것을 넣었다(2026-12-21):** 대기 중이거나 거부된 요청의 조회 토큰에는 `401` 의 `error` 로 `signer_pending`·`signer_declined` 를 준다(`serve.token_wait`, 해시는 `state/.signer-tokens.json` 에 두고 내보내지 않는다. 거부 기록은 30일·64건). 앱은 대기 중의 조회에서 이 값을 읽으면 된다(`signet-client/HANDOVER.md`).
 - 서버 여러 대와 묶음(10절)은 그대로 남아 있다.
 
 **서버에서 남은 일**

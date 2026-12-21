@@ -111,6 +111,12 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(enroll.pending(), [])
         self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
         self.assertEqual(self.events()[-1], "signer_declined")
+        w = json.load(open(enroll.waiting_path()))                       # 그 PC 의 조회에 거부됐다고 답할 수 있게 적어 둔다
+        self.assertEqual((w["pending"], list(w["declined"])), ([], [self.req["token_sha256"]]))
+        self.assertEqual(oct(os.stat(enroll.waiting_path()).st_mode & 0o777), "0o640")
+        enroll.apply(dict(self.req, otp=False, account="alice"))         # 다시 요청하면 대기로 돌아간다
+        w = json.load(open(enroll.waiting_path()))
+        self.assertEqual((w["pending"], w["declined"]), ([self.req["token_sha256"]], {}))
 
     def test_approve_mode_and_unconfirmed_account(self):
         with open(f"{self.d}/projects.toml", "w") as f:

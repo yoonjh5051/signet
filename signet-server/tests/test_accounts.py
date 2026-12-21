@@ -725,6 +725,18 @@ class AccountsTest(unittest.TestCase):
         enroll.main()
         self.assertEqual(enroll.pending(), [])
 
+    def test_waiting_token_gets_a_reason(self):
+        """승인을 기다리거나 거부된 요청의 조회 토큰은 401 이되, error 로 까닭을 알려 준다."""
+        import hashlib
+        sha = lambda t: hashlib.sha256(t.encode()).hexdigest()    # noqa: E731
+        c.write_json(f"{c.STATE}/.signer-tokens.json", {"pending": [sha("sgt_" + "p" * 40)], "declined": {sha("sgt_" + "d" * 40): c.now()}})
+        ask = lambda t: self.web("GET", "/status", headers={"Authorization": "Bearer " + t})    # noqa: E731
+        for tok, want in (("sgt_" + "p" * 40, "signer_pending"), ("sgt_" + "d" * 40, "signer_declined"), ("sgt_" + "x" * 40, "unauthorized")):
+            r = ask(tok)
+            self.assertEqual((r.status, r.json), (401, {"error": want}))
+        self.assertEqual(self.web("GET", "/signers").json, {"error": "unauthorized"})
+        self.assertEqual(self.web("GET", "/.signer-tokens.json").status, 401)
+
     def test_device_name_check(self):
         """등록 전에 기기 이름이 쓰이는지 묻는다. 비밀번호만 보고, OTP 코드를 쓰지 않는다."""
         import hashlib

@@ -351,6 +351,22 @@ class H(BaseHTTPRequestHandler):
         rec = accounts.load().get(account)
         return set() if rec is None else accounts.scope_of(rec)
 
+    def token_wait(self):
+        """통하지 않는 조회 토큰이 승인을 기다리는 요청의 것인지, 거부된 요청의 것인지. 둘 다 아니면 None.
+
+        승인 전의 PC 는 조회를 못 하므로 사건으로는 거부를 알 수 없다. 그래서 401 의 error 로 알려 준다.
+        """
+        h = self.headers.get("Authorization", "")
+        if not h.startswith("Bearer sgt_"):
+            return None
+        digest = hashlib.sha256(h[7:].strip().encode()).hexdigest()
+        d = read_json(".signer-tokens.json") or {}
+        if any(isinstance(x, str) and hmac.compare_digest(x, digest) for x in d.get("pending") or []):
+            return "signer_pending"
+        if any(hmac.compare_digest(x, digest) for x in (d.get("declined") or {})):
+            return "signer_declined"
+        return None
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -828,7 +844,7 @@ class H(BaseHTTPRequestHandler):
         # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
         if not self.authed() and not (web and (path != "/repos" or (WEB["admin"] and accounts.can(web[2], "stacks")))):
             time.sleep(0.5)
-            return self.send(401, {"error": "unauthorized"})
+            return self.send(401, {"error": self.token_wait() or "unauthorized"})
 
         # 저장소 범위를 정해 둔 계정에는 그 저장소의 스택과 그 스택의 배포·알림만 내보낸다.
         sc = self.scope(web[0] if web else self.token_account)

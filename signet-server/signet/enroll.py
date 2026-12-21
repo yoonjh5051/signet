@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import sys
+import time
 
 from . import accounts as accts
 from . import admin
@@ -126,8 +127,33 @@ def _set_token(name, tok, account=None):
     rewrite(TOKENS, tl, 0o640, os.stat(TOKENS).st_gid if os.path.exists(TOKENS) else None)
 
 
-def publish():
-    """창구가 내보내는 목록을 다시 쓴다(지문만. 대기 중인 키도 같이 보인다)."""
+def waiting_path():
+    return f"{c.STATE}/.signer-tokens.json"
+
+
+def note_declined(items):
+    """거부했거나 버린 요청의 조회 토큰(해시)을 적어 둔다. 그 PC 가 조회하면 창구가 거부됐다고 답한다. 30일, 64건까지."""
+    old = (c.read_json(waiting_path(), {}) or {}).get("declined") or {}
+    cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30 * 86400))
+    keep = {k: v for k, v in old.items() if isinstance(v, str) and v >= cut}
+    for p in items:
+        if isinstance(p.get("token_sha256"), str) and HEX64.match(p["token_sha256"]):
+            keep[p["token_sha256"]] = c.now()
+    keep = dict(sorted(keep.items(), key=lambda kv: kv[1])[-64:])
+    return keep
+
+
+def publish(declined=()):
+    """창구가 내보내는 목록을 다시 쓴다(지문만. 대기 중인 키도 같이 보인다).
+
+    대기 중이거나 거부된 요청의 조회 토큰 해시는 따로 적는다(창구만 읽고 내보내지 않는다).
+    그 토큰으로 조회하면 창구가 401 의 error 로 signer_pending·signer_declined 를 알려 준다.
+    """
+    dec = note_declined(declined)
+    wait = [p["token_sha256"] for p in pending() if isinstance(p.get("token_sha256"), str)]
+    for h in wait:                         # 다시 요청해 대기 중이면 거부 기록은 지운다
+        dec.pop(h, None)
+    c.write_json(waiting_path(), {"pending": wait, "declined": dec})
     data = collect.signers()
     used = token_devices()
     data["pending"] = [{"principal": p.get("principal"), "fingerprint": p.get("fingerprint"),
@@ -206,7 +232,7 @@ def reject(fp, by):
     if not hit:
         raise ValueError("승인을 기다리는 키가 없습니다.")
     _save_pending([p for p in items if p not in hit])
-    publish()
+    publish(declined=hit)
     c.emit("signer_declined", "warning", f"서명 키 요청 거부: {hit[0].get('principal')}", f"{c.actor(by)} 요청을 거부했습니다. 지문은 {fp}입니다.",
            principal=hit[0].get("principal"), fingerprint=fp)
     return "요청 거부"
@@ -277,7 +303,7 @@ def remove_signer(who):
     if drop_p:
         _save_pending([p for p in items if p not in drop_p])
         out += [f"{p.get('principal')} ({p.get('fingerprint')}) 의 등록 요청을 버렸습니다." for p in drop_p]
-    publish()
+    publish(declined=drop_p)
     return "\n".join(out)
 
 

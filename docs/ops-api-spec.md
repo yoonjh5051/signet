@@ -642,3 +642,4 @@ v0.11: 형식은 더하기만 했다.
 - OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다. 앱은 "웹 화면에서 OTP를 설정하세요"로 안내한다. 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
 - `POST /web/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`(admin). 끄는 것은 OTP 로 로그인한 세션만(`403 otp_setup_required`). 사건 `settings_changed`. `/web/me` 의 `settings` 로 지금 값을 준다.
 - `/status` 의 `github` 에 `excess`(토큰에 있는 필요 없는 권한의 이름들. 없으면 `[]`, 아직 보지 않았으면 `null`), `kind`(`fine-grained`|`classic`), `expires`(없으면 `null`), `checked_at`. 사건 `gh_token_excess`(warning, admin 에게만).
+- 통하지 않는 조회 토큰의 `401` 이 까닭을 알려 준다: 승인을 기다리는 요청의 토큰이면 `{"error": "signer_pending"}`, 거부됐거나 버려진 요청의 토큰이면 `{"error": "signer_declined"}`(30일 동안), 그 밖에는 지금처럼 `unauthorized`. 승인 전의 PC 는 `/events` 를 받지 못하므로 앱은 대기 중에 조회의 이 값으로 거부를 안다. 다시 등록을 요청하면 `signer_pending` 으로 돌아간다. 상태 코드는 그대로 `401` 이라 옛 앱은 달라지는 것이 없다.
