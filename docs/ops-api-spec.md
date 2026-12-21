@@ -89,6 +89,7 @@
 | `remote_stacks.owner` | 문자열/null | 추가할 수 있는 저장소의 소유자 |
 | `remote_stacks.templates` | 배열 | 고를 수 있는 배포 절차 |
 | `stacks[].managed` | bool | 원격으로 추가한 스택이면 true |
+| `stacks[].host` | 문자열/null | 저장소가 GitHub 밖에 있는 스택이면 그 호스트(`git.example.com`, SSH 포트가 다르면 `git.example.com:2222`). GitHub 이면 `null` 이거나 없다. 이런 스택은 `ci.state` 가 늘 `none` 이다 |
 | `stacks[].deploy_key` | 문자열/null | 서버가 아직 저장소를 읽지 못한 원격 추가 스택의 배포 키(공개 키). GitHub 에 등록해야 한다 |
 | `stacks[].in_sync` | bool | `deployed_commit == github_tip` |
 | `stacks[].mode` | enum | 스택별 `observe` / `enforce` (v0.4). `enforce` 는 signet 이 직접 배포 |

@@ -120,7 +120,7 @@ pub fn is_wrong_passphrase(stderr: &str) -> bool {
     stderr.contains("incorrect passphrase")
 }
 
-/// git 이 넘긴 인자 그대로 서명한다. 암호는 번호표로 받아 간다.
+/// `ssh-keygen` 으로 서명한다. 인자는 부르는 쪽이 만든다(git 이 넘긴 것을 그대로 받지 않는다). 암호는 번호표로 받아 간다.
 pub fn sign(args: &[String], cwd: &Path, nonce: &str) -> std::io::Result<Output> {
     let mut cmd = Command::new(keygen_exe());
     cmd.args(args).current_dir(cwd);

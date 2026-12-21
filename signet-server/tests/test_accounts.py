@@ -407,6 +407,83 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(r.status, 200)
         return r.headers["Set-Cookie"].split(";")[0], r
 
+    def test_web_sessions_survive_restart(self):
+        """웹 세션 표를 적어 두면 창구가 다시 떠도 로그인이 이어진다. 파일에는 세션 값이 아니라 sha256 만 남는다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False)
+        serve._web.clear()
+        store = f"{self.d}/web-sessions.json"
+        serve.WEB_STORE["path"] = store
+        self.addCleanup(lambda: (serve.WEB.update(on=False), serve.WEB_STORE.update(path=None), serve._web.clear()))
+        admin.add_account("dan", PW, role="deployer")
+        admin.add_account("vera", PW, role="viewer")
+
+        cookie, _ = self.web_login("dan")
+        cookie2, _ = self.web_login("vera")
+        token = cookie.split("=", 1)[1]
+        text = open(store).read()
+        self.assertNotIn(token, text)
+        self.assertEqual(os.stat(store).st_mode & 0o777, 0o600)
+        self.assertEqual(len(json.loads(text)), 2)
+
+        serve._web.clear()                                              # 창구가 다시 뜬 모습
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie).status, 401)
+        self.assertEqual(serve.web_store_load(), 2)
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie).json["account"], "dan")
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie2).json["role"], "viewer")
+
+        # 로그아웃한 세션은 파일에서도 빠진다. 다시 떠도 되살아나지 않는다
+        self.assertEqual(self.web("POST", "/web/logout", cookie=cookie).status, 200)
+        serve._web.clear()
+        self.assertEqual(serve.web_store_load(), 1)
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie).status, 401)
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie2).status, 200)
+
+        # 지워진 계정의 세션은 되살려도 통하지 않는다(쓸 때마다 계정을 다시 본다)
+        admin.remove_account("vera")
+        serve._web.clear()
+        serve.web_store_load()
+        self.assertEqual(self.web("GET", "/web/me", cookie=cookie2).status, 401)
+
+    def test_web_session_store_is_not_trusted(self):
+        """적어 둔 표는 모양이 맞고, 만료 전이고, 지금의 세션 길이를 넘지 않는 것만 받는다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False)
+        serve._web.clear()
+        store = f"{self.d}/web-sessions.json"
+        serve.WEB_STORE["path"] = store
+        self.addCleanup(lambda: (serve.WEB.update(on=False), serve.WEB_STORE.update(path=None), serve._web.clear()))
+        now = time.time()
+        k = lambda ch: ch * 64
+        with open(store, "w") as f:
+            json.dump({
+                k("a"): [now + 300, "dan", False],                      # 받는다
+                k("b"): [now - 1, "dan", False],                        # 만료
+                k("c"): [now + 86400 * 365, "dan", True],               # 세션 길이(600초)를 넘는 만료 시각
+                k("d"): [now + 300, "../etc", False],                   # 계정 이름이 아님
+                k("e"): [now + 300, "dan", "yes"],                      # OTP 표시가 참·거짓이 아님
+                k("f"): [True, "dan", False],
+                "short": [now + 300, "dan", False],                     # sha256 이 아님
+                k("g"): [now + 300, "dan"],
+                k("h"): "x",
+            }, f)
+        self.assertEqual(serve.web_store_load(), 1)
+        self.assertEqual(list(serve._web), [k("a")])
+        for junk in ("", "[1, 2]", "{", "null"):
+            serve._web.clear()
+            open(store, "w").write(junk)
+            self.assertEqual(serve.web_store_load(), 0, junk)
+        os.unlink(store)
+        self.assertEqual(serve.web_store_load(), 0)                     # 파일이 없으면 빈 표로 시작한다
+        os.symlink(f"{self.d}/accounts.json", store)                    # 심볼릭 링크는 따라가지 않는다
+        self.assertEqual(serve.web_store_load(), 0)
+        os.unlink(store)
+
+        # 한도를 넘게 적혀 있으면 늦게 끝나는 것만 남긴다
+        with open(store, "w") as f:
+            json.dump({f"{i:064x}": [now + 10 + i, "dan", False] for i in range(serve.LIMITS["web_sessions"] + 5)}, f)
+        serve._web.clear()
+        self.assertEqual(serve.web_store_load(), serve.LIMITS["web_sessions"])
+        self.assertNotIn(f"{0:064x}", serve._web)
+
     def test_web_off_by_default(self):
         admin.add_account("alice", PW)
         self.assertFalse(serve.WEB["on"])

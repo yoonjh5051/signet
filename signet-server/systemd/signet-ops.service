@@ -16,6 +16,11 @@ ProtectSystem=strict
 ProtectHome=yes
 # 계정을 signet 에 만들었을 때 요청을 내려놓는 곳. 폴더 주인이 signet-ops 일 때만 실제로 쓸 수 있다.
 ReadWritePaths=-/var/lib/signet/enroll
+# 웹 화면의 세션 표(/run/signet-ops/web-sessions.json, 세션 값의 sha256 만)를 두는 곳. 창구를 다시 시작해도
+# 브라우저가 로그아웃되지 않는다. 멈추면(stop) 지워지고, 서버를 다시 켜도 지워진다.
+RuntimeDirectory=signet-ops
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

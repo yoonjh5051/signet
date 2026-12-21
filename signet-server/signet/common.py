@@ -238,7 +238,7 @@ def load_config(include_removed=False):
             if isinstance(st, dict) and fn[:-5] not in cfg["stacks"]:
                 st["managed"] = True
                 # 요청으로 만든 스택이 정할 수 없는 것들. 서버 설정에서만 온다.
-                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed") + OWNER_KEYS:
+                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed", "host") + OWNER_KEYS:
                     st.pop(k, None)
                 du = (cfg.get("remote_stacks") or {}).get("deploy_user")
                 if isinstance(du, str) and NAME_RE.match(du):
@@ -269,6 +269,16 @@ def load_config(include_removed=False):
             raise ValueError(f"저장소 이름이 올바르지 않다: {st['repo']!r}")
         if not re.match(r"^[A-Za-z0-9._/-]+$", st["branch"]):
             raise ValueError(f"브랜치 이름이 올바르지 않다: {st['branch']!r}")
+        host = st.get("host")
+        if host is not None:        # 저장소가 GitHub 밖에 있는 스택(서버 설정에서만 정한다)
+            if not (isinstance(host, str) and HOST_RE.match(host)
+                    and (":" not in host or int(host.rsplit(":", 1)[1]) < 65536)):
+                raise ValueError(f"스택 {name}: host 형식이 올바르지 않다 "
+                                 f"(예: \"git.example.com\", SSH 포트가 다르면 \"git.example.com:2222\")")
+            if host == GIT_HOST:
+                del st["host"]
+            elif st.get("ci_workflow"):
+                raise ValueError(f"스택 {name}: ci_workflow 는 GitHub 저장소에서만 쓸 수 있다 (host = \"{host}\")")
         sg = st.get("signers")
         if sg is not None and not (isinstance(sg, list) and sg and all(
                 isinstance(x, str) and SIGNER_NAME_RE.match(x) for x in sg)):
@@ -288,6 +298,13 @@ def load_config(include_removed=False):
             if extra:
                 raise ValueError(f"스택 {name}: [stacks.{name}.allow] 에 둘 수 없는 항목 {', '.join(extra)} "
                                  f"(스택의 다른 항목은 allow 표보다 위에 적는다)")
+    # 보관소와 배포 키는 저장소 이름(소유자/저장소)으로 나뉜다. 같은 이름을 두 호스트에서 읽으면 섞인다.
+    where = {}
+    for name, st in cfg["stacks"].items():
+        first = where.setdefault(repo_key(st["repo"]).lower(), (stack_host(st), name))
+        if first[0] != stack_host(st):
+            raise ValueError(f"스택 {name}: {st['repo']} 를 {first[1]} 스택과 다른 host 에서 읽을 수 없다 "
+                             f"(같은 이름의 저장소는 한 호스트에서만 읽는다)")
     hn = (cfg.get("host") or {}).get("name")
     if hn is not None and not (isinstance(hn, str) and NAME_RE.match(hn)):
         raise ValueError("[host] name 형식이 올바르지 않다 (영문·숫자·._- 64자까지)")
@@ -303,6 +320,28 @@ def stack_mode(cfg, st):
 def repo_key(repo):
     """'owner/Name' → 파일 이름으로 쓸 수 있는 키."""
     return repo.replace("/", "__")
+
+
+GIT_HOST = "github.com"     # 스택에 host 를 적지 않았을 때 저장소를 읽는 곳
+HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[1-9][0-9]{0,4})?$")
+
+
+def stack_host(st):
+    """스택의 저장소가 있는 곳: "git.example.com" 이나 "git.example.com:2222"(SSH 포트). 적지 않았으면 GitHub."""
+    return st.get("host") or GIT_HOST
+
+
+def git_url(st):
+    """감시가 저장소를 읽는 주소(SSH, 읽기 전용 배포 키). 서명 확인과 배포는 어느 호스트든 똑같이 한다.
+
+    GitHub 에 기대는 것은 따로 있다: CI 기다리기(ci_workflow), 앱의 스택 추가(저장소 목록), 토큰 점검.
+    그것들은 GitHub 저장소에서만 된다.
+    """
+    host = stack_host(st)
+    if ":" in host:
+        name, port = host.rsplit(":", 1)
+        return f"ssh://git@{name}:{port}/{st['repo']}.git"
+    return f"git@{host}:{st['repo']}.git"
 
 
 def run(cmd, *, env=None, timeout=120, cwd=None, input=None):
@@ -334,14 +373,22 @@ def write_json(path, obj, mode=0o640):
 
 
 class Lock:
-    """여러 프로그램이 같은 기록 파일을 건드리지 않도록 잠근다."""
+    """여러 프로그램이 같은 기록 파일을 건드리지 않도록 잠근다.
 
-    def __init__(self, name):
+    wait=False 면 기다리지 않는다. 남이 잡고 있으면 BlockingIOError 가 난다.
+    """
+
+    def __init__(self, name, wait=True):
         self.path = f"{STATE}/.{name}.lock"
+        self.wait = wait
 
     def __enter__(self):
         self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+        except OSError:
+            os.close(self.fd)
+            raise
         return self
 
     def __exit__(self, *a):

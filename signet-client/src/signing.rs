@@ -4,13 +4,14 @@
 //! `ssh-keygen` 에는 번호표(nonce)를 환경 변수로 넘기고, 암호는 그 번호표를 가진 쪽에만 내준다.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use signet::git::{self, RepoInfo};
 use signet::ipc::{self, Request, Response};
-use signet::signlog::{self, Kind, Payload};
+use signet::signlog::{self, Kind, Payload, SignArgs};
 use signet::sshkey;
 use signet::util::{random_hex, Secret};
 
@@ -67,11 +68,11 @@ impl Vault {
 /// git 이 보낸 서명 요청 하나.
 pub struct SignJob {
     pub cwd: PathBuf,
-    pub args: Vec<String>,
-    /// 서명할 내용이 든 임시 파일.
-    pub file: String,
+    /// git 이 넘긴 인자에서 읽어 낸 값. `file` 은 git 이 서명(`<file>.sig`)을 기다리는 임시 파일이다.
+    pub sa: SignArgs,
     pub repo: RepoInfo,
     pub payload: Payload,
+    /// 요청을 받을 때 읽어 둔 서명할 내용. 서명 창에 보이는 것도, 실제로 서명하는 것도 이것이다.
     pub buf: Vec<u8>,
     pub reply: Sender<Response>,
 }
@@ -111,9 +112,9 @@ pub fn start_pipe(vault: Arc<Vault>, key_path: Arc<Mutex<String>>) -> std::io::R
             }
             // 중계로는 git 서명만 받는다. 특히 승인 서명(`signet-approve`)은 앱 안에서만 만든다:
             // 다른 프로그램이 중계를 불러 승인을 꾸며 내지 못하게 한다 (인수인계 0-0, 명세 6.14).
-            if sa.namespace.as_deref() != Some("git") {
-                let ns = sa.namespace.as_deref().unwrap_or("없음");
-                return Response::Denied { message: format!("Signet 키로는 git 서명만 합니다 (요청한 네임스페이스: {ns})") };
+            // 인자는 git 이 보내는 모양 하나만 읽으므로(`parse_sign_args`) 여기서 본 값이 곧 서명에 쓰이는 값이다.
+            if sa.namespace != "git" {
+                return Response::Denied { message: format!("Signet 키로는 git 서명만 합니다 (요청한 네임스페이스: {})", sa.namespace) };
             }
             let cwd = PathBuf::from(cwd);
             let buf = match std::fs::read(&sa.file) {
@@ -121,7 +122,7 @@ pub fn start_pipe(vault: Arc<Vault>, key_path: Arc<Mutex<String>>) -> std::io::R
                 Err(e) => return Response::Error { message: format!("서명할 내용을 읽지 못했습니다: {e}") },
             };
             let (tx, rx) = std::sync::mpsc::channel();
-            let job = SignJob { repo: git::repo_info(&cwd), payload: signlog::describe(&buf), cwd, args, file: sa.file, buf, reply: tx };
+            let job = SignJob { repo: git::repo_info(&cwd), payload: signlog::describe(&buf), cwd, sa, buf, reply: tx };
             post(Msg::Sign(Box::new(job)));
             rx.recv().unwrap_or(Response::Denied { message: "서명 요청이 처리되지 않았습니다".into() })
         }
@@ -133,19 +134,17 @@ pub fn run_sign(job: Box<SignJob>, secret: Secret, vault: Arc<Vault>) {
     std::thread::spawn(move || {
         let job = *job;
         let nonce = vault.issue(secret.duplicate(), 1);
-        let out = sshkey::sign(&job.args, &job.cwd, &nonce);
+        let out = sign_copy(&job, &nonce);
         vault.revoke(&nonce);
         let result = match out {
-            Ok(o) => {
+            Ok((o, sig)) => {
                 let code = o.status.code().unwrap_or(1);
                 let stderr = String::from_utf8_lossy(&o.stderr).to_string();
                 let mut object = None;
-                if code == 0 {
-                    if let Ok(sig) = std::fs::read(format!("{}.sig", job.file)) {
-                        let kind = job.payload.kind;
-                        if let Some(full) = signlog::signed_object(&job.buf, &sig, kind, &job.repo.format) {
-                            object = git::hash_object(&job.cwd, if kind == Kind::Tag { "tag" } else { "commit" }, &full);
-                        }
+                if let Some(sig) = sig {
+                    let kind = job.payload.kind;
+                    if let Some(full) = signlog::signed_object(&job.buf, &sig, kind, &job.repo.format) {
+                        object = git::hash_object(&job.cwd, if kind == Kind::Tag { "tag" } else { "commit" }, &full);
                     }
                 }
                 SignResult {
@@ -170,6 +169,29 @@ pub fn run_sign(job: Box<SignJob>, secret: Secret, vault: Arc<Vault>) {
         };
         post(Msg::SignDone(Box::new(result)));
     });
+}
+
+/// 읽어 둔 내용(`job.buf`)을 이 앱이 만든 임시 파일에 적어 서명하고, 서명을 git 이 기다리는 `<파일>.sig` 에 옮겨 적는다.
+///
+/// git 이 준 파일을 서명할 때 다시 읽지 않는다. 그 사이에 파일이 바뀌어도 서명 창에 보인 내용,
+/// 서명된 내용, 서명 기록에 남는 해시가 모두 같은 바이트에서 나온다. 반환의 둘째 값은 성공했을 때의 서명.
+fn sign_copy(job: &SignJob, nonce: &str) -> std::io::Result<(std::process::Output, Option<Vec<u8>>)> {
+    let copy = std::env::temp_dir().join(format!("signet-sign-{}", random_hex(8)));
+    let copy_sig = PathBuf::from(format!("{}.sig", copy.display()));
+    let result = (|| {
+        // 새 파일로만 만든다(같은 이름을 미리 놓아 둔 것을 따라가지 않는다).
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&copy)?.write_all(&job.buf)?;
+        let out = sshkey::sign(&job.sa.argv(&copy.to_string_lossy()), &job.cwd, nonce)?;
+        if !out.status.success() {
+            return Ok((out, None));
+        }
+        let sig = std::fs::read(&copy_sig)?;
+        std::fs::write(format!("{}.sig", job.sa.file), &sig)?;
+        Ok((out, Some(sig)))
+    })();
+    let _ = std::fs::remove_file(&copy);
+    let _ = std::fs::remove_file(&copy_sig);
+    result
 }
 
 /// 서명한 승인의 `payload` 를 이 PC 의 키로 서명한다 (별도 스레드, 명세 6.14).

@@ -216,6 +216,7 @@ def stacks(cfg, prev):
         in_sync = bool(tip and deployed and tip == deployed)
         res.append({
             "name": name, "repo": st["repo"], "branch": st["branch"],
+            "host": st.get("host"),                 # 저장소가 GitHub 밖에 있으면 그 호스트, 아니면 null
             "managed": bool(st.get("managed")),
             "group": st.get("group"),               # 표시용 묶음 이름
             "signers": st.get("signers"),           # 이 스택에 허락된 서명자. 제한이 없으면 null

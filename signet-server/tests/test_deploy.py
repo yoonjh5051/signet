@@ -48,8 +48,8 @@ class DeployTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def script(self, body):
-        p = f"{self.d}/etc/deploy/s.sh"
+    def script(self, body, name="s"):
+        p = f"{self.d}/etc/deploy/{name}.sh"
         open(p, "w").write("set -euo pipefail\n" + body + "\n")
         os.chmod(p, 0o700)
 
@@ -524,6 +524,125 @@ class DeployTest(unittest.TestCase):
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"], d.get("running")), ("failed", "중단", None))
         self.assertFalse(os.path.exists(f"{self.d}/dest/a.txt"))      # 관찰 모드라 배포는 하지 않는다
+
+    # ── 스택별 잠금, 함께 돌리기 ──
+
+    def use_cfg(self):
+        """deploy.main 이 이 시험의 설정을 읽게 한다."""
+        orig = c.load_config
+        c.load_config = lambda *a, **k: self.cfg
+        self.addCleanup(setattr, c, "load_config", orig)
+        self.addCleanup(deploy.OPTS.update, {"parallel": 1})
+
+    def two_stacks(self):
+        """스택 t 를 하나 더 둔다(같은 저장소, 다른 배포 폴더). 둘 다 a 가 배포본이고 b 가 끝 커밋이다."""
+        os.makedirs(f"{self.d}/dest2")
+        self.cfg["stacks"]["t"] = dict(self.st, deploy_dir=f"{self.d}/dest2")
+        a = self.commit({"a.txt": "1"})
+        b = self.commit({"a.txt": "2"})
+        for n in ("s", "t"):
+            c.write_json(deploy.dstate_path(n), {"deployed_commit": a})
+            c.write_json(f"{c.STATE}/stacks/{n}.json", {"tip": b, "tip_subject": "c"})
+        self.use_cfg()
+        return a, b
+
+    def test_parallel_option(self):
+        """[deploy] parallel 은 1~8 의 정수만 받는다. 그 밖의 값은 하나씩(1)이다."""
+        self.addCleanup(deploy.OPTS.update, {"parallel": 1})
+        for val, want in ((None, 1), (1, 1), (2, 2), (8, 8), (9, 1), (0, 1), (-1, 1), (True, 1), ("2", 1), (2.0, 1)):
+            deploy.load_opts({} if val is None else {"deploy": {"parallel": val}})
+            self.assertEqual(deploy.OPTS["parallel"], want, val)
+        deploy.load_opts({"deploy": "2"})
+        self.assertEqual(deploy.OPTS["parallel"], 1)
+
+    def test_default_is_one_at_a_time(self):
+        """설정에 적지 않으면 전처럼 차례로 하나씩 돈다. 두 스택 다 배포되고 일꾼 프로세스는 띄우지 않는다."""
+        a, b = self.two_stacks()
+        self.script("echo ok")
+        self.script("echo ok", "t")
+        forked = []
+        orig = deploy.spawn
+        deploy.spawn = lambda *x, **k: forked.append(x) or orig(*x, **k)
+        self.addCleanup(setattr, deploy, "spawn", orig)
+        self.assertEqual(deploy.main([]), 0)
+        self.assertEqual(forked, [])
+        for n in ("s", "t"):
+            d = c.read_json(deploy.dstate_path(n))
+            self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
+
+    def test_parallel_stacks_run_together(self):
+        """[deploy] parallel = 2: 두 스택의 배포가 함께 돈다. 서로 상대가 시작한 것을 봐야 끝나는 절차로 확인한다."""
+        a, b = self.two_stacks()
+        m = f"{self.d}/marks"
+        os.makedirs(m)
+        wait = "for i in $(seq 150); do [ -e {m}/{other}.started ] && exit 0; sleep 0.1; done; exit 1"
+        self.script(f"touch {m}/s.started; " + wait.format(m=m, other="t"))
+        self.script(f"touch {m}/t.started; " + wait.format(m=m, other="s"), "t")
+        self.cfg["deploy"] = {"parallel": 2}
+        self.assertEqual(deploy.main([]), 0)
+        for n in ("s", "t"):
+            d = c.read_json(deploy.dstate_path(n))
+            self.assertEqual((d["result"], d["deployed_commit"], d.get("running")), ("succeeded", b, None), n)
+        recs = [json.loads(l) for l in open(f"{c.STATE}/deploys.jsonl")]
+        self.assertEqual(sorted(r["stack"] for r in recs), ["s", "t"])     # 기록이 섞이거나 빠지지 않는다
+        self.assertEqual(sorted(self.events()), ["deploy_started"] * 2 + ["deploy_succeeded"] * 2)
+        self.assertEqual(open(f"{self.d}/dest2/a.txt").read(), "2")
+
+    def test_parallel_failure_is_reported(self):
+        """함께 돌릴 때도 한 스택의 실패는 그 스택의 것으로 남고, 다른 스택은 그대로 배포된다."""
+        a, b = self.two_stacks()
+        self.script("exit 3")
+        self.script("echo ok", "t")
+        self.cfg["deploy"] = {"parallel": 2}
+        self.assertEqual(deploy.main([]), 0)               # 배포 실패는 기록에 남는다. 프로그램의 오류가 아니다
+        s, t = (c.read_json(deploy.dstate_path(n)) for n in ("s", "t"))
+        self.assertEqual((s["result"], s["deployed_commit"]), ("failed", a))
+        self.assertEqual((t["result"], t["deployed_commit"]), ("succeeded", b))
+
+    def test_long_deploy_does_not_hold_other_stacks(self):
+        """함께 돌리는 서버: 한 스택의 배포가 도는 동안 올라온 다른 스택의 커밋도 그 사이에 배포된다."""
+        a, b = self.two_stacks()
+        m = f"{self.d}/marks"
+        os.makedirs(m)
+        c.write_json(f"{c.STATE}/stacks/t.json", {"tip": a, "tip_subject": "c"})     # t 는 아직 할 일이 없다
+        c.write_json(f"{m}/t.next", {"tip": b, "tip_subject": "c"})
+        # s 의 절차: 도는 중에 t 의 새 끝 커밋이 올라온다. 그 커밋이 배포될 때까지 끝나지 않는다.
+        self.script(f"mv {m}/t.next {c.STATE}/stacks/t.json; "
+                    f"for i in $(seq 150); do [ -e {m}/t.done ] && exit 0; sleep 0.1; done; exit 1")
+        self.script(f"touch {m}/t.done", "t")
+        self.cfg["deploy"] = {"parallel": 2}
+        orig = deploy.ROUND_SEC
+        deploy.ROUND_SEC = 0.3
+        self.addCleanup(setattr, deploy, "ROUND_SEC", orig)
+        self.assertEqual(deploy.main([]), 0)
+        for n in ("s", "t"):
+            d = c.read_json(deploy.dstate_path(n))
+            self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b), n)
+
+    def test_busy_stack_is_left_alone(self):
+        """남이 잡고 있는 스택(손으로 돌리는 배포)은 주기가 건드리지 않는다. '배포 중' 표시를 중단으로 적지도 않는다."""
+        a = self.commit({"a.txt": "1"})
+        b = self.commit({"a.txt": "2"})
+        running = {"id": "1700000002-s", "commit": b, "started_at": "2026-01-01T00:00:00Z"}
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a, "attempt": b, "running": running})
+        self.use_cfg()
+        for par in (1, 2):
+            self.cfg["deploy"] = {"parallel": par}
+            with deploy.stack_lock("s"):
+                self.assertEqual(deploy.main([]), 0)
+                self.assertEqual(c.read_json(deploy.dstate_path("s")).get("running"), running, par)
+                self.assertEqual(self.events(), [], par)
+        self.assertEqual(deploy.main([]), 0)               # 잠금이 풀린 뒤에 남아 있는 표시는 도중에 꺼진 것이다
+        d = c.read_json(deploy.dstate_path("s"))
+        self.assertEqual((d["result"], d["failed_step"], d.get("running")), ("failed", "중단", None))
+
+    def test_lock_without_waiting(self):
+        with c.Lock("x"):
+            with self.assertRaises(BlockingIOError):
+                with c.Lock("x", wait=False):
+                    pass
+        with c.Lock("x", wait=False):                      # 풀린 뒤에는 잡힌다
+            pass
 
 
 if __name__ == "__main__":

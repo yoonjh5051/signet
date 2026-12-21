@@ -1,8 +1,13 @@
 {
   "generated_at": "2026-12-19T12:15:03Z",
+  "server_id": "0123456789abcdef0123456789abcdef",
+  "server_name": "home",
   "server_version": {
+    "version": "0.12.0",
+    "tag": "v0.12.0",
     "commit": "0da92d3cd90d142984f4252c1b0a93b5ec0fb08b",
-    "dirty": true,
+    "dirty": false,
+    "signed": true,
     "installed_at": "2026-12-19T12:13:43Z"
   },
   "mode": "observe",
