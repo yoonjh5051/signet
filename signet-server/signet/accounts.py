@@ -39,6 +39,14 @@ MAX_ACCOUNTS = 16
 #   deployer  + 자기 서명 키 등록, 재배포 요청
 #   admin     + 스택 추가·제외
 ROLES = ("viewer", "deployer", "admin")
+ADMIN_OTP = True     # admin 계정은 서버 설정과 상관없이 OTP 를 확인한 세션에서만 일한다(창구와 root 부품 둘 다)
+
+
+def otp_due(role, site_required):
+    """그 역할의 계정이 OTP 를 확인한 세션이어야 일할 수 있는가."""
+    return bool(site_required) or (ADMIN_OTP and role == "admin")
+
+
 NEEDS = {"signer": "deployer", "redeploy": "deployer", "stacks": "admin", "accounts": "admin"}
 ROLE_KO = {"viewer": "조회", "deployer": "배포", "admin": "관리"}
 

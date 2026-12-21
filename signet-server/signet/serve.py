@@ -53,9 +53,14 @@ DEV_DAYS = 30
 #    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
 GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
 def require_otp():
-    """OTP 필수인가. 웹 설정에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp."""
+    """서버 전체가 OTP 필수인가. 웹 설정에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp."""
     v = accounts.site_settings(c.ETC).get("require_otp")
     return WEB["require_otp"] if v is None else v
+
+
+def otp_due(role):
+    """그 역할의 계정이 OTP 를 확인한 세션이어야 일할 수 있는가. admin 은 서버 설정과 상관없이 늘 그렇다."""
+    return accounts.otp_due(role, require_otp())
 
 
 # OTP 필수인 서버에서 OTP 없이 로그인한 웹 세션이 쓸 수 있는 경로(OTP 를 켜는 데 필요한 것뿐)
@@ -686,7 +691,7 @@ class H(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.send(401, {"error": "session_required"})
             via = "session"
-            if not who[1] and require_otp():
+            if not who[1] and otp_due(who[2]):
                 self.close_connection = True
                 return self.send(403, {"error": "otp_setup_required"})
             if not accounts.can(who[2], "stacks" if path in ("/stacks", "/stacks/remove", "/stacks/rollback")
@@ -704,8 +709,8 @@ class H(BaseHTTPRequestHandler):
             who = self.session()
             if not who:
                 return self.send(401, {"error": "session_required"})
-            # OTP 필수인 서버: OTP 없이 로그인한 세션은 OTP 를 켜는 것과 자기 비밀번호만 된다
-            if not who[1] and path not in ("/manage/otp", "/manage/password") and require_otp():
+            # OTP 필수인 서버나 admin 계정: OTP 없이 로그인한 세션은 OTP 를 켜는 것과 자기 비밀번호만 된다
+            if not who[1] and path not in ("/manage/otp", "/manage/password") and otp_due(who[2]):
                 return self.send(403, {"error": "otp_setup_required"})
             return self.manage(path, acc, b, who)
 
@@ -740,7 +745,7 @@ class H(BaseHTTPRequestHandler):
                 return
             if not accounts.can(accounts.role_of(acc.get(got[0])), "signer"):
                 return self.send(403, {"error": "forbidden"})     # viewer 는 서명 키를 등록하지 못한다
-            if not got[1] and require_otp():
+            if not got[1] and otp_due(accounts.role_of(acc.get(got[0]))):
                 return self.send(403, {"error": "otp_setup_required"})
             if not SIGNER_RE.match(text("name")):
                 return self.send(400, {"error": "invalid_name"})
@@ -785,7 +790,7 @@ class H(BaseHTTPRequestHandler):
                 return
             # OTP 필수인 서버에서 OTP 가 없는 계정도 로그인은 받는다. 그 세션은 자기 OTP 켜기·비밀번호·`GET /manage/me` 만
             # 된다(`/manage/*` 와 `/stacks` 가 `otp_setup_required` 로 막는다). 앱은 `otp_setup_required` 를 보고 OTP 를 켜는 화면만 연다.
-            setup = not got[1] and require_otp()
+            setup = not got[1] and otp_due(accounts.role_of(acc.get(got[0])))
             token = "sgs_" + secrets.token_urlsafe(32)
             now = time.time()
             with _lock:
@@ -1004,17 +1009,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(401, {"error": "unauthorized"})
             sc = self.scope(web[0])
             # 웹 화면은 보기만 한다. 요청은 앱에서 보낸다
-            return self.send(200, {"account": web[0], "role": web[2], "otp": web[1], "otp_required": require_otp(),
+            return self.send(200, {"account": web[0], "role": web[2], "otp": web[1], "otp_required": otp_due(web[2]),
                                    "otp_set": bool((accounts.load().get(web[0]) or {}).get("otp")),
                                    "repos": None if sc is None else sorted(sc)})
-        if web and not web[1] and path not in SETUP_GET and require_otp():
+        if web and not web[1] and path not in SETUP_GET and otp_due(web[2]):
             return self.send(403, {"error": "otp_setup_required"})
         if path.startswith("/manage/"):            # 앱의 관리 세션으로 읽는 것들
             who = self.session()
             if not who:
                 return self.send(401, {"error": "session_required"})
             mine = accounts.load().get(who[0]) or {}
-            need = require_otp()
+            need = otp_due(who[2])
             if path == "/manage/me":
                 sc = self.scope(who[0])
                 return self.send(200, {"account": who[0], "role": who[2], "otp": who[1], "otp_required": need,
@@ -1034,7 +1039,7 @@ class H(BaseHTTPRequestHandler):
                     for n, r in sorted(accounts.load().items())], "max": LIMITS["accounts"]})
             if path == "/manage/settings":
                 return self.send(200, {"signer_approval": True,
-                                       "require_otp": need})
+                                       "require_otp": bool(require_otp())})
             return self.send(404, {"error": "not_found"})
         # 웹 세션으로는 조회만 받는다. 저장소 목록(/repos)은 스택 추가에 쓰는 것이라 주지 않는다.
         if not self.authed() and not (web and path != "/repos"):

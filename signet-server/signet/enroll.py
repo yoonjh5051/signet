@@ -417,9 +417,12 @@ def authorize(req, what):
     role = accts.role_of(rec)
     if not accts.can(role, what):
         raise ValueError(f"{who} 계정({role})에는 권한이 없습니다. {accts.NEEDS[what]} 이상이어야 합니다.")
-    # OTP 필수인 서버: 창구가 OTP 를 확인한 세션의 요청만 받는다(창구가 뚫려도 OTP 없이 일하지 못하게)
-    if accts.site_settings(c.ETC).get("require_otp") and req.get("otp") is not True:
-        raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 이 서버는 OTP가 필수입니다.")
+    # admin 계정과 OTP 필수인 서버: 창구가 OTP 를 확인한 세션의 요청만 받는다(창구가 뚫려도 OTP 없이 일하지 못하게)
+    if req.get("otp") is not True:
+        if accts.otp_due(role, False):
+            raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 관리 계정은 OTP가 필수입니다.")
+        if accts.site_settings(c.ETC).get("require_otp"):
+            raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 이 서버는 OTP가 필수입니다.")
     return who
 
 

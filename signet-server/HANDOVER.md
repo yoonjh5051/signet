@@ -118,6 +118,10 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 | collect·deploy 유닛이 덜 좁혀져 있었다 | collect: `PrivateDevices`, `ProtectHome=read-only`, `ProtectKernel*`, `ProtectControlGroups`, `RestrictNamespaces`, `LockPersonality`, `RestrictAddressFamilies`, `CapabilityBoundingSet`(설치본을 같은 설정의 `systemd-run` 으로 돌려 상태가 같게 나옴을 확인). deploy: `NoNewPrivileges`, `LockPersonality` 만(서버 스크립트가 있어서 더 줄이지 않았다) |
 | `install.sh` 가 root 로 남의 저장소에서 git 을 돌렸고, 서버 키가 없으면 저장소에 든 키로 자기 서명을 확인했다 | `.git` 주인이 root 가 아니면 중단. git 은 시스템·전역 설정 없이, `core.fsmonitor`·`core.hooksPath`·`gpg.ssh.program` 을 고정해 돌린다. `--require-signed` 인데 `/etc/signet/allowed_signers` 가 없으면 중단 |
 
+### 관리 계정 OTP 강제 (같은 날, 사용자 요청)
+
+`accounts.ADMIN_OTP`(기본 `True`)와 `accounts.otp_due(role, site_required)`. 창구는 `serve.otp_due(role)` 로 `require_otp()` 를 쓰던 자리(세션, `/manage/*`, `/stacks`, `/signers`, 웹)를 바꿨고, root 는 `enroll.authorize` 에서 admin 요청에 `otp` 표시가 없으면 거부한다. `/manage/me`·`/web/me` 의 `otp_required` 는 계정별, `/manage/settings` 의 `require_otp` 는 서버 설정 그대로. `signet doctor` 는 OTP 가 꺼진 admin 을 문제로 센다. 시험 픽스처는 `ADMIN_OTP = False` 로 두고 규칙은 `test_admin_needs_otp` 가 본다.
+
 ### 남은 위험(고치지 않은 것)
 
 - 창구(`signet-ops`)가 뚫리면 서명 없이 되는 관리 요청은 여전히 된다: admin·승인자가 아닌 계정의 비밀번호 재설정, deployer 이하 역할 바꾸기, 스택 재배포 요청 등. 서명 승인을 모든 관리 동작으로 넓힐지는 앱의 사용감과 같이 정한다.
