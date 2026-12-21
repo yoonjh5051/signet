@@ -53,6 +53,11 @@ def fetch():
             item["branches"] = None
     with ThreadPoolExecutor(max_workers=6) as ex:
         list(ex.map(branches, out))
+    try:                                   # 토큰에 쓰기 권한이 섞여 있지 않은지(하루 한 번, 토큰이 바뀌면 바로)
+        pick = next((r for r in out if r["private"]), out[0] if out else None)    # 비공개 저장소가 판별이 정확하다
+        c.gh_audit(pick["full_name"] if pick else None, private=bool(pick and pick["private"]))
+    except Exception as e:                 # 점검이 저장소 목록을 막지 않게
+        print(f"토큰 권한 점검 실패: {type(e).__name__}: {e}", file=sys.stderr)
     return out
 
 

@@ -641,3 +641,4 @@ v0.11: 형식은 더하기만 했다.
 - 새 서명 키는 기본으로 전부 승인을 기다린다(`"approval": "pending"`). 서버가 `signer_requires = "otp"` 일 때만 OTP 를 확인한 요청이 바로 등록된다.
 - OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다. 앱은 "웹 화면에서 OTP를 설정하세요"로 안내한다. 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
 - `POST /web/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`(admin). 끄는 것은 OTP 로 로그인한 세션만(`403 otp_setup_required`). 사건 `settings_changed`. `/web/me` 의 `settings` 로 지금 값을 준다.
+- `/status` 의 `github` 에 `excess`(토큰에 있는 필요 없는 권한의 이름들. 없으면 `[]`, 아직 보지 않았으면 `null`), `kind`(`fine-grained`|`classic`), `expires`(없으면 `null`), `checked_at`. 사건 `gh_token_excess`(warning, admin 에게만).

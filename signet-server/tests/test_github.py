@@ -98,3 +98,58 @@ class GithubTokenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TokenAuditTest(unittest.TestCase):
+    """토큰 권한 점검: 빈 쓰기 요청이 거절되는지(403)로 쓰기 권한을 가린다."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.tmp.name
+        self.old = (c.STATE, c.EVENTS, c.GH_TOKEN_FILE)
+        c.STATE, c.EVENTS, c.GH_TOKEN_FILE = d, f"{d}/events.jsonl", f"{d}/gh-token"
+        open(c.GH_TOKEN_FILE, "w").write("github_pat_" + "A1b2" * 10 + "\n")
+
+    def tearDown(self):
+        c.STATE, c.EVENTS, c.GH_TOKEN_FILE = self.old
+        self.tmp.cleanup()
+
+    def events(self):
+        import json
+        try:
+            return [json.loads(line)["type"] for line in open(c.EVENTS)]
+        except OSError:
+            return []
+
+    def test_fine_grained(self):
+        sent = []
+
+        def call(method, path, allow=("issues",)):
+            sent.append((method, path))
+            if method == "GET":
+                return 200, {"github-authentication-token-expiration": "2027-01-01 00:00:00 UTC"}
+            return (422 if path.rsplit("/", 1)[-1] in allow else 403), {}
+        res = c.gh_audit("octocat/shop", call=call)
+        self.assertEqual((res["kind"], res["excess"], res["expires"][:10]), ("fine-grained", ["Issues 쓰기"], "2027-01-01"))
+        self.assertTrue(all(m == "GET" or p.startswith("repos/octocat/shop/") for m, p in sent))
+        self.assertEqual(self.events(), ["gh_token_excess"])
+        n = len(sent)
+        c.gh_audit("octocat/shop", call=call)                       # 같은 날 같은 토큰은 다시 보지 않는다
+        self.assertEqual(len(sent), n)
+        res = c.gh_audit("octocat/shop", force=True, call=lambda m, p: call(m, p, allow=()))
+        self.assertEqual(res["excess"], [])
+        self.assertEqual(self.events(), ["gh_token_excess", "gh_token_ok"])
+        self.assertEqual(c.gh_status(), None)                       # 토큰을 써 본 기록이 없으면 상태도 없다
+
+    def test_classic_and_unreachable(self):
+        self.assertIsNone(c.gh_audit("octocat/shop", call=lambda m, p: (0, {})))
+        res = c.gh_audit("octocat/shop", call=lambda m, p: (200, {"x-oauth-scopes": "repo, workflow"}))
+        self.assertEqual((res["kind"], res["excess"]), ("classic", ["classic 토큰(repo, workflow)"]))
+
+    def test_public_repo_skips_issues(self):
+        """공개 저장소의 빈 이슈 요청은 권한이 없어도 422 가 온다. 그것으로 과하다고 하지 않는다."""
+        res = c.gh_audit("octocat/site", private=False,
+                         call=lambda m, p: (200, {}) if m == "GET" else ((422 if p.endswith("/issues") else 403), {}))
+        self.assertEqual(res["excess"], [])
+        self.assertEqual(self.events(), [])
