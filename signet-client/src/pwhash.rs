@@ -105,8 +105,8 @@ pub fn scrypt(password: &[u8], salt: &[u8], n: u32, r: u32, p: u32, out: &mut [u
 
 fn romix(b: &mut [u8], n: usize, r: usize, v: &mut [u32], x: &mut [u32], y: &mut [u32]) {
     let words = 32 * r;
-    for (w, c) in x.iter_mut().zip(b.chunks_exact(4)) {
-        *w = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    for (w, c) in x.iter_mut().zip(b.as_chunks::<4>().0) {
+        *w = u32::from_le_bytes(*c);
     }
     for i in 0..n {
         v[i * words..(i + 1) * words].copy_from_slice(x);
@@ -119,8 +119,8 @@ fn romix(b: &mut [u8], n: usize, r: usize, v: &mut [u32], x: &mut [u32], y: &mut
         }
         blockmix(x, y, r);
     }
-    for (c, w) in b.chunks_exact_mut(4).zip(x.iter()) {
-        c.copy_from_slice(&w.to_le_bytes());
+    for (c, w) in b.as_chunks_mut::<4>().0.iter_mut().zip(x.iter()) {
+        *c = w.to_le_bytes();
     }
 }
 
