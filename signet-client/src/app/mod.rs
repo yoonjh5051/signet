@@ -411,11 +411,24 @@ pub struct StackDialog {
     /// 되돌릴 수 있는 배포본 (창을 열 때의 목록)과 고른 것.
     pub targets: Vec<RollbackTarget>,
     pub target: Option<usize>,
+    /// 이력 이어 받기에 붙일 서명한 승인. 서명 창이 끝나면 채우고, 보낼 때 비운다.
+    approval: Option<serde_json::Value>,
 }
 
 impl StackDialog {
     pub fn picked(&self) -> Option<&Repo> {
         self.selected.and_then(|i| self.repos.get(i))
+    }
+
+    /// 개발용 미리 보기: 로그인을 마친 스택 요청 창 (커밋 하나에 대한 요청).
+    #[cfg(debug_assertions)]
+    pub(crate) fn preview_op(op: net::StackOp, name: &str, commit: &str, subject: Option<String>) -> Self {
+        let mut d = Self::preview_add(Vec::new(), None, "");
+        d.op = op;
+        d.name = name.to_string();
+        d.commit = commit.to_string();
+        d.subject = subject;
+        d
     }
 
     /// 개발용 미리 보기: 로그인을 마치고 저장소 목록을 받은 스택 등록 창.
@@ -441,6 +454,7 @@ impl StackDialog {
             approvers: None,
             targets: Vec::new(),
             target: None,
+            approval: None,
         }
     }
 }
@@ -463,6 +477,7 @@ fn done_event(op: net::StackOp) -> Option<&'static str> {
         net::StackOp::Approve => Some("deploy_approved"),
         net::StackOp::Reject => Some("deploy_approval_declined"),
         net::StackOp::Rollback => Some("deploy_rollback"),
+        net::StackOp::AcceptHistory => Some("history_accept_requested"),
         _ => None,
     }
 }

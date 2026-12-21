@@ -436,6 +436,8 @@ pub enum StackOp {
     Approve,
     Reject,
     Rollback,
+    /// 이력을 다시 쓴 끝 커밋을 새 기준으로 받는다 (v0.14). 이 PC 의 서명 키로 승인한다.
+    AcceptHistory,
 }
 
 impl StackOp {
@@ -448,6 +450,7 @@ impl StackOp {
             StackOp::Resume => "/stacks/resume",
             StackOp::Approve | StackOp::Reject => "/deploys/approve",
             StackOp::Rollback => "/stacks/rollback",
+            StackOp::AcceptHistory => "/stacks/accept-history",
         }
     }
 
@@ -473,8 +476,10 @@ pub struct StackArgs {
     pub branch: Option<String>,
     /// 일시정지 사유 (선택).
     pub reason: Option<String>,
-    /// 승인·거부·되돌리기의 대상 커밋.
+    /// 승인·거부·되돌리기·이력 이어 받기의 대상 커밋.
     pub commit: Option<String>,
+    /// 서명한 승인 `{payload, signature}` (이력 이어 받기).
+    pub approval: Option<serde_json::Value>,
 }
 
 pub enum StackResult {
@@ -494,7 +499,7 @@ pub fn stack_request(shared: Arc<Shared>, op: StackOp, session: Secret, name: St
             StackOp::Reject => Some("reject"),
             _ => None,
         };
-        let req = StackRequest { name: &name, repo: args.repo.as_deref(), branch: args.branch.as_deref(), reason: args.reason.as_deref(), commit: args.commit.as_deref(), action };
+        let req = StackRequest { name: &name, repo: args.repo.as_deref(), branch: args.branch.as_deref(), reason: args.reason.as_deref(), commit: args.commit.as_deref(), action, approval: args.approval.as_ref() };
         let body = match serde_json::to_vec(&req) {
             Ok(b) => b,
             Err(e) => return post(Msg::StackRequest(StackResult::Failed(e.to_string()))),
@@ -520,6 +525,7 @@ pub fn stack_error_text(code: &str) -> String {
         "session_required" => "로그인 시간이 지났습니다. 다시 로그인하세요.".into(),
         "forbidden" => "권한이 없습니다.".into(),
         "invalid_commit" => "커밋을 확인할 수 없습니다. 새로 고친 뒤 다시 시도하세요.".into(),
+        "signature_required" => "이 PC의 서명 키로 승인해야 합니다. 다시 시도하세요.".into(),
         "invalid_name" => "스택 이름은 영문 소문자, 숫자, - 만 쓸 수 있습니다 (32자 이내, 첫 글자는 영문이나 숫자).".into(),
         "invalid_repo" => "등록할 수 없는 저장소입니다. 목록에서 다시 고르세요.".into(),
         "invalid_branch" => "브랜치 이름을 확인하세요.".into(),

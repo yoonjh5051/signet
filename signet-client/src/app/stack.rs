@@ -1,8 +1,8 @@
 //! 스택 요청 창의 흐름: 로그인, 저장소·브랜치 고르기, 요청, 결과 사건.
 
-use signet::api::{Event, RemoteStacks, RepoList};
+use signet::api::{self, Event, RemoteStacks, RepoList};
 use signet::settings;
-use signet::util::{now_unix, Secret};
+use signet::util::{iso_utc, now_unix, random_hex, short_hash, Secret};
 
 use crate::net;
 
@@ -34,6 +34,8 @@ impl App {
             Add | Remove => self.remote_stacks().is_some(),
             Redeploy => self.can_redeploy(),
             Pause | Resume | Approve | Reject | Rollback => self.has_controls(),
+            // 서버가 `history_blocked` 를 준 스택에만 연다(아래에서 본다).
+            AcceptHistory => true,
         };
         if !supported || self.onboard.is_some() || self.stack_dlg.is_some() {
             return;
@@ -43,11 +45,13 @@ impl App {
         let repo = stack.and_then(|st| st.repo.clone()).unwrap_or_default();
         // 승인·거부는 서버가 지금 기다리는 커밋 하나에 대한 것이고, 되돌리기는 서버가 준 목록에서만 고른다.
         let pending = stack.and_then(|st| st.approval.as_ref()).filter(|a| a.pending_commit().is_some());
-        let commit = pending.and_then(|a| a.commit.clone()).unwrap_or_default();
+        // 이력 이어 받기는 서버가 거부한 그 끝 커밋 하나에 대한 것이다.
+        let blocked = stack.and_then(|st| st.history_blocked.as_ref()).and_then(|h| h.commit.clone()).filter(|c| is_sha(c));
+        let commit = if op == AcceptHistory { blocked.unwrap_or_default() } else { pending.and_then(|a| a.commit.clone()).unwrap_or_default() };
         let subject = stack.filter(|st| st.github_tip.as_deref() == Some(commit.as_str())).and_then(|st| st.github_tip_subject.clone());
         let approvers = pending.and_then(|a| a.approvers.clone());
         let targets = if op == Rollback && self.status.as_ref().is_some_and(|s| s.remote_rollback) { stack.map(|st| st.rollback_to.clone()).unwrap_or_default() } else { Vec::new() };
-        if (matches!(op, Approve | Reject) && commit.is_empty()) || (op == Rollback && targets.is_empty()) {
+        if (matches!(op, Approve | Reject | AcceptHistory) && commit.is_empty()) || (op == Rollback && targets.is_empty()) {
             return;
         }
         for id in [EditId::StackName, EditId::StackBranch, EditId::StackReason, EditId::Password, EditId::Otp] {
@@ -74,6 +78,7 @@ impl App {
             approvers,
             target: if targets.len() == 1 { Some(0) } else { None },
             targets,
+            approval: None,
         });
         self.focus_edit(m, EditId::User);
         self.invalidate(m);
@@ -288,6 +293,14 @@ impl App {
                 };
                 args.commit = Some(t.commit.clone());
             }
+            net::StackOp::AcceptHistory => {
+                args.commit = Some(d.commit.clone());
+                // 서명한 승인을 먼저 받는다. 서명이 끝나면 `stack_history_signed` 가 이 함수를 다시 부른다.
+                match &d.approval {
+                    Some(a) => args.approval = Some(a.clone()),
+                    None => return self.stack_sign_history(),
+                }
+            }
             _ => {}
         }
         let (name, repo, branch) = if op == net::StackOp::Add {
@@ -319,11 +332,43 @@ impl App {
             }
             d.error = None;
             d.phase = StackPhase::Sending;
+            // 승인은 한 번만 쓸 수 있다(nonce). 거부되면 다시 서명한다.
+            d.approval = None;
         }
         args.repo = repo;
         args.branch = branch;
         net::stack_request(self.net.clone(), op, session, name, args);
         self.invalidate(m);
+    }
+
+    /// 이력 이어 받기의 승인 서명 창을 띄운다 (서버 인수인계 6.1, `history_accept`).
+    fn stack_sign_history(&mut self) {
+        let Some(d) = &self.stack_dlg else { return };
+        let server_id = self.status.as_ref().and_then(|s| s.server_id.clone()).unwrap_or_default();
+        if let Err(why) = self.approve_key_blocker(&server_id) {
+            return self.stack_error(StackPhase::Ready, why);
+        }
+        let target = api::history_target(&d.name, &d.commit);
+        let payload = api::approval_payload(&server_id, "history_accept", &target, &random_hex(16), &iso_utc(now_unix() + crate::manage::APPROVE_TTL_SECS));
+        let shown = format!("{} · {}", d.name, short_hash(&d.commit));
+        let server = self.server_label();
+        self.open_approve(crate::manage::ApproveJob { purpose: crate::manage::ApproveFor::Stack, payload, what: "이력 이어 받기".into(), target: shown, server });
+    }
+
+    /// 이력 이어 받기의 승인 서명이 끝났다. 붙여서 보낸다.
+    pub(crate) fn stack_history_signed(&mut self, approval: serde_json::Value) {
+        let Some(d) = &mut self.stack_dlg else { return };
+        if d.op != net::StackOp::AcceptHistory || d.phase != StackPhase::Ready {
+            return;
+        }
+        d.approval = Some(approval);
+        self.stack_send();
+    }
+
+    pub(crate) fn stack_history_sign_failed(&mut self, why: String) {
+        if self.stack_dlg.is_some() {
+            self.stack_error(StackPhase::Ready, why);
+        }
     }
 
     /// 세션이 없거나 만료됐다: 로그인 창으로 돌아간다.
@@ -383,4 +428,8 @@ impl App {
             break;
         }
     }
+}
+
+fn is_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

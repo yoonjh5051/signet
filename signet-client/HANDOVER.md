@@ -56,6 +56,7 @@ Windows 트레이에 상주하는 **git 서명 키 관리 에이전트** (Rust).
 - 역할은 로그인한 뒤에야 안다(세션이 창 하나에만 있다). 그래서 단추를 미리 숨기지 않고, 로그인 응답의 `can`·`role` 로 할 수 없는 일이면 보내지 않고 `권한이 없습니다.` 를 보인다. 서버의 `403 forbidden` 도 같은 문구다.
 - 일시정지·승인·되돌리기 단추는 서버가 0.10 이상일 때만 둔다. 승인에는 창을 열 때의 `approval.commit` 을, 되돌리기에는 `rollback_to` 에서 고른 커밋을 그대로 보낸다. 재배포 단추는 `failed`·`skipped` 로 끝난 스택에만 두고 `rejected`(서명)에는 두지 않는다. 재배포는 0.13 서버가 `admin` 이 아닌 계정에 `remote_stacks` 를 주지 않아도 0.10 이상이면 낸다(`App::can_redeploy`).
 - `admin` 이 아닌 계정에는 `/status` 의 일부 키와 `/signers` 의 대기 키 주소·계정이 없다. 빠진 것을 오류로 보지 않는다. `/repos` 의 `403` 은 빈 목록으로 본다.
+- GitHub 병합 커밋(`signature.via == "merge"`)은 이 PC 에서 서명한 것이 아니다. 낯선 커밋 판정은 합친 커밋(`merge.head`)이 서명 기록에 있는지로 한다(`App::unknown_tip`). 그러지 않으면 병합할 때마다 위험 경보가 뜬다.
 - 서명한 승인은 앱 안에서만 `-n signet-approve` 로 만든다. 잠금이 풀려 있어도 매번 암호를 묻고, 창에 무엇을 승인하는지(일, 대상, 서버 이름)를 보인다. `nonce` 는 요청마다 새로, `expires` 는 5분 뒤. 이 PC 의 키가 아직 허용되지 않았으면 승인이 필요한 단추를 끄고 까닭을 적는다.
 - 재설정할 계정이 보호 대상(다른 `admin` 이나 어느 스택의 승인자)인지 모르면 승인을 붙인다(`App::account_protected`). 필요 없는 승인은 서버가 보지 않는다.
 - 비밀번호는 앱이 scrypt 로 계산해 `pw` 로 보낸다. 서버는 해시만 받아 길이를 모르므로 10자 미만은 앱이 먼저 막는다. 계산은 32MB 를 써서 다른 스레드에서 한다.
@@ -83,7 +84,7 @@ Windows 트레이에 상주하는 **git 서명 키 관리 에이전트** (Rust).
 
 README "정한 것들"에 없는 까닭만 적는다.
 
-- **서버 주소 고정.** `SIGNET_SERVER_URL` 이 올바르면(`https://…/ops/v1`) 앱은 그 서버로만 간다(`settings::server_locked`). 다른 주소를 넣게 꾀어 키와 계정을 엉뚱한 서버에 등록하게 하는 길을 막는다. `SIGNET_HOME` 을 쓰는 시험에서는 풀린다.
+- **서버 주소 고정.** `SIGNET_SERVER_URL` 이 올바르면(`https://…/ops/v1`) 앱은 그 서버로만 간다(`settings::server_locked`). 주 목적은 사용자가 주소를 입력하거나 고르는 과정을 없애는 것(UX)이다(2026-12-21 사용자). 다른 주소를 넣게 꾀어 키와 계정을 엉뚱한 서버에 등록하게 하는 길이 막히는 것은 덤이다. 서버 목록에서 고르게 하는 것도 같은 까닭으로 만들지 않는다. `SIGNET_HOME` 을 쓰는 시험에서는 풀린다.
 - **scrypt 를 직접 계산한다.** PBKDF2 는 Windows CNG(`BCryptDeriveKeyPBKDF2`), NFC 는 `NormalizeString` 에 맡기고 Salsa20/8·BlockMix·ROMix 만 직접 했다. 의존성을 늘리지 않으려는 것이다. RFC 7914 값과 서버의 `hashlib.scrypt` 가 낸 값으로 시험한다.
 - **C 런타임 정적 링크**(`.cargo/config.toml` 의 `+crt-static`). 다른 PC 에서 `VCRUNTIME140.dll` 이 없다고 뜬 일이 있었다.
 - **필요한 프로그램 확인**(`src/deps.rs`): git 2.34 이상, OpenSSH 8.1 이상. git 의 SSH 서명과 `ssh-keygen -Y sign` 이 그 판부터 있다.
@@ -92,5 +93,6 @@ README "정한 것들"에 없는 까닭만 적는다.
 
 ## 7. 남은 일
 
+- **서버 0.14(서버 인수인계 6절)에 맞춘 앱 쪽은 만들었다.** 이력 이어 받기(`StackOp::AcceptHistory`, 승인 `history_accept`, 대상 `<스택>:<커밋>`, `/status` 의 `stacks[].history_blocked`)와 GitHub 병합 커밋 표시(`signature.via`·`merge`, 낯선 커밋 판정은 `merge.head` 로 본다). 서버가 만들어지면 실제 응답으로 단추가 나오는지, 승인이 `check_approval` 을 통과하는지, 결과 사건 `history_accept_requested` 로 창이 닫히는지 확인한다. 형식이 바뀌면 `api.rs` 의 `v014_history_and_merge`·`history_accept_request` 시험부터 고친다.
 - **실제 0.13 서버에 붙여 본 기록이 없다.** 계정 만들기·`admin` 올리기·재설정·토큰 다시 받기의 승인 서명이 서버의 `check_approval` 을 통과하는지, 관리 화면의 배치가 실제 응답에서 맞는지 서버에서 확인한다. 형식은 시험 `approval_payload_is_six_lines` 가 본다.
 - **서버 여러 대와 묶음.** 서버는 `server_id`, `server_name`, `stacks[].group` 을 내보내지만 앱은 서버 한 대만 본다. 만들려면 서버 목록(이름, 주소, 묶음), 서버마다 따로 도는 조회와 커서, 모아 보는 알림이 필요하다. 빌드에 넣은 주소로 앱을 고정하는 것(6절)과 부딪치므로 어떻게 맞출지 사용자와 먼저 정한다.
