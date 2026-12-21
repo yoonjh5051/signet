@@ -134,6 +134,8 @@ pub struct Stack {
     #[serde(deserialize_with = "nd")]
     pub name: String,
     pub repo: Option<String>,
+    /// 저장소가 GitHub 밖에 있으면 그 호스트(`git.example.com`, 포트가 다르면 `:2222`). GitHub 이면 없다 (v0.13).
+    pub host: Option<String>,
     pub branch: Option<String>,
     #[serde(deserialize_with = "nd")]
     pub mode: Mode,
@@ -178,6 +180,22 @@ pub struct Stack {
     /// 되돌릴 수 있는 배포본, 최근 것부터. 원격 되돌리기를 켠 서버만 준다 (v0.10).
     #[serde(deserialize_with = "nd")]
     pub rollback_to: Vec<RollbackTarget>,
+}
+
+impl Stack {
+    /// 화면에 보이는 저장소 이름. GitHub 밖의 저장소면 호스트를 앞에 붙인다(`git.example.com/me/wiki`).
+    pub fn repo_label(&self) -> String {
+        let repo = self.repo.as_deref().unwrap_or("?");
+        match self.host.as_deref().filter(|h| !h.is_empty()) {
+            Some(h) => format!("{h}/{repo}"),
+            None => repo.to_string(),
+        }
+    }
+
+    /// 저장소가 GitHub 에 있는지(`host` 가 없다).
+    pub fn on_github(&self) -> bool {
+        self.host.as_deref().is_none_or(str::is_empty)
+    }
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -751,6 +769,18 @@ mod tests {
         assert_eq!(host.disk.len(), 3);
         assert_eq!(host.ups.unwrap().status, UpsStatus::Online);
         assert_eq!(s.backups["shop-db"].last_result, BackupResult::Ok);
+        assert!(s.stacks.iter().all(Stack::on_github));
+        assert_eq!(s.stacks[0].repo_label(), "octocat/shop");
+    }
+
+    #[test]
+    fn stack_host() {
+        let s: Status = serde_json::from_str(
+            r#"{"stacks":[{"name":"wiki","repo":"me/wiki","host":"git.example.com:2222"},{"name":"b","repo":"me/b","host":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!((s.stacks[0].repo_label().as_str(), s.stacks[0].on_github()), ("git.example.com:2222/me/wiki", false));
+        assert_eq!((s.stacks[1].repo_label().as_str(), s.stacks[1].on_github()), ("me/b", true));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.9, 2026-12-20)
+# signet 운영 창구 — 인터페이스 (v0.13, 2026-12-21)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -701,3 +701,8 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 - 서버 설정 이름 `web_admin` → `remote_admin`(예전 이름도 읽는다). 웹 화면을 켜지 않은 서버에서도 `/manage/*` 는 된다.
 - OTP 필수인 서버에서 OTP 가 없는 계정의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 준다(`"otp_setup_required": true`, 6.1). `POST /signers` 는 그대로 `403 otp_setup_required` 다.
 - `/events` 가 역할에 맞는 사건만 준다. `viewer`: 배포·배포 조작·스택 추가와 제외·컨테이너. `deployer`: 거기에 `signer_added`·`signer_removed`. 나머지(서명 키 승인 대기, 서버 상태, 계정·보안)는 `admin` 만. 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 역할과 무관하게 온다. `deploy_approval_pending` 은 승인할 수 없는 계정에는 `severity` 가 `info` 로 온다. `container_unhealthy`·`container_recovered` 에 `stack` 이 붙는다. 서버가 모르는 종류는 `admin` 에게만 준다. 앱은 고칠 것이 없다(오지 않는 사건이 생길 뿐이다).
+
+v0.13: 창구의 경로와 요청 형식은 그대로다.
+
+- `/status` 의 `stacks[].host`: 저장소가 GitHub 밖에 있는 스택(서버 설정의 `host`)이면 그 호스트, 아니면 `null`(3.1). 이런 스택은 `ci.state` 가 늘 `none` 이고, 앱에서 추가할 수 없다(`/repos` 는 GitHub 저장소만 준다).
+- 웹 세션(`sgw_`)이 창구를 다시 시작해도 이어진다(서버의 `web_keep_sessions`, 기본 켜짐). 만료와 로그아웃은 그대로다. 관리 세션(`sgs_`)은 전처럼 다시 시작하면 끝난다.

@@ -107,7 +107,7 @@ pub(super) fn overview(ui: &mut Ui, app: &App, r: Rect) {
                 ui.fill_round(card, 10.0, t.text.alpha(0.03));
             }
             ui.text(Rect::new(cx + 16.0, cy + 13.0, cw - 32.0, 20.0), &s.name, font(14.5).bold(), t.text);
-            ui.text(Rect::new(cx + 16.0, cy + 34.0, cw - 32.0, 17.0), &format!("{} · {}", s.repo.as_deref().unwrap_or("?"), s.branch.as_deref().unwrap_or("?")), font(12.0), t.text2);
+            ui.text(Rect::new(cx + 16.0, cy + 34.0, cw - 32.0, 17.0), &format!("{} · {}", s.repo_label(), s.branch.as_deref().unwrap_or("?")), font(12.0), t.text2);
             let (label, tone) = sig_label(s.signature.status);
             let pw = ui.pill(cx + 16.0, cy + 60.0, label, tone);
             let (sl, stone) = stack_state(s);

@@ -196,6 +196,9 @@ class CliTest(unittest.TestCase):
             self.assertIn(st["name"], out)
         self.assertIn("signet 0.12.0", out)
         self.assertIn("확인됨 (alice)", out)                          # signature.status 와 principal
+        self.state["status"]["stacks"][1]["host"] = "git.example.com:2222"
+        self.assertIn("git.example.com:2222/", self.run_cli("status")[1])  # GitHub 밖의 저장소는 호스트를 붙인다
+        self.state["status"]["stacks"][1]["host"] = None
         self.assertIn("오래됐습니다", out)                            # 예시의 generated_at 은 지난 시각이다
         self.state["status"]["generated_at"] = cli.time.strftime("%Y-%m-%dT%H:%M:%SZ", cli.time.gmtime())
         self.assertNotIn("오래됐습니다", self.run_cli("status")[1])

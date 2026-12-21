@@ -636,6 +636,77 @@ class DeployTest(unittest.TestCase):
         d = c.read_json(deploy.dstate_path("s"))
         self.assertEqual((d["result"], d["failed_step"], d.get("running")), ("failed", "중단", None))
 
+    def docker_calls(self):
+        """`docker image prune` 를 부르지 않고 적어 둔다. 그 밖의 명령은 그대로 돈다(일꾼 프로세스에도 물려준다)."""
+        calls = []
+        orig = c.run
+
+        def run(cmd, **k):
+            if cmd[:3] == ["docker", "image", "prune"]:
+                calls.append(cmd)
+                return 0, "", ""
+            return orig(cmd, **k)
+        c.run = run
+        self.addCleanup(setattr, c, "run", orig)
+        return calls
+
+    def test_prune_images_waits_for_deploys(self):
+        """함께 배포하는 서버의 이미지 정리: 표시가 있을 때만, 도는 배포가 없을 때만 한 번 한다."""
+        os.makedirs(deploy.STAGE, exist_ok=True)
+        calls = self.docker_calls()
+        self.assertFalse(deploy.prune_images(self.cfg))                     # 표시가 없으면 하지 않는다
+        deploy.want_prune()
+        with deploy.stack_lock("s"):                                        # 손으로 돌리는 배포가 있다
+            self.assertFalse(deploy.prune_images(self.cfg))
+        self.assertTrue(os.path.exists(deploy.prune_flag()))               # 다음 주기로 미룬다
+        self.assertEqual(calls, [])
+        self.assertTrue(deploy.prune_images(self.cfg))
+        self.assertEqual(calls, [["docker", "image", "prune", "-f"]])
+        self.assertFalse(os.path.exists(deploy.prune_flag()))
+        self.assertFalse(deploy.prune_images(self.cfg))
+
+    def test_parallel_cycle_prunes_once_at_the_end(self):
+        """함께 배포한 주기는 일꾼이 모두 끝난 뒤에 정리한다. 하나씩 도는 서버는 표시를 보지 않는다(정리는 절차가 한다)."""
+        a, b = self.two_stacks()
+        calls = self.docker_calls()
+        self.script("true")
+        self.script("true", "t")
+        os.makedirs(deploy.STAGE, exist_ok=True)
+        deploy.want_prune()                       # 정해진 절차(compose)를 돌린 일꾼이 남기는 표시
+        self.assertEqual(deploy.main([]), 0)
+        self.assertEqual(calls, [])               # parallel = 1
+        self.cfg["deploy"] = {"parallel": 2}
+        self.assertEqual(deploy.main([]), 0)
+        self.assertEqual(calls, [["docker", "image", "prune", "-f"]])
+        self.assertFalse(os.path.exists(deploy.prune_flag()))
+
+    def test_template_leaves_pruning_for_later(self):
+        """정해진 절차는 SIGNET_PRUNE_LATER 가 있으면 끝날 때 이미지를 정리하지 않는다. 없으면 전처럼 정리한다."""
+        tpl = os.path.join(os.path.dirname(__file__), "..", "templates", "compose.sh")
+        work = f"{self.d}/tpl"
+        os.makedirs(f"{work}/bin")
+        with open(f"{work}/compose.yaml", "w") as f:
+            f.write("services:\n  web:\n    image: x\n")
+        with open(f"{work}/bin/docker", "w") as f:    # 부른 인자를 적고, 빌드에서 실패한다
+            f.write('#!/bin/sh\necho "$*" >> "$HOME/docker.log"\ncase "$*" in *build*) exit 1;; esac\nexit 0\n')
+        os.chmod(f"{work}/bin/docker", 0o755)
+
+        def run(later):
+            try:
+                os.unlink(f"{work}/docker.log")
+            except FileNotFoundError:
+                pass
+            env = dict(deploy.compose_env(), PATH=f"{work}/bin:{deploy.compose_env()['PATH']}", HOME=work, DEPLOY_DIR=work)
+            if later:
+                env["SIGNET_PRUNE_LATER"] = "1"
+            p = subprocess.run(["/bin/bash", tpl], env=env, cwd=work, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(p.returncode, 0)          # 빌드에서 멈췄다
+            return open(f"{work}/docker.log").read().splitlines()
+        self.assertIn("image prune -f", run(False))
+        calls = run(True)
+        self.assertTrue(any("build" in x for x in calls))
+        self.assertNotIn("image prune -f", calls)
+
     def test_lock_without_waiting(self):
         with c.Lock("x"):
             with self.assertRaises(BlockingIOError):

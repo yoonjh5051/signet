@@ -228,7 +228,7 @@
         h("div", { class: "name" }, url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: name }) : name,
           st.group ? h("span", { class: "tag", text: st.group }) : null,
           st.mode !== "enforce" ? h("span", { class: "tag", text: "관찰" }) : null),
-        h("div", { class: "line2 mono repo", text: (st.repo || "") + " @ " + (st.branch || "") })),
+        h("div", { class: "line2 mono repo", text: (st.host ? st.host + "/" : "") + (st.repo || "") + " @ " + (st.branch || "") })),
       h("td", { "data-label": "상태" }, badge(STATE, st.state), why ? h("div", { class: "line2", text: why }) : null),
       h("td", { "data-label": "끝 커밋" },
         h("div", null, h("span", { class: "mono", text: sha(st.github_tip) }), " ", sigEl),

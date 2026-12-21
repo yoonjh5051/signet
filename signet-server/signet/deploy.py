@@ -501,6 +501,9 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
             f.write(body)
         extra = {"SIGNET_OPTIONAL": " ".join(dp["optional"]),
                  "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"])}
+        if OPTS["parallel"] > 1:            # 다른 스택이 빌드하는 중일 수 있다. 정리는 나중에 한 번(prune_images)
+            extra["SIGNET_PRUNE_LATER"] = "1"
+            want_prune()
     elif dp and (dp["before"] or dp["after"] or dp["optional"]):
         log.w(f"{project.FILE} 의 [deploy] 는 쓰지 않음 (서버의 배포 스크립트 사용)")
     env = script_env(name, st, tip)
@@ -982,6 +985,43 @@ def spawn(name, st, cfg, inherited=()):
             os._exit(code)
 
 
+def prune_flag():
+    return f"{STAGE}/.prune-images"
+
+
+def want_prune():
+    """함께 배포하는 서버: 배포가 끝나면 이름 없는 이미지를 정리해야 한다는 표시를 남긴다(prune_images 가 본다)."""
+    try:
+        os.close(os.open(prune_flag(), os.O_WRONLY | os.O_CREAT, 0o600))
+    except OSError:
+        pass
+
+
+def prune_images(cfg):
+    """표시가 있으면 이름 없는 이미지를 한 번 정리한다. 반환: 정리했는지.
+
+    도는 배포가 하나도 없을 때만 한다. 스택마다 잠금을 기다리지 않고 잡아 보고, 하나라도 잡혀 있으면
+    (손으로 돌리는 배포 등) 표시를 남겨 둔 채 다음 주기로 미룬다. 정리하는 동안에는 잠금을 쥐고 있어서
+    그 사이에 새 배포가 시작되지 않는다.
+    """
+    if not os.path.exists(prune_flag()):
+        return False
+    with contextlib.ExitStack() as locks:
+        try:
+            for name in cfg["stacks"]:
+                locks.enter_context(stack_lock(name, wait=False))
+        except BlockingIOError:
+            return False
+        try:
+            os.unlink(prune_flag())
+        except OSError:
+            pass
+        rc, _, err = c.run(["docker", "image", "prune", "-f"], env=compose_env(), timeout=600)
+        if rc != 0:
+            print(f"이미지 정리: {err.strip()[:300]}", file=sys.stderr)
+    return True
+
+
 def dispatch(cfg, inherited=()):
     """스택마다 일꾼을 띄워 OPTS["parallel"] 개까지 함께 돌린다. 반환: 종료 코드.
 
@@ -1015,6 +1055,10 @@ def dispatch(cfg, inherited=()):
                 rc = 1
                 print(f"[{name}] 일꾼을 띄우지 못함: {e}", file=sys.stderr)
         if not workers and not queue:
+            try:
+                prune_images(cfg)
+            except Exception as e:      # 정리를 못 해도 배포 결과는 그대로다
+                print(f"이미지 정리: {type(e).__name__}: {e}", file=sys.stderr)
             return rc
         now = time.monotonic()
         if not queue and now - round_at >= ROUND_SEC and now - started < SPAWN_WINDOW:

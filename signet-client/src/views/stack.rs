@@ -16,7 +16,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
     if s.signature.status == SigStatus::Untrusted && s.signature.note.is_some() {
         sig_text = "허락되지 않은 서명자";
     }
-    y = header(ui, x, y, w, glyph::PACKAGE, sig_tone, &s.name, &format!("{} · {}", s.repo.as_deref().unwrap_or("?"), s.branch.as_deref().unwrap_or("?")));
+    y = header(ui, x, y, w, glyph::PACKAGE, sig_tone, &s.name, &format!("{} · {}", s.repo_label(), s.branch.as_deref().unwrap_or("?")));
     let (st_text, st_tone) = if s.deploying {
         ("배포 중", Tone::Accent)
     } else if matches!(s.state, StackState::Paused | StackState::WaitingApproval) {
@@ -38,8 +38,9 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         tags.push(sync);
     }
     y = pills(ui, x, y, &tags);
-    // 서버가 저장소를 읽으려면 사용자가 배포 키를 GitHub 에 등록해야 한다 (v0.5).
-    if let Some(key) = s.deploy_key.as_deref().filter(|k| !k.trim().is_empty()) {
+    // 서버가 저장소를 읽으려면 사용자가 배포 키를 GitHub 에 등록해야 한다 (v0.5). 원격 추가 스택만 해당하고,
+    // 그런 스택은 늘 GitHub 저장소다(host 는 서버 설정에서만 정한다).
+    if let Some(key) = s.deploy_key.as_deref().filter(|k| !k.trim().is_empty() && s.on_github()) {
         y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, "서버가 아직 이 저장소를 읽지 못했습니다. 아래 배포 키를 GitHub에 등록하세요. 'Allow write access'는 체크하지 않습니다.");
         y = group(ui, x, y, w, Some("배포 키 (읽기 전용)"), &[f("공개 키", key.to_string()).mono().copy()]);
         if let Some(repo) = &s.repo {
@@ -121,7 +122,8 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         tip.push(f("커밋", c.clone()).mono().copy());
     }
     tip.push(f("서버 확인 시각", when(&s.github_tip_seen_at)));
-    y = group(ui, x, y, w, Some("GitHub 마지막 커밋"), &tip);
+    let tip_title = if s.on_github() { "GitHub 마지막 커밋".to_string() } else { format!("{} 마지막 커밋", s.host.as_deref().unwrap_or("저장소")) };
+    y = group(ui, x, y, w, Some(&tip_title), &tip);
 
     let mut sig = vec![f("상태", sig_text).pill(sig_tone)];
     if let Some(p) = &s.signature.principal {

@@ -297,7 +297,8 @@ def cmd_status(a):
         state = STATE.get(s.get("state"), s.get("state") or "?")
         if s.get("state") == "paused" and isinstance(s.get("paused"), dict) and s["paused"].get("reason"):
             state += f" ({s['paused']['reason']})"
-        rows.append([s.get("name"), state, f"{s.get('repo')}@{s.get('branch')}", short(s.get("github_tip")),
+        repo = (f"{s['host']}/" if isinstance(s.get("host"), str) and s["host"] else "") + f"{s.get('repo')}@{s.get('branch')}"
+        rows.append([s.get("name"), state, repo, short(s.get("github_tip")),
                      short(s.get("deployed_commit")), sig_text, CI.get((s.get("ci") or {}).get("state"), "-"),
                      s.get("mode") or "-"])
     if rows:

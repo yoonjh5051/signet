@@ -89,20 +89,20 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 
 3번과 4번으로 생기는 차이를 README에 숨기지 않고 적는다. 세션 승인은 창구가 뚫리면 꾸밀 수 있다. 다만 승인만으로는 배포되지 않고, 그 커밋은 이미 서명과 이력을 통과한 것이어야 한다(2절 1번). 꾸며서 얻는 것은 "관리자의 확인을 건너뛴다"까지다.
 
-### 평가 뒤에 더한 것 (2026-12-21, Linux 에서 확인하지 않음)
+### 평가 뒤에 더한 것 (2026-12-21, 0.13.0)
 
 사용자가 프로젝트 평가를 받고 "제안한 것 가운데 가상화 켜기만 빼고 전부" 하라고 했다. 아래는 그때 더한 것이다.
 **이 PC(Windows)는 서버 시험을 돌릴 수 없다**(WSL 이 가상화가 꺼져 있어 뜨지 않는다). Windows 에서 돌아가는 시험만 돌려 예전에 통과하던 것이 그대로 통과하는 것을 봤고,
 새 시험(`test_deploy.py` 의 함께 배포하기, `test_accounts.py` 의 웹 세션, `test_setup.py` 의 `host`)은 fork·flock·root 가 필요해 돌리지 못했다.
-**브랜치를 올려 CI 가 통과하는 것을 보기 전에는 낸 것으로 보지 않는다.** VERSION 과 UPGRADING.md 는 바꾸지 않았다.
+그 뒤 PR #10 의 CI 에서 새 시험까지 모두 통과했다(Linux, root, Python 3.11·3.13). 이것을 0.13.0 으로 냈다(`VERSION`, `UPGRADING.md`, 명세 v0.13). 실제 서버에서는 아직 돌려 보지 않았다.
 
 #### 함께 배포하기 (`[deploy] parallel`)
 
 - 기본은 1(전과 같이 하나씩)이다. 함께 빌드하면 메모리를 더 쓰므로 고른 서버만 켠다. 2~8 밖의 값은 1로 읽는다.
 - 잠금은 둘이다. 전체 잠금 `deploy` 는 주기를 나누는 프로세스(`main`)만 쥐고, 스택마다 `deploy-<이름>` 잠금을 따로 잡는다. 손으로 돌리는 배포(`manual`)는 parallel 이 1이면 전처럼 전체 잠금도 잡고, 아니면 그 스택의 잠금만 잡는다.
 - parallel 이 2 이상이면 `dispatch` 가 스택마다 일꾼을 fork 한다. 일꾼은 그 스택의 잠금을 기다리지 않고 잡아 보고, 남이 쥐고 있으면 지나간다(`run_stack`). 배포가 도는 동안에는 `ROUND_SEC`(30초)마다 설정을 다시 읽고 돌고 있지 않은 스택을 다시 살핀다. `SPAWN_WINDOW`(1시간)이 지나면 새 일을 시작하지 않는다. 그래서 유닛의 `TimeoutStartSec` 을 3000 에서 7200 으로 늘렸다.
-- 공유하는 것: 사건 기록(`events` 잠금), 배포 기록(`deploys` 잠금), 저장소 보관소(읽기만, `git archive`), 풀어 둘 폴더(`stage/<스택>`, 스택마다 따로). 다시 볼 것: `templates/compose.sh` 가 끝날 때 `docker image prune -f` 를 돈다. BuildKit 의 빌드 캐시는 지우지 않지만, 옛 빌더로 빌드하는 서버에서 다른 스택이 빌드하는 도중의 이름 없는 이미지를 지우는지는 확인하지 않았다.
-- 시험: `test_parallel_option`, `test_default_is_one_at_a_time`, `test_parallel_stacks_run_together`, `test_parallel_failure_is_reported`, `test_long_deploy_does_not_hold_other_stacks`, `test_busy_stack_is_left_alone`, `test_lock_without_waiting`.
+- 공유하는 것: 사건 기록(`events` 잠금), 배포 기록(`deploys` 잠금), 저장소 보관소(읽기만, `git archive`), 풀어 둘 폴더(`stage/<스택>`, 스택마다 따로). 이미지 정리: `templates/compose.sh` 는 끝날 때 `docker image prune -f` 를 도는데, 함께 배포할 때 다른 스택이 빌드하는 도중의 이름 없는 이미지를 지울 수 있다(옛 빌더). 그래서 parallel 이 2 이상이면 절차에 `SIGNET_PRUNE_LATER` 를 주어 정리를 건너뛰게 하고 표시(`stage/.prune-images`)만 남긴다. `dispatch` 가 일꾼이 모두 끝난 뒤 모든 스택의 잠금을 기다리지 않고 잡아 보고, 다 잡히면 한 번 정리한다(`prune_images`). 손으로 돌리는 배포가 잠금을 쥐고 있으면 다음 주기로 미룬다.
+- 시험: `test_parallel_option`, `test_default_is_one_at_a_time`, `test_parallel_stacks_run_together`, `test_parallel_failure_is_reported`, `test_long_deploy_does_not_hold_other_stacks`, `test_busy_stack_is_left_alone`, `test_lock_without_waiting`, `test_prune_images_waits_for_deploys`, `test_parallel_cycle_prunes_once_at_the_end`, `test_template_leaves_pruning_for_later`.
 
 #### 웹 로그인 이어 주기 (`[ops] web_keep_sessions`)
 
@@ -117,7 +117,7 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 - 평가 때 "GitHub 에 묶인 코드를 한곳으로 모은다"고 제안했으나, 읽어 보니 묶인 곳이 두 갈래였다. (1) 저장소를 읽는 주소가 `git@github.com:` 으로 박혀 있었다(`watch.py`, `setup.py` `_reach`). (2) CI 기다리기, 저장소 목록, 토큰 점검은 GitHub API 다. (1)만 풀었다: 스택에 `host = "git.example.com"`(포트가 다르면 `:2222`)을 적으면 그 호스트에서 SSH 로 읽는다(`common.git_url`). 서명 확인과 배포는 git 만 쓰므로 그대로 된다. (2)는 다른 서비스로 만들어도 시험할 곳이 없어 손대지 않았다. `host` 를 적은 스택에는 `ci_workflow` 를 적을 수 없다(설정 오류).
 - `host` 는 주소에 그대로 들어가므로 호스트 이름(소문자)과 포트만 받는다(`HOST_RE`). 앱의 요청으로 만든 스택은 `host` 를 정하지 못한다. 같은 `소유자/저장소` 를 두 호스트에서 읽으면 보관소·배포 키 이름이 겹치므로 설정 오류로 막는다.
 - 그 호스트의 SSH 호스트 키는 관리자가 확인해서 `/etc/signet/watch/known_hosts` 에 더한다(`add-stack --host` 가 명령을 보여 준다). 감시는 계속 `StrictHostKeyChecking=yes` 다.
-- `/status` 의 `stacks[].host` 를 더했다(명세 3.1). 앱과 웹 화면은 아직 이 값을 보여 주지 않는다.
+- `/status` 의 `stacks[].host` 를 더했다(명세 3.1). 앱, 웹 화면, 명령줄 도구는 저장소 이름 앞에 호스트를 붙여 보이고(`git.example.com/me/wiki`), 앱은 그런 스택에 "GitHub" 문구와 배포 키 등록 단추를 쓰지 않는다.
 - 시험: `test_stack_host`, `test_add_stack_on_other_host`.
 
 #### 명령줄 도구 (`../signet-cli`)
@@ -126,7 +126,7 @@ Windows 앱을 옮기는 대신 Python 파일 하나(`signetctl.py`, 표준 라�
 
 #### CI
 
-`.github/workflows/ci.yml` 에 `cli`(Ubuntu, Python 3.9·3.13)와 `client`(Windows, `cargo test`, `cargo clippy -D warnings`) 작업을 더했고, 남의 액션은 커밋 해시로 고정했다. GitHub 에서 아직 한 번도 돌지 않았다.
+`.github/workflows/ci.yml` 에 `cli`(Ubuntu, Python 3.9·3.13)와 `client`(Windows, `cargo test`, `cargo clippy -D warnings`) 작업을 더했고, 남의 액션은 커밋 해시로 고정했다. PR #10 에서 다섯 작업이 모두 통과했다. `ubuntu-latest` 에는 Python 3.9 가 없어 `cli` 작업은 `ubuntu-24.04` 에서 돈다.
 
 ### 0.12.0: 웹은 보기만, 관리는 앱 (2026-12-21, 사용자 결정)
 
@@ -234,7 +234,7 @@ Windows 앱을 옮기는 대신 Python 파일 하나(`signetctl.py`, 표준 라�
 | 1 | 0.10.0 | 사건에 계정 이름, 역할, 스택별 서명자, 한도 설정, 조직 저장소, 서버 이름과 묶음 표시 | 없어도 된다 |
 | 2 | 0.11.0 | 관리자 승인 뒤 배포 | 승인 화면 |
 | 3 | 0.12.0 | 기본 웹 페이지 | 없음 |
-| 4 | 0.13.0 | 일시정지, 원격 되돌리기, 앱 밖 알림 | 단추 몇 개 |
+| 4 | 0.13.0 | 일시정지, 원격 되돌리기, 앱 밖 알림 (실제로는 0.10~0.12 에 들어갔다. 0.13.0 은 3절 "평가 뒤에 더한 것"으로 냈다) | 단추 몇 개 |
 
 단계마다 함께 고칠 것은 같다.
 
