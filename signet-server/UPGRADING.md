@@ -8,6 +8,22 @@ cd signet-server && sudo ./install.sh --require-signed
 sudo signet doctor
 ```
 
+## 0.10.1
+
+compose 정책 검사를 조였습니다. **올리기 전에 정해진 절차(`template = "compose"`)를 쓰는 스택마다 `sudo signet check <스택>`을 돌려 보세요.** 새로 걸리는 것이 있으면 그 스택의 배포가 `정책 검사`에서 멈춥니다.
+
+| 무엇 | 하지 않으면 | 하는 법 |
+|---|---|---|
+| 모르는 compose 항목 | signet이 아는 항목만 받습니다. `models`, 옛 표기 `net`·`volume_driver`·`credential_spec` 같은 항목이 있으면 걸립니다 | 지금 쓰는 표기로 바꾸거나 뺍니다 |
+| 새로 검사하는 항목 | `cgroup_parent`, `runc`이 아닌 `runtime`, `gpus`, `deploy.resources`의 `devices`, `external_links`가 걸립니다 | `check`가 보여 주는 허락 목록(`privileged`·`host`)을 적습니다 |
+| 빌드가 읽고 쓰는 경로 | 배포 폴더 밖의 `dockerfile`·`additional_contexts`, `type=local`인 빌드 캐시, `label_file`이 걸립니다 | 파일을 배포 폴더 안으로 옮깁니다. 캐시와 `label_file`은 `binds`로 허락할 수 있습니다 |
+| 드라이버 | `bridge`가 아닌 네트워크, 그 밖의 `driver_opts`, `local`이 아닌 볼륨 드라이버가 걸립니다 | 서버에서 직접 만들어 `external`로 붙입니다 |
+
+그 밖에 바뀐 것 (손볼 필요 없음)
+
+- 로그인 실패를 세는 표가 가득 차면, 처음 보는 주소를 막지 않고 가장 오래된 주소의 기록을 비웁니다. 주소를 많이 가진 쪽이 모든 사람의 로그인을 막지 못하게 하려는 것입니다. 계정마다 세는 한도는 그대로이고, 없는 계정 이름은 계정 칸을 만들지 않습니다
+- `/events`가 사건 번호를 숫자로 비교합니다. 999999번을 넘어도 순서가 맞습니다. 앱도 같이 고쳤으니 새로 빌드하세요(옛 앱은 그때부터 읽지 않은 알림 표시가 틀립니다)
+
 ## 0.10.0
 
 손볼 필요 없음. 지금 있는 계정은 전부 `admin`으로 읽혀 하던 일을 그대로 합니다.

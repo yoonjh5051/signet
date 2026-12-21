@@ -1,6 +1,6 @@
 //! 주 창의 화면: 왼쪽 메뉴 · 가운데 목록 · 오른쪽 상세.
 
-use signet::api::{CiState, Deploy, DeployResult, Event, Mode, Severity, SigKind, SigStatus, Stack, StackState, UpsStatus};
+use signet::api::{event_after, CiState, Deploy, DeployResult, Event, Mode, Severity, SigKind, SigStatus, Stack, StackState, UpsStatus};
 use signet::signlog::{Outcome, SignRecord};
 use signet::util::{fmt_local_str, fmt_relative_str, now_unix, parse_utc, short_hash};
 use signet::settings::ThemeMode;
@@ -299,7 +299,7 @@ fn rows_for(app: &App) -> Vec<Row> {
                 .rev()
                 .map(|e| {
                     let (g, tone, _) = severity_look(e.severity);
-                    Row { glyph: g, tone, title: e.title.clone(), sub: e.detail.clone(), right: fmt_relative_str(&e.at), dot: e.id.as_str() > seen }
+                    Row { glyph: g, tone, title: e.title.clone(), sub: e.detail.clone(), right: fmt_relative_str(&e.at), dot: event_after(&e.id, seen) }
                 })
                 .collect()
         }

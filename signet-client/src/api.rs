@@ -377,6 +377,13 @@ pub struct EventBatch {
     pub cursor: Option<String>,
 }
 
+/// 사건 번호 `a` 가 `b` 보다 뒤인가. 번호는 0 을 채운 6자리로 오지만 999999 를 넘으면 자리가 늘어난다.
+/// 문자열 그대로 비교하면 "1000000" 이 "999999" 보다 앞이 되므로, 앞의 0 을 떼고 자리 수부터 본다.
+pub fn event_after(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+    (a.len(), a) > (b.len(), b)
+}
+
 /// 사건 하나. 종류마다 덧붙는 필드는 `extra` 에 그대로 담는다.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
@@ -629,6 +636,16 @@ mod tests {
         // 저장했다가 다시 읽어도 같다.
         let back: Event = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back.id, "000009");
+    }
+
+    #[test]
+    fn event_numbers_compare_as_numbers() {
+        assert!(event_after("000010", "000009"));
+        assert!(event_after("1000000", "999999"));
+        assert!(!event_after("999999", "1000000"));
+        assert!(!event_after("000009", "000009"));
+        assert!(event_after("000001", ""));
+        assert!(!event_after("000000", ""));
     }
 
     #[test]

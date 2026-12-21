@@ -9,20 +9,28 @@
 전부 본다 — `docker compose run` 은 꺼 둔 서비스도 올리기 때문이다. 검사할 때와 올릴 때 compose 가
 보는 환경 변수는 같아야 한다(deploy.compose_env). 다르면 `${변수:+…}` 로 검사 때만 얌전한 파일을 쓸 수 있다.
 
+아는 항목만 받는다. 이 파일에 적힌 이름이 아닌 항목은 값이 비어 있지 않으면 막는다. compose 에 새
+항목이 생겨도 그것을 검사하기 전에는 통과하지 못한다(빠뜨린 것이 조용히 통과하지 않게).
+
 기본으로 막는 것                          허락하는 곳 ([stacks.<이름>.allow])
   배포 폴더 밖의 호스트 경로               binds = ["/srv/data", …]   (그 경로와 그 아래)
     (마운트, secrets·configs 의 file,
-     env_file, build.ssh 의 키 파일)
+     env_file·label_file, build.ssh 의 키 파일,
+     build.cache_from·cache_to 의 type=local)
   cap_add                                   cap_add = ["NET_ADMIN", …]
   devices                                   devices = ["/dev/dri", …]
   security_opt (no-new-privileges 말고 전부) security_opt = ["seccomp:unconfined", …]
   privileged, use_api_socket,               privileged = ["서비스", …]
     훅(post_start·pre_stop)의 privileged,
-    build.privileged·entitlements
+    build.privileged·entitlements,
+    device_cgroup_rules, cgroup_parent,
+    runtime(runc 말고), gpus·deploy 의 devices
   호스트의 network·pid·ipc·userns·cgroup,   host = ["서비스", …]
-    이름이 host 인 네트워크, 남의 컨테이너에 붙기
-  배포 폴더 밖의 빌드 컨텍스트              (허락하지 않는다)
+    이름이 host 인 네트워크, 남의 컨테이너에 붙기,
+    external_links, build.network = host
+  배포 폴더 밖의 빌드 컨텍스트·Dockerfile   (허락하지 않는다)
   provider 서비스(호스트에서 프로그램 실행) (허락하지 않는다)
+  모르는 항목, 모르는 볼륨·네트워크 드라이버  (허락하지 않는다. signet 이 검사할 줄 알게 된 뒤에 쓴다)
 
 Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않는다.
 
@@ -32,6 +40,41 @@ Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않�
 import os
 
 HOST_KEYS = ("network_mode", "pid", "ipc", "userns_mode", "cgroup", "uts")
+
+# ── 아는 항목 ──
+# 그냥 통과하는 항목: 컨테이너 안의 일이거나, 호스트에 닿더라도 docker 가 정한 테두리 안의 값이다.
+SERVICE_PLAIN = frozenset((
+    "annotations", "attach", "blkio_config", "cap_drop", "command", "configs", "container_name",
+    "cpu_count", "cpu_percent", "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime", "cpu_shares",
+    "cpus", "cpuset", "depends_on", "develop", "dns", "dns_opt", "dns_search", "domainname", "entrypoint",
+    "environment", "expose", "extra_hosts", "group_add", "healthcheck", "hostname", "image", "init",
+    "isolation", "labels", "links", "log_driver", "log_opt", "logging", "mac_address", "mem_limit", "mem_reservation", "mem_swappiness",
+    "memswap_limit", "oom_kill_disable", "oom_score_adj", "pids_limit", "platform", "ports", "profiles",
+    "pull_policy", "pull_refresh_after", "read_only", "restart", "scale", "secrets", "shm_size", "stdin_open",
+    "stop_grace_period", "stop_signal", "storage_opt", "sysctls", "tmpfs", "tty", "ulimits", "user",
+    "working_dir"))
+# 아래 violations 가 값을 보고 판단하는 항목
+SERVICE_CHECKED = frozenset(HOST_KEYS + (
+    "build", "cap_add", "cgroup_parent", "deploy", "device_cgroup_rules", "devices", "env_file",
+    "external_links", "gpus", "label_file", "networks", "post_start", "pre_stop", "privileged", "provider",
+    "runtime", "security_opt", "use_api_socket", "volumes", "volumes_from"))
+BUILD_KEYS = frozenset((
+    "context", "dockerfile", "dockerfile_inline", "args", "ssh", "cache_from", "cache_to", "additional_contexts",
+    "entitlements", "extra_hosts", "isolation", "labels", "network", "no_cache", "platforms", "privileged",
+    "pull", "secrets", "shm_size", "tags", "target", "ulimits", "provenance", "sbom"))
+DEPLOY_KEYS = frozenset((
+    "mode", "replicas", "labels", "update_config", "rollback_config", "restart_policy", "placement",
+    "endpoint_mode", "resources"))
+TOP_KEYS = frozenset(("name", "services", "networks", "volumes", "secrets", "configs"))
+NETWORK_KEYS = frozenset(("name", "driver", "driver_opts", "external", "internal", "attachable", "ipam", "labels",
+                          "enable_ipv4", "enable_ipv6"))
+NETWORK_DRIVERS = (None, "", "bridge", "overlay", "none", "null")       # host 는 따로 본다
+NETWORK_OPTS = frozenset(("com.docker.network.driver.mtu", "com.docker.network.bridge.enable_icc"))
+VOLUME_KEYS = frozenset(("name", "driver", "driver_opts", "external", "labels"))
+FILE_KEYS = frozenset(("name", "file", "environment", "content", "external", "labels"))     # secrets·configs
+MOUNT_TYPES = ("bind", "volume", "tmpfs", "image")
+CACHE_TYPES = ("registry", "inline", "gha")             # 호스트 경로를 쓰지 않는 캐시. local 은 경로를 검사한다
+REMOTE_CONTEXT = ("docker-image://", "service:", "target:", "http://", "https://", "git://", "ssh://", "git@")
 
 
 def _inside(path, roots):
@@ -46,6 +89,18 @@ def _inside(path, roots):
 
 def _list(v):
     return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _empty(v):
+    return v is None or v == "" or v == [] or v == {}
+
+
+def _unknown(where, d, known):
+    """d 에서 known 에 없고 비어 있지 않은 항목의 이름. x- 로 시작하는 확장 항목은 compose 가 쓰지 않는다."""
+    if not isinstance(d, dict):
+        return []
+    return [f"{where}: {k} — signet 이 검사하지 않는 항목이라 받지 않음"
+            for k in sorted(d) if k not in known and not str(k).startswith("x-") and not _empty(d[k])]
 
 
 def read_allow(st):
@@ -73,6 +128,31 @@ def suggest(found, allow=None):
     return {k: v for k, v in need.items() if v}
 
 
+def _local_path(v, base):
+    """빌드에 쓰는 경로 값을 호스트 경로로. 원격(이미지·git·URL)이면 None. 상대 경로는 base 기준."""
+    if not isinstance(v, str) or not v:
+        return None
+    if v.startswith("oci-layout://"):
+        v = v[len("oci-layout://"):].split("@", 1)[0].split(":", 1)[0] or "/"
+    elif v.startswith(REMOTE_CONTEXT) or "://" in v:
+        return None
+    return v if v.startswith("/") else os.path.join(base, v)
+
+
+def _cache_attrs(entry):
+    """cache_from·cache_to 의 한 값. "type=local,src=/x" → {"type": "local", "src": "/x"}. 이미지 이름만 적은 것은 registry."""
+    if not isinstance(entry, str):
+        return None
+    if "=" not in entry:
+        return {"type": "registry", "ref": entry}
+    out = {}
+    for part in entry.split(","):
+        k, _, v = part.partition("=")
+        out[k.strip().lower()] = v.strip()
+    out.setdefault("type", "registry")
+    return out
+
+
 def violations(cfg, deploy_dir, allow):
     """compose config(JSON 을 읽은 dict)에서 허락하지 않은 것의 목록. 비어 있으면 통과."""
     out = []
@@ -88,6 +168,7 @@ def violations(cfg, deploy_dir, allow):
         elif not _inside(src, [dd]) and not _inside(src, binds_ok):
             out.append(f"{svc}: 호스트 경로 {src} ({what}) — 허락하려면 allow.binds")
 
+    out += _unknown("compose", cfg, TOP_KEYS)
     named = cfg.get("volumes") if isinstance(cfg.get("volumes"), dict) else {}
     nets = cfg.get("networks") if isinstance(cfg.get("networks"), dict) else {}
     # 이름이 host 인 바깥 네트워크에 붙이면 network_mode: host 와 같다
@@ -97,6 +178,7 @@ def violations(cfg, deploy_dir, allow):
         if not isinstance(svc, dict):
             out.append(f"{name}: 형식 오류")
             continue
+        out += _unknown(name, svc, SERVICE_PLAIN | SERVICE_CHECKED)
         if svc.get("provider") is not None:          # compose 가 호스트에서 그 이름의 프로그램을 실행한다
             out.append(f"{name}: provider 서비스는 쓸 수 없음 (호스트에서 프로그램을 실행한다)")
         if svc.get("privileged") and name not in allow["privileged"]:
@@ -107,6 +189,22 @@ def violations(cfg, deploy_dir, allow):
             if any(isinstance(h, dict) and h.get("privileged") for h in svc.get(hook) or []) \
                     and name not in allow["privileged"]:
                 out.append(f"{name}: {hook} 의 privileged — 허락하려면 allow.privileged")
+        if not _empty(svc.get("cgroup_parent")) and name not in allow["privileged"]:
+            out.append(f"{name}: cgroup_parent (호스트의 다른 cgroup 아래에 둔다) — 허락하려면 allow.privileged")
+        if svc.get("runtime") not in (None, "", "runc") and name not in allow["privileged"]:
+            out.append(f"{name}: runtime {svc.get('runtime')} — 허락하려면 allow.privileged")
+        if not _empty(svc.get("gpus")) and name not in allow["privileged"]:
+            out.append(f"{name}: gpus (호스트의 장치를 내준다) — 허락하려면 allow.privileged")
+        dep = svc.get("deploy")
+        if not _empty(dep):
+            if not isinstance(dep, dict):
+                out.append(f"{name}: deploy 형식 오류")
+            else:
+                out += _unknown(f"{name}: deploy", dep, DEPLOY_KEYS)
+                res = dep.get("resources") if isinstance(dep.get("resources"), dict) else {}
+                if any(isinstance(r, dict) and not _empty(r.get("devices")) for r in res.values()) \
+                        and name not in allow["privileged"]:
+                    out.append(f"{name}: deploy.resources 의 devices (gpu 등 호스트 장치) — 허락하려면 allow.privileged")
         sn = svc.get("networks")
         for n in sorted((set(sn) if isinstance(sn, (dict, list)) else {"default"}) & host_nets):
             if name not in allow["host"]:
@@ -115,6 +213,8 @@ def violations(cfg, deploy_dir, allow):
             v = svc.get(k)
             if isinstance(v, str) and (v == "host" or v.startswith("container:")) and name not in allow["host"]:
                 out.append(f"{name}: {k} = {v} — 허락하려면 allow.host")
+        if not _empty(svc.get("external_links")) and name not in allow["host"]:
+            out.append(f"{name}: external_links (이 프로젝트 밖의 컨테이너에 붙는다) — 허락하려면 allow.host")
         for cap in _list(svc.get("cap_add")):
             if cap.upper().removeprefix("CAP_") not in caps:
                 out.append(f"{name}: cap_add {cap} — 허락하려면 allow.cap_add")
@@ -137,18 +237,37 @@ def violations(cfg, deploy_dir, allow):
                 out.append(f"{name}: volumes 형식 오류")
             elif vol.get("type") == "bind":
                 host_path(name, f"→ {vol.get('target')}", vol.get("source"))
-            elif vol.get("type") in ("npipe", "cluster"):
+            elif vol.get("type") not in MOUNT_TYPES:
                 out.append(f"{name}: 마운트 종류 {vol.get('type')}")
-        for ef in svc.get("env_file") or []:         # 다른 스택의 .env 같은 호스트 파일을 환경 변수로 읽어 들인다
-            p = ef.get("path") if isinstance(ef, dict) else ef
-            host_path(name, "env_file", p if not isinstance(p, str) or p.startswith("/") else f"{dd}/{p}")
+        for key in ("env_file", "label_file"):       # 다른 스택의 .env 같은 호스트 파일을 읽어 들인다
+            files = svc.get(key)
+            for ef in files if isinstance(files, list) else [files] if files else []:
+                p = ef.get("path") if isinstance(ef, dict) else ef
+                host_path(name, key, p if not isinstance(p, str) or p.startswith("/") else f"{dd}/{p}")
         b = svc.get("build")
         if isinstance(b, dict):
-            ctxs = [("context", b.get("context"))] + [
-                (f"additional_contexts.{k}", v) for k, v in (b.get("additional_contexts") or {}).items()]
-            for label, ctx in ctxs:
-                if isinstance(ctx, str) and ctx.startswith("/") and not _inside(ctx, [dd]):
-                    out.append(f"{name}: 빌드 {label} 가 배포 폴더 밖 ({ctx})")
+            out += _unknown(f"{name}: build", b, BUILD_KEYS)
+            ctx = _local_path(b.get("context") or ".", dd)
+            if ctx is not None and not _inside(ctx, [dd]):
+                out.append(f"{name}: 빌드 context 가 배포 폴더 밖 ({ctx})")
+            for k, v in (b.get("additional_contexts") or {}).items():
+                p = _local_path(v, dd)
+                if p is not None and not _inside(p, [dd]):
+                    out.append(f"{name}: 빌드 additional_contexts.{k} 가 배포 폴더 밖 ({p})")
+            df = b.get("dockerfile")
+            if isinstance(df, str) and df and ctx is not None:      # 원격 컨텍스트의 Dockerfile 은 그 안에 있다
+                p = df if df.startswith("/") else os.path.join(ctx, df)
+                if not _inside(p, [dd]):
+                    out.append(f"{name}: 빌드 dockerfile 이 배포 폴더 밖 ({p})")
+            for key in ("cache_from", "cache_to"):
+                for entry in b.get(key) or []:
+                    at = _cache_attrs(entry)
+                    if at is None:
+                        out.append(f"{name}: build.{key} 형식 오류")
+                    elif at["type"] == "local":          # 호스트 경로를 읽고(src) 쓴다(dest)
+                        host_path(name, f"build.{key}", at.get("dest" if key == "cache_to" else "src"))
+                    elif at["type"] not in CACHE_TYPES:
+                        out.append(f"{name}: build.{key} type={at['type']} — signet 이 검사하지 않는 캐시 종류라 받지 않음")
             if b.get("privileged") and name not in allow["privileged"]:
                 out.append(f"{name}: build.privileged — 허락하려면 allow.privileged")
             if b.get("entitlements") and name not in allow["privileged"]:
@@ -157,14 +276,32 @@ def violations(cfg, deploy_dir, allow):
                 host_path(name, "build.ssh", key)
             if b.get("network") == "host" and name not in allow["host"]:
                 out.append(f"{name}: build.network = host — 허락하려면 allow.host")
+        elif not _empty(b):
+            out.append(f"{name}: build 형식 오류")
     # file: 로 호스트 파일을 컨테이너나 빌드에 넣는다. 서비스가 가리키든 build.secrets 가 가리키든 전부 본다
     for kind in ("secrets", "configs"):
         top = cfg.get(kind) if isinstance(cfg.get(kind), dict) else {}
         for key, item in top.items():
+            out += _unknown(f"{kind}.{key}", item, FILE_KEYS)
             if isinstance(item, dict) and item.get("file"):
                 host_path(f"{kind}.{key}", "file", item["file"])
+    for nname, net in nets.items():
+        if not isinstance(net, dict) or net.get("external"):
+            continue                                 # 바깥 네트워크는 서버에서 만든 것이다(host 는 위에서 봤다)
+        out += _unknown(f"networks.{nname}", net, NETWORK_KEYS)
+        if net.get("driver") not in NETWORK_DRIVERS + ("host",):
+            out.append(f"networks.{nname}: driver {net.get('driver')} — 서버에서 직접 만든 네트워크를 external 로 쓸 것")
+        opts = net.get("driver_opts")
+        for k in sorted(opts) if isinstance(opts, dict) else []:
+            if k not in NETWORK_OPTS:
+                out.append(f"networks.{nname}: driver_opts {k} — 서버에서 직접 만든 네트워크를 external 로 쓸 것")
     for vname, vol in named.items():                 # 이름 붙은 볼륨인 척하는 호스트 경로(driver_opts)
-        opts = vol.get("driver_opts") if isinstance(vol, dict) else None
+        if not isinstance(vol, dict):
+            continue
+        out += _unknown(f"volumes.{vname}", vol, VOLUME_KEYS)
+        if not vol.get("external") and vol.get("driver") not in (None, "", "local"):
+            out.append(f"volumes.{vname}: driver {vol.get('driver')} — 서버에서 직접 만든 볼륨을 external 로 쓸 것")
+        opts = vol.get("driver_opts")
         if isinstance(opts, dict):
             dev, typ = opts.get("device"), opts.get("type")
             if typ in (None, "", "tmpfs") and dev in (None, "", "tmpfs"):

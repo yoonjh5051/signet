@@ -209,7 +209,8 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 
 ### 규칙
 
-- `id` 는 6자리 숫자 문자열이고 1씩 늘어난다. **문자열로 비교**한다.
+- `id` 는 앞을 0 으로 채운 6자리 숫자 문자열이고 1씩 늘어난다. 999999 다음은 `1000000` 처럼 자리가 늘어난다. **숫자로 비교**한다(문자열로 비교하면 자리가 늘어날 때 순서가 거꾸로 된다).
+- `since` 가 숫자가 아니면 서버는 기록이 초기화된 것과 같이 최근 사건을 처음부터 다시 준다.
 - `cursor` 가 내가 보낸 `since` 보다 **작으면** 서버 기록이 초기화된 것이다. 이때 서버는 최근 사건을 처음부터 다시 준다. 앱은 받은 `cursor` 로 덮어쓰면 된다.
 - 서버는 최근 2000건만 보관한다.
 - 클라이언트의 HTTP 타임아웃은 `wait` + 10초 이상으로 둔다.
@@ -604,3 +605,9 @@ v0.10: 계정 역할 말고 더해진 것. 기존 필드는 그대로다.
 - 경로: 6.10절(일시정지·재개), 6.13절(웹 화면), 6.11절(승인), 6.12절(되돌리기), `/events` 의 `tail`
 - 사건: `stack_paused`·`stack_resumed`(warning), `notify_failed`(warning)·`notify_ok`(info), `deploy_approval_pending`(warning)·`deploy_approved`(info)·`deploy_approval_declined`(warning)·`approval_rejected`(warning), `deploy_rollback`(critical)·`rollback_rejected`(warning)
 - `GET /repos`: `[remote_stacks] owners` 에 적힌 조직의 저장소가 같이 온다
+
+v0.10.1: 형식은 그대로다.
+
+- `/events` 가 사건 번호를 숫자로 비교한다(999999 를 넘어 7자리가 되어도 순서가 맞다). 숫자가 아닌 `since` 는 처음부터 다시 준다.
+- 로그인 실패를 세는 표가 가득 차도 처음 보는 주소를 `429` 로 막지 않는다. 계정 단위 제한은 있는 계정에만 걸린다.
+- compose 정책 검사가 아는 항목만 받는다. 걸리면 지금처럼 `배포 실패`(`정책 검사`)다.

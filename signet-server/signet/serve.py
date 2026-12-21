@@ -35,7 +35,7 @@ _waiting = threading.BoundedSemaphore(MAX_STREAMS)
 SESSION_TTL = 600
 LIMITS = dict(c.LIMITS)          # main 에서 [limits] 로 덮는다. 바꾸면 창구를 다시 시작해야 반영된다
 FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
-FAIL_KEYS = 4096      # 틀린 시도를 세는 주소·계정의 한도
+FAIL_KEYS = 4096      # 틀린 시도를 세는 주소의 한도(넘으면 오래된 것부터 비운다)
 KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})$")
 SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -78,18 +78,25 @@ def throttled(*keys):
             _fails[k] = [t for t in _fails[k] if now - t < FAIL_WINDOW]
             if not _fails[k]:
                 del _fails[k]
-        if len(_fails) >= FAIL_KEYS and any(k not in _fails for k in keys):
-            return True       # 표가 가득 차서 더 셀 수 없다. 세지 못하는 시도는 받지 않는다
         return any(len(_fails.get(k, [])) >= (FAIL_IP if k.startswith("ip:") else FAIL_ACCOUNT)
                    for k in keys)
 
 
 def note_fail(*keys):
+    """틀린 시도를 센다. 계정 칸은 있는 계정만 받으므로(login) 수가 정해져 있고 늘 센다.
+
+    주소 칸이 가득 차면 마지막으로 틀린 지 가장 오래된 주소부터 비운다. 가득 찼다고 처음 보는 주소를
+    모두 막으면, 주소를 많이 가진 쪽이 표를 채워 모든 사람의 로그인을 막을 수 있다. 비운 주소는
+    다시 시도할 수 있게 되지만, 계정마다 세는 한도(FAIL_ACCOUNT)는 그대로 남는다.
+    """
     now = time.time()
     with _lock:
-        for k in keys:                # 이미 세고 있는 쪽은 표가 가득 차도 계속 센다
-            if k in _fails or len(_fails) < FAIL_KEYS:
-                _fails.setdefault(k, []).append(now)
+        for k in keys:
+            if k.startswith("ip:") and k not in _fails:
+                ips = [x for x in _fails if x.startswith("ip:")]
+                for old in sorted(ips, key=lambda x: _fails[x][-1])[:max(0, len(ips) - FAIL_KEYS + 1)]:
+                    del _fails[old]
+            _fails.setdefault(k, []).append(now)
 
 
 def report(kind, account, ip, count):
@@ -226,6 +233,14 @@ def mtime(name):
         return 0
 
 
+EVENT_NO_RE = re.compile(r"^[0-9]{1,15}$")
+
+
+def event_no(v):
+    """사건 번호("000123")를 정수로. 번호 꼴이 아니면 None."""
+    return int(v) if isinstance(v, str) and EVENT_NO_RE.match(v) else None
+
+
 def clamp(v, lo, hi, default):
     try:
         return max(lo, min(hi, int(v)))
@@ -360,7 +375,8 @@ class H(BaseHTTPRequestHandler):
         """계정 확인. OTP 는 켠 계정에만 묻는다. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
         ip = self.peer()
         name = b.get("username") if isinstance(b.get("username"), str) else ""
-        keys = (rate_key(ip), f"acct:{name[:32]}")
+        # 계정 칸은 있는 계정에만 만든다. 없는 이름을 바꿔 가며 보내 표를 채우지 못하게(지킬 계정도 없다).
+        keys = (rate_key(ip), f"acct:{name}") if name in acc else (rate_key(ip),)
         # 이미 등록한 기기(조회 토큰을 붙인 요청)는 계정 단위 제한에 걸리지 않는다. 남이 틀린 비밀번호를
         # 계속 보내 계정을 잠가도 주인의 기기는 로그인된다. 주소 단위 제한은 그대로 받는다.
         # 앱은 로그인할 때 자기 조회 토큰을 Authorization: Bearer sgt_… 로 같이 보낸다.
@@ -738,6 +754,8 @@ class H(BaseHTTPRequestHandler):
         since = q.get("since", "")
         wait = clamp(q.get("wait"), 0, MAX_WAIT, MAX_WAIT)
         limit = clamp(q.get("limit"), 1, 500, 100)
+        # 사건 번호는 숫자로 비교한다. 문자열로 비교하면 999999 다음(7자리)부터 순서가 거꾸로 된다.
+        after = event_no(since)
 
         def fresh():
             evs = read_lines("events.jsonl")
@@ -746,9 +764,9 @@ class H(BaseHTTPRequestHandler):
                 return evs[-limit:], cursor, True
             if since == "":            # 처음 연결: 과거는 건너뛰고 지금 위치만 알려 준다
                 return [], cursor, True
-            new = [e for e in evs if e.get("id", "") > since]
-            if since > cursor:         # 서버 기록이 초기화됨 → 처음부터 다시
-                return evs[-limit:], cursor, True
+            if after is None or after > (event_no(cursor) or 0):
+                return evs[-limit:], cursor, True    # 번호가 아니거나 서버 기록이 초기화됨 → 처음부터 다시
+            new = [e for e in evs if (event_no(e.get("id")) or 0) > after]
             return new[:limit], (new[:limit][-1]["id"] if new else cursor), bool(new)
 
         evs, cursor, done = fresh()

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use signet::api::{Deploy, Event, RemoteStacks, Repo, RepoList, RollbackTarget, Severity, SigStatus, Signer, StackState, Status};
+use signet::api::{event_after, Deploy, Event, RemoteStacks, Repo, RepoList, RollbackTarget, Severity, SigStatus, Signer, StackState, Status};
 use signet::git;
 use signet::http::ApiError;
 use signet::ipc::Response;
@@ -782,14 +782,14 @@ impl App {
 
     pub fn unread(&self) -> usize {
         match &self.state.seen_event {
-            Some(seen) => self.state.events.iter().filter(|e| e.id.as_str() > seen.as_str()).count(),
+            Some(seen) => self.state.events.iter().filter(|e| event_after(&e.id, seen)).count(),
             None => self.state.events.len(),
         }
     }
 
     pub fn unread_critical(&self) -> usize {
         let seen = self.state.seen_event.as_deref().unwrap_or("");
-        self.state.events.iter().filter(|e| e.severity == Severity::Critical && e.id.as_str() > seen).count()
+        self.state.events.iter().filter(|e| e.severity == Severity::Critical && event_after(&e.id, seen)).count()
     }
 
     fn mark_events_seen(&mut self) {

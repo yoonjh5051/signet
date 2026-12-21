@@ -114,6 +114,68 @@ class PolicyTest(unittest.TestCase):
         services, top = cases["호스트에서 프로그램을 실행하는 provider"]      # 허락할 방법이 없다
         self.assertEqual(len(self.check(services, allow, **top)), 1)
 
+    def test_unknown_keys_are_refused(self):
+        """아는 항목만 받는다. 모르는 항목은 값이 있으면 막고, 비어 있거나 x- 로 시작하면 넘어간다."""
+        got = self.check({"x": {"image": "a", "net": "host", "volume_driver": "weird", "x-note": "ok",
+                                "command": None, "credential_spec": {}}})
+        self.assertEqual(len(got), 2, got)
+        self.assertTrue(all("검사하지 않는 항목" in g for g in got), got)
+        got = self.check({"x": {"build": {"context": self.dd, "future_key": True},
+                                "deploy": {"replicas": 1, "future": 1}}},
+                         models={"m": {"model": "ai/x"}}, **{"x-meta": {"a": 1}})
+        self.assertEqual(len(got), 3, got)
+        got = self.check({"x": {}},
+                         networks={"lan": {"driver": "macvlan", "driver_opts": {"parent": "eth0"}},
+                                   "ok": {"driver": "bridge", "driver_opts": {"com.docker.network.driver.mtu": "1400"}},
+                                   "ext": {"external": True, "name": "proxy", "driver": "macvlan"}},
+                         volumes={"p": {"driver": "some-plugin"}, "e": {"external": True, "name": "e", "driver": "x"}},
+                         secrets={"s": {"file": f"{self.dd}/s", "driver": "vault"}})
+        self.assertEqual(len(got), 4, got)
+        self.assertEqual(policy.suggest(got), {})                        # 허락 목록으로 풀 수 있는 것이 아니다
+
+    def test_build_paths(self):
+        """빌드가 읽고 쓰는 호스트 경로: Dockerfile, 추가 컨텍스트, 로컬 캐시."""
+        dd = self.dd
+        cases = {
+            "dockerfile 절대 경로": {"context": dd, "dockerfile": "/etc/passwd"},
+            "dockerfile 상대 경로": {"context": dd, "dockerfile": "../../etc/passwd"},
+            "context 상대 경로": {"context": "../other"},
+            "additional_contexts": {"context": dd, "additional_contexts": {"a": "/etc"}},
+            "oci-layout": {"context": dd, "additional_contexts": {"a": "oci-layout:///var/lib/x@sha256:abc"}},
+            "cache_to local": {"context": dd, "cache_to": ["type=local,dest=/etc/cron.d"]},
+            "cache_from local": {"context": dd, "cache_from": ["type=local,src=/root"]},
+            "모르는 캐시 종류": {"context": dd, "cache_to": ["type=s3,bucket=x"]},
+        }
+        for label, b in cases.items():
+            self.assertEqual(len(self.check({"x": {"build": b}})), 1, label)
+        ok = {"context": dd, "dockerfile": "docker/Dockerfile", "dockerfile_inline": None,
+              "additional_contexts": {"base": "docker-image://alpine", "src": f"{dd}/src",
+                                      "up": "https://github.com/a/b.git"},
+              "cache_from": ["user/app:cache", "type=registry,ref=user/app:cache", "type=gha"],
+              "cache_to": ["type=inline", f"type=local,dest={dd}/.cache"]}
+        self.assertEqual(self.check({"x": {"build": ok}}), [])
+        self.assertEqual(self.check({"x": {"build": {"context": "https://github.com/a/b.git", "dockerfile": "/in/repo"}}}), [])
+        self.assertEqual(self.check({"x": {"build": {"context": dd, "cache_to": ["type=local,dest=/srv/cache"]}}},
+                                    {"binds": ["/srv/cache"]}), [])        # 허락한 경로에는 둘 수 있다
+
+    def test_more_host_reach(self):
+        cases = {"cgroup_parent": {"cgroup_parent": "/system.slice"},
+                 "runtime": {"runtime": "nvidia"},
+                 "gpus": {"gpus": [{"driver": "nvidia", "count": -1}]},
+                 "deploy": {"deploy": {"resources": {"reservations": {"devices": [{"capabilities": ["gpu"]}]}}}},
+                 "external_links": {"external_links": ["other_db_1:db"]},
+                 "label_file": {"label_file": ["/srv/other/labels"]},
+                 "마운트 종류": {"volumes": [{"type": "npipe", "source": "x", "target": "y"}]}}
+        for word, svc in cases.items():
+            got = self.check({"x": svc})
+            self.assertEqual(len(got), 1, (word, got))
+            self.assertIn(word, got[0])
+        self.assertEqual(self.check({"x": {"runtime": "runc", "deploy": {"resources": {"limits": {"cpus": "1"}}}}}), [])
+        allow = {"privileged": ["x"], "host": ["x"], "binds": ["/srv/other"]}
+        for word in ("cgroup_parent", "runtime", "gpus", "deploy", "external_links", "label_file"):
+            self.assertEqual(self.check({"x": cases[word]}, allow), [], word)
+        self.assertEqual(policy.suggest(self.check({"x": cases["gpus"]})), {"privileged": ["x"]})
+
     def test_memory_volume_is_fine(self):
         self.assertEqual(self.check({"x": {}}, volumes={
             "cache": {"driver_opts": {"type": "tmpfs", "device": "tmpfs", "o": "size=64m"}},

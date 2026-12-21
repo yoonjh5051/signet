@@ -606,6 +606,23 @@ class AccountsTest(unittest.TestCase):
             text = open(os.path.join(serve.WEB_DIR, fn), encoding="utf-8").read()
             self.assertNotRegex(text, r"(?:src|href)=[\"\']https?://|url\(\s*[\"\']?https?://|@import")
 
+    def test_event_numbers_compare_as_numbers(self):
+        """사건 번호가 7자리로 늘어나도 순서가 맞다(문자열로 비교하면 1000000 이 999999 보다 앞이 된다)."""
+        ids = ["999998", "999999", "1000000", "1000001"]
+        with open(f"{serve.STATE}/events.jsonl", "w") as f:
+            for i in ids:
+                f.write(json.dumps({"id": i}) + "\n")
+
+        def ask(**q):
+            got = {}
+            serve.H.events(types.SimpleNamespace(send=lambda code, obj: got.update(obj)),
+                           {k: str(v) for k, v in q.items()})
+            return [e["id"] for e in got["events"]], got["cursor"]
+        self.assertEqual(ask(since="999999", wait=0), (["1000000", "1000001"], "1000001"))
+        self.assertEqual(ask(since="1000001", wait=0), ([], "1000001"))
+        self.assertEqual(ask(since="2000000", wait=0)[0], ids)             # 서버 기록이 초기화됨
+        self.assertEqual(ask(since="abc", wait=0)[0], ids)                 # 번호가 아니면 처음부터
+
     def test_throttle(self):
         admin.add_account("alice", PW)
         b = {"username": "alice", "password": "wrong password", "name": "pc", "public_key": KEY}
@@ -695,25 +712,37 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(serve.rate_key("?"), "ip:?")
         self.assertEqual(serve.rate_key("::ffff:9.9.9.9"), "ip:9.9.9.9")
 
-    def test_throttle_full_table_refuses(self):
-        """세는 표가 가득 차면 처음 보는 쪽의 시도는 받지 않는다. 세지 못한 채 통과시키지 않는다."""
+    def test_throttle_full_table_evicts_oldest(self):
+        """주소 칸이 가득 차도 처음 보는 주소를 막지 않는다. 마지막으로 틀린 지 가장 오래된 주소를 비운다.
+
+        주소를 많이 가진 쪽이 표를 채워 모든 사람의 로그인을 막지 못하게 하려는 것이다.
+        계정마다 세는 한도는 그대로 남는다.
+        """
         admin.add_account("alice", PW)
         b = {"username": "alice", "password": PW, "name": "pc", "public_key": KEY}
         self.addCleanup(setattr, serve, "FAIL_KEYS", serve.FAIL_KEYS)
         serve.FAIL_KEYS = 8
         now = time.time()
-        serve._fails.update({f"ip:10.0.0.{i}": [now] for i in range(8)})
-        self.assertEqual(self.post("/signers", b)[0], 429)                  # 맞는 비밀번호여도
-        self.assertEqual(self.dropped(), [])
-        serve._fails.update({"ip:127.0.0.1": [now], "acct:alice": [now]})   # 이미 세고 있는 쪽은
+        serve._fails.update({f"ip:10.0.0.{i}": [now - 100 + i] for i in range(8)})
+        self.assertEqual(self.post("/signers", b)[0], 202)                  # 가득 차 있어도 맞는 비밀번호는 받는다
+        self.dropped()
         self.assertEqual(self.post("/signers", dict(b, password="wrong password"))[0], 401)
-        self.assertEqual(len(serve._fails["ip:127.0.0.1"]), 2)              # 가득 차도 계속 세고
-        self.assertEqual(self.post("/signers", b)[0], 202)                  # 한도 안이면 받는다
-        serve._fails.update({f"ip:10.0.1.{i}": [now - serve.FAIL_WINDOW - 1] for i in range(8)})
-        serve._fails.pop("ip:127.0.0.1")
-        for i in range(8):
-            serve._fails.pop(f"ip:10.0.0.{i}")
-        self.assertEqual(self.post("/signers", b)[0], 202)                  # 시간이 지난 기록은 자리를 비운다
+        ips = sorted(k for k in serve._fails if k.startswith("ip:"))
+        self.assertEqual(len(ips), 8)                                       # 칸 수는 그대로이고
+        self.assertIn("ip:127.0.0.1", ips)                                  # 새 주소가 들어가고
+        self.assertNotIn("ip:10.0.0.0", ips)                                # 가장 오래된 주소가 빠졌다
+        self.assertEqual(len(serve._fails["acct:alice"]), 1)                # 계정 칸은 따로 센다
+        serve._fails["acct:alice"] = [now] * serve.FAIL_ACCOUNT
+        self.assertEqual(self.post("/signers", b)[0], 429)                  # 계정 한도는 주소를 바꿔도 남는다
+
+    def test_throttle_ignores_unknown_names(self):
+        """없는 계정 이름은 계정 칸을 만들지 않는다(이름을 바꿔 가며 표를 채우지 못한다). 주소 칸은 센다."""
+        b = {"username": "nobody", "password": "wrong password", "name": "pc", "public_key": KEY}
+        admin.add_account("alice", PW)
+        for i in range(3):
+            self.assertEqual(self.post("/signers", dict(b, username=f"nobody{i}"))[0], 401)
+        self.assertEqual(sorted(serve._fails), ["ip:127.0.0.1"])
+        self.assertEqual(len(serve._fails["ip:127.0.0.1"]), 3)
 
 
 if __name__ == "__main__":

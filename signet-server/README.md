@@ -428,16 +428,20 @@ sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 
 정해진 절차(`template = "compose"`)를 쓰는 스택은 빌드하기 전에 `정책 검사` 단계를 거칩니다. `docker compose config`의 결과, 곧 저장소의 파일과 서버의 override·`.env`를 합친 값을 보고 호스트에 손을 뻗는 설정을 막습니다. 서명한 커밋이라도 마찬가지입니다. `profiles`로 꺼 둔 서비스도 전부 봅니다.
 
+검사는 **signet이 아는 항목만 받습니다.** compose에 새 항목이 생기거나 signet이 아직 모르는 항목을 쓰면, 값이 비어 있지 않은 한 `signet 이 검사하지 않는 항목이라 받지 않음`으로 걸립니다. 빠뜨린 항목이 조용히 통과하지 않게 하려는 것입니다. 이름이 `x-`로 시작하는 확장 항목은 compose가 쓰지 않으므로 그냥 둡니다.
+
 | 기본으로 막는 것 | 허락하는 곳 |
 |---|---|
-| 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`, `build.ssh`의 키 파일) | `binds` |
+| 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`·`label_file`, `build.ssh`의 키 파일, `build.cache_from`·`cache_to`의 `type=local`) | `binds` |
 | `cap_add` | `cap_add` |
 | `devices` | `devices` |
 | `security_opt` (`no-new-privileges` 말고 전부) | `security_opt` |
-| `privileged`, `device_cgroup_rules`, `use_api_socket`, `post_start`·`pre_stop`의 `privileged`, `build.privileged`·`build.entitlements` | `privileged` (서비스 이름) |
-| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`, 이름이 `host`인 네트워크, 다른 컨테이너에 붙기(`container:`) | `host` (서비스 이름) |
-| 배포 폴더 밖의 빌드 컨텍스트 | 허락하지 않습니다 |
+| `privileged`, `device_cgroup_rules`, `use_api_socket`, `post_start`·`pre_stop`의 `privileged`, `build.privileged`·`build.entitlements`, `cgroup_parent`, `runc`이 아닌 `runtime`, `gpus`와 `deploy.resources`의 `devices` | `privileged` (서비스 이름) |
+| 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`·`cgroup`·`uts`, 이름이 `host`인 네트워크, 다른 컨테이너에 붙기(`container:`, `external_links`), `build.network = "host"` | `host` (서비스 이름) |
+| 배포 폴더 밖의 빌드 컨텍스트·`additional_contexts`·`dockerfile` | 허락하지 않습니다 |
 | `provider` 서비스 (호스트에서 프로그램을 실행합니다) | 허락하지 않습니다 |
+| `bridge`가 아닌 네트워크 드라이버, `mtu`·`enable_icc` 말고 네트워크의 `driver_opts`, `local`이 아닌 볼륨 드라이버, `registry`·`inline`·`gha`·`local` 말고 빌드 캐시 | 허락하지 않습니다. 서버에서 직접 만들어 `external`로 붙이세요 |
+| 모르는 항목 (`models`, 옛 표기 `net`·`volume_driver` 등) | 허락하지 않습니다 |
 
 ```toml
 [stacks.myapp.allow]
