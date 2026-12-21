@@ -169,6 +169,21 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(len(got), 4)
         self.assertEqual(policy.violations(conf, "/srv/app", policy.read_allow({"allow": policy.suggest(got)})), [])
 
+    def test_units_only_name_paths_that_exist(self):
+        """유닛이 반드시 있어야 하는 경로(앞에 - 없음)로 없앤 폴더를 적어 두면 부품이 뜨지 못한다."""
+        root = os.path.join(os.path.dirname(__file__), "..")
+        installer = "\n".join(ln for ln in open(os.path.join(root, "install.sh"), encoding="utf-8").read().splitlines()
+                              if "install -d" in ln or "mkdir" in ln)       # 폴더를 만드는 줄만 본다
+        for fn in os.listdir(os.path.join(root, "systemd")):
+            text = open(os.path.join(root, "systemd", fn), encoding="utf-8").read()
+            for line in text.splitlines():
+                if line.startswith(("ReadWritePaths=", "ReadOnlyPaths=", "BindPaths=", "BindReadOnlyPaths=")):
+                    for p in line.split("=", 1)[1].split():
+                        p = p.split(":")[0]
+                        if p.startswith("/var/lib/signet/"):
+                            sub = p[len("/var/lib/signet/"):].split("/")[0]
+                            self.assertRegex(installer, rf"\$VAR/{sub}(\s|/|$)", f"{fn}: {p} 를 install.sh 가 만들지 않는다")
+
 
 if __name__ == "__main__":
     unittest.main()
