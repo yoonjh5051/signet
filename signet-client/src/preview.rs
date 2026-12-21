@@ -119,6 +119,13 @@ pub fn run(dir: &str) {
         app.manage.notice = Some((crate::manage::NoticeKind::Ok, "비밀번호를 바꿨습니다. 다음 로그인부터 새 비밀번호를 쓰세요.".into()));
         shot(&mut gfx, &app, theme, dir, &format!("5-me-user-{sfx}"));
 
+        // OTP 필수 서버에 OTP 없이 로그인한 관리자: 내 계정만 열리고 OTP 를 켜라고 이끈다.
+        app.manage.notice = None;
+        let mut setup = me(true, false);
+        setup.otp_required = true;
+        app.manage.preview_login(setup);
+        shot(&mut gfx, &app, theme, dir, &format!("5b-me-setup-{sfx}"));
+
         // 계정 탭: 목록, 펼친 계정(저장소 고르기), 추가.
         app.manage.notice = None;
         app.manage.preview_login(me(true, true));

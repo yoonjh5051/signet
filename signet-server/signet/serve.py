@@ -671,8 +671,9 @@ class H(BaseHTTPRequestHandler):
             got = self.login(acc, b)
             if not got:
                 return
-            if not got[1] and require_otp():       # OTP 필수인 서버: OTP 는 웹 화면의 계정 화면에서 켠다
-                return self.send(403, {"error": "otp_setup_required"})
+            # OTP 필수인 서버에서 OTP 가 없는 계정도 로그인은 받는다. 그 세션은 자기 OTP 켜기·비밀번호·`GET /manage/me` 만
+            # 된다(`/manage/*` 와 `/stacks` 가 `otp_setup_required` 로 막는다). 앱은 `otp_setup_required` 를 보고 OTP 를 켜는 화면만 연다.
+            setup = not got[1] and require_otp()
             token = "sgs_" + secrets.token_urlsafe(32)
             now = time.time()
             with _lock:
@@ -681,13 +682,15 @@ class H(BaseHTTPRequestHandler):
                 while len(_sessions) >= LIMITS["sessions"]:
                     del _sessions[next(iter(_sessions))]
                 _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0], got[1])
-            try:                                   # 저장소 목록을 새로 받아 두게 한다(실패해도 로그인은 된다)
-                drop({"action": "repos_refresh", "ip": ip, "account": got[0], "at": at})
-            except OSError:
-                pass
+            if not setup:
+                try:                               # 저장소 목록을 새로 받아 두게 한다(실패해도 로그인은 된다)
+                    drop({"action": "repos_refresh", "ip": ip, "account": got[0], "at": at})
+                except OSError:
+                    pass
             role = accounts.role_of(acc.get(got[0]))
             return self.send(200, {"status": "ok", "session": token, "expires_in": SESSION_TTL, "account": got[0],
-                                   "role": role, "can": {k: accounts.can(role, k) for k in accounts.NEEDS}})
+                                   "role": role, "can": {k: accounts.can(role, k) for k in accounts.NEEDS},
+                                   "otp_setup_required": setup})
 
         sc = self.scope(who[0])
         if sc is not None and path != "/stacks":

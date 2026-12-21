@@ -850,9 +850,15 @@ class AccountsTest(unittest.TestCase):
         admin.add_account("vic", PW, role="viewer")
         serve.WEB["require_otp"] = True                                  # OTP 필수인 서버에서도 켜는 길은 열려 있다
         self.addCleanup(serve.WEB.update, require_otp=False)
-        self.assertEqual(self.post("/session", {"username": "vic", "password": PW})[1], {"error": "otp_setup_required"})
+        # OTP 가 없는 계정도 로그인은 된다. 그 세션은 OTP 를 켜는 일만 된다고 알려 준다
+        code, res = self.post("/session", {"username": "vic", "password": PW})
+        self.assertEqual((code, res.get("otp_setup_required")), (200, True), res)
+        ck = res["session"]
+        self.assertEqual(self.post("/stacks/redeploy", {"stack": "shop"}, auth=ck)[1], {"error": "otp_setup_required"})
+        self.assertEqual(self.app_get("/manage/accounts", ck).json, {"error": "otp_setup_required"})
+        self.assertEqual(self.app_get("/manage/me", ck).json["otp_required"], True)
         serve.WEB["require_otp"] = False
-        ck = self.sess("vic")
+        self.assertIs(self.post("/session", {"username": "vic", "password": PW})[1]["otp_setup_required"], False)
         serve.WEB["require_otp"] = True
         S = types.SimpleNamespace
         otp = lambda body, c2=ck: S(**dict(zip(("status", "json"), self.post("/manage/otp", body, auth=c2))))    # noqa: E731

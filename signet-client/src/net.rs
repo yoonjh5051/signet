@@ -275,8 +275,8 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
 }
 
 /// OTP 필수인 서버가 OTP 를 켜지 않은 계정을 거절했을 때 (`403 otp_setup_required`, 서버 0.11).
-/// 이 계정은 로그인할 수 없어 앱에서 OTP 를 켤 수 없다(세션이 없다). 서버에서 `signet set-otp` 로 켠다 (인수인계 0-0).
-const OTP_SETUP_TEXT: &str = "OTP를 켜야 쓸 수 있는 서버입니다. 관리자에게 OTP 설정을 요청하세요.";
+/// 그 계정도 관리 화면에는 로그인되고, 거기서는 OTP 를 켜는 일만 된다(서버 0.12, `otp_setup_required` 세션).
+const OTP_SETUP_TEXT: &str = "OTP를 켜야 쓸 수 있는 서버입니다. 관리 화면의 내 계정에서 OTP를 켠 뒤 OTP 코드로 다시 하세요.";
 
 /// 등록 오류 코드를 사람이 읽을 말로.
 pub fn enroll_error_text(code: &str) -> String {
@@ -324,6 +324,15 @@ pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: O
             signet::util::wipe_string(o);
         }
         drop(password);
+        // 스택 요청 창은 OTP 를 켜는 세션으로 할 일이 없다. 세션을 바로 끝내고 OTP 를 켜라고 알린다.
+        if let Ok(SessionOutcome::Accepted(a)) = &outcome {
+            if !manage && a.otp_setup_required == Some(true) {
+                if let Some(s) = a.session.as_deref() {
+                    let _ = http::post_with_session(&base, "/session/end", s, b"{}");
+                }
+                return post(reply(SessionResult::Rejected("otp_setup_required".into())));
+            }
+        }
         post(reply(match outcome {
             Ok(SessionOutcome::Accepted(a)) => match a.session {
                 Some(s) if !s.is_empty() => SessionResult::Ok {

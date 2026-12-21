@@ -480,6 +480,8 @@ pub struct SessionAccepted {
     pub role: Option<String>,
     /// 그 역할로 되는 일. 예전 서버는 주지 않는다: 그때는 전부 되는 것으로 본다.
     pub can: Option<Can>,
+    /// OTP 필수인 서버에서 OTP 가 없는 계정의 세션이다. 자기 OTP 켜기·비밀번호·`GET /manage/me` 만 된다 (v0.12).
+    pub otp_setup_required: Option<bool>,
 }
 
 /// 역할로 되는 일. 서버가 적지 않은 항목은 되는 것으로 본다. 판단은 늘 서버가 한다.
@@ -635,6 +637,13 @@ pub struct ManageMe {
     pub rollback: Option<bool>,
     /// 승인에 서명할 때 `server:` 줄에 넣는다.
     pub server_id: Option<String>,
+}
+
+impl ManageMe {
+    /// OTP 필수인 서버에 OTP 없이 로그인한 세션인가. 그 세션은 OTP 를 켜고 비밀번호를 바꾸는 일만 된다.
+    pub fn setup_only(&self) -> bool {
+        self.otp_required && !self.otp
+    }
 }
 
 impl ManageMe {
@@ -926,7 +935,14 @@ mod tests {
         assert_eq!(a.can, Some(Can { signer: true, redeploy: true, stacks: false }));
         // 예전 서버는 역할을 주지 않는다.
         let old: SessionAccepted = serde_json::from_str(r#"{"status":"ok","session":"sgs_x","expires_in":600}"#).unwrap();
-        assert!(old.can.is_none() && old.role.is_none());
+        assert!(old.can.is_none() && old.role.is_none() && old.otp_setup_required.is_none());
+        // OTP 필수인 서버에서 OTP 가 없는 계정: OTP 를 켜는 세션만 받는다 (v0.12).
+        let setup: SessionAccepted = serde_json::from_str(r#"{"session":"sgs_x","otp_setup_required":true}"#).unwrap();
+        assert_eq!(setup.otp_setup_required, Some(true));
+        let me: ManageMe = serde_json::from_str(r#"{"account":"vic","otp":false,"otp_required":true,"otp_set":false}"#).unwrap();
+        assert!(me.setup_only());
+        let me: ManageMe = serde_json::from_str(r#"{"account":"vic","otp":true,"otp_required":true,"otp_set":true}"#).unwrap();
+        assert!(!me.setup_only());
         // 서버가 적지 않은 항목은 되는 것으로 본다.
         let part: SessionAccepted = serde_json::from_str(r#"{"can":{"stacks":false,"redeploy":null}}"#).unwrap();
         assert_eq!(part.can, Some(Can { signer: true, redeploy: true, stacks: false }));

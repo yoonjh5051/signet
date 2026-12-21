@@ -354,6 +354,8 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 | 401 | `otp_invalid` / `invalid_credentials` | 5절과 같다 |
 | 429, 404, 500 | 5절과 같다 | |
 
+OTP 필수인 서버에서 OTP 가 없는 계정도 로그인은 된다. 그때 200 본문에 `"otp_setup_required": true` 가 붙고(그 밖에는 `false`), 그 세션은 자기 OTP 켜기·비밀번호 바꾸기·`GET /manage/me` 만 된다(6.14). 스택 요청과 나머지 관리는 `403 otp_setup_required` 다. 앱은 관리 화면이면 내 계정의 OTP 켜기로 이끌고, 스택 요청 창이면 세션을 끝내고 OTP 를 켜라고 알린다. OTP 를 켠 뒤에는 코드를 넣어 다시 로그인한다(그 전의 세션은 그대로 OTP 없는 세션이다). v0.12 이전 서버는 이 경우 `403 otp_setup_required` 로 거절했다.
+
 로그인하면 서버가 저장소 목록을 새로 받아 온다(몇 초). `POST /session/end` (`Authorization: Bearer sgs_…`) 로 세션을 바로 끝낼 수 있다. 창을 닫을 때 부른다.
 
 세션은 스택 추가·제외에만 쓴다. 조회에는 지금처럼 조회 토큰(`sgt_…`)을 쓴다.
@@ -564,7 +566,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
   - `POST /manage/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.**
   - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
   - `POST /manage/signers/remove` `{"name"}`
-- OTP 필수인 서버에서 OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 다만 그런 서버는 OTP 가 없는 계정의 `POST /session` 자체를 `403 otp_setup_required` 로 거절하므로, 앱은 **OTP 가 필수가 되기 전에** 켜도록 이끌어야 한다(필수로 바뀐 뒤 OTP 가 없는 계정은 서버에서 `signet set-otp` 로 켠다).
+- OTP 필수인 서버에서 OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 그런 계정의 `POST /session` 은 이 세션을 내주며 응답에 `"otp_setup_required": true` 를 붙인다(6.1). 앱은 그때 내 계정 탭만 열어 OTP 를 켜게 한다.
 
 **서명한 승인(`approval`)**: 믿는 범위를 넓히는 세 가지에 붙인다. 계정과 OTP 만으로는 되지 않는다.
 
@@ -682,7 +684,7 @@ v0.11: 형식은 더하기만 했다.
 - 사건의 `detail` 을 사람이 읽는 문장으로 고쳤다(예: `alice 계정이 OTP 없이 요청했습니다. 지문은 SHA256:…입니다.`). `title` 은 짧은 표기 그대로다. 서버 명령과 주소를 적지 않는다. 분기는 지금처럼 `type` 으로 한다.
 - `POST /signers/check` 추가(5.1). OTP 켜기 응답에 `qr`(0/1 문자열의 줄들)이 온다.
 - 새 서명 키는 기본으로 전부 승인을 기다린다(`"approval": "pending"`). 서버가 `signer_requires = "otp"` 일 때만 OTP 를 확인한 요청이 바로 등록된다.
-- OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다. 앱은 OTP 설정으로 안내한다(v0.12 부터 OTP 는 앱에서 켠다, 6.14). 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
+- OTP 필수인 서버(웹 설정 또는 `web_require_otp`)는 OTP 가 없는 계정의 `POST /session`·`POST /signers` 를 `403 otp_setup_required` 로 거절한다(v0.12 부터 `/session` 은 OTP 를 켜는 세션을 내준다, 6.1). 앱은 OTP 설정으로 안내한다(v0.12 부터 OTP 는 앱에서 켠다, 6.14). 웹은 로그인은 받고 `/web/me`·`/web/otp`·`/web/password` 만 열어 둔다(`/web/me` 의 `otp_required`).
 - `POST /web/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`(admin). 끄는 것은 OTP 로 로그인한 세션만(`403 otp_setup_required`). 사건 `settings_changed`. `/web/me` 의 `settings` 로 지금 값을 준다.
 - `/status` 의 `github` 에 `excess`(토큰에 있는 필요 없는 권한의 이름들. 없으면 `[]`, 아직 보지 않았으면 `null`), `kind`(`fine-grained`|`classic`), `expires`(없으면 `null`), `checked_at`. 사건 `gh_token_excess`(warning, admin 에게만).
 - 통하지 않는 조회 토큰의 `401` 이 까닭을 알려 준다: 승인을 기다리는 요청의 토큰이면 `{"error": "signer_pending"}`, 거부됐거나 버려진 요청의 토큰이면 `{"error": "signer_declined"}`(30일 동안), 그 밖에는 지금처럼 `unauthorized`. 승인 전의 PC 는 `/events` 를 받지 못하므로 앱은 대기 중에 조회의 이 값으로 거부를 안다. 다시 등록을 요청하면 `signer_pending` 으로 돌아간다. 상태 코드는 그대로 `401` 이라 옛 앱은 달라지는 것이 없다.
@@ -696,4 +698,5 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 - `GET /web/me` 에서 `can`·`settings` 가 빠졌다. 웹 로그인에 `remember`(6.13).
 - 사건 `signer_added` 에 `signed_by`(승인에 서명한 키의 이름).
 - 서버 설정 이름 `web_admin` → `remote_admin`(예전 이름도 읽는다). 웹 화면을 켜지 않은 서버에서도 `/manage/*` 는 된다.
+- OTP 필수인 서버에서 OTP 가 없는 계정의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 준다(`"otp_setup_required": true`, 6.1). `POST /signers` 는 그대로 `403 otp_setup_required` 다.
 - `/events` 가 역할에 맞는 사건만 준다. `viewer`: 배포·배포 조작·스택 추가와 제외·컨테이너. `deployer`: 거기에 `signer_added`·`signer_removed`. 나머지(서명 키 승인 대기, 서버 상태, 계정·보안)는 `admin` 만. 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 역할과 무관하게 온다. `deploy_approval_pending` 은 승인할 수 없는 계정에는 `severity` 가 `info` 로 온다. `container_unhealthy`·`container_recovered` 에 `stack` 이 붙는다. 서버가 모르는 종류는 `admin` 에게만 준다. 앱은 고칠 것이 없다(오지 않는 사건이 생길 뿐이다).

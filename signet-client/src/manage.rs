@@ -250,7 +250,8 @@ impl Manage {
     }
 
     pub fn is_admin(&self) -> bool {
-        self.me.as_ref().is_some_and(|m| m.is_admin())
+        // OTP 를 켜는 세션이면 관리자라도 다른 탭을 열지 않는다 (서버가 막는다).
+        self.me.as_ref().is_some_and(|m| m.is_admin() && !m.setup_only())
     }
 }
 
@@ -358,7 +359,7 @@ impl App {
         }
         match result {
             Ok(ManageData::Me(me)) => {
-                let admin = me.is_admin();
+                let admin = me.is_admin() && !me.setup_only();
                 self.manage.me = Some(*me);
                 if admin {
                     if let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) {

@@ -51,7 +51,7 @@
 
 **짚어 둘 것**
 
-- OTP 필수인 서버는 OTP 가 없는 계정의 `POST /session` 을 `403 otp_setup_required` 로 거절한다(`serve.py` 의 `/session`). 그 계정은 앱에서 OTP 를 켤 수 없다(세션이 없어서). 지금은 서버에서 `signet set-otp` 로 켜야 한다. 서버의 `/manage/*` 는 이미 OTP 없는 세션에 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 열어 두므로(명세 6.14), `/session` 만 바꾸면 앱에서 켤 수 있게 된다. 그때 앱은 `/manage/me` 의 `otp_required` 를 보고 내 계정 탭만 열어야 한다. 앱은 이때 "관리자에게 OTP 설정을 요청하세요"로 알린다. 서버가 이 경우에 OTP 설정만 되는 세션을 내주도록 바꾸는 것은 남은 일이다(`signet-server/HANDOVER.md`).
+- **반영함(2026-12-21): OTP 필수 서버의 OTP 없는 계정.** 서버의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 내주고 `"otp_setup_required": true` 를 붙인다(명세 6.1). 그 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 된다. 앱은 `ManageMe::setup_only()`(`otp_required && !otp`)이면 관리자라도 내 계정 탭만 열고 OTP 를 켜라는 경고를 위에 둔다. 스택 요청 창의 로그인(`net::login`, `manage == false`)은 그 세션을 바로 끝내고 `otp_setup_required` 로 알린다. OTP 를 켠 뒤에는 코드를 넣어 다시 로그인해야 나머지가 된다.
 - 웹의 "이 브라우저에서 OTP 요구 안 함"은 웹 로그인에만 통한다. 앱의 로그인은 지금처럼 매번 코드를 묻는다.
 - 스택 요청(추가·제외·재배포·일시정지·재개·승인·되돌리기)의 형식은 달라지지 않았다. 웹에서 되던 것이 없어졌을 뿐이다.
 
@@ -63,7 +63,7 @@
 - 화면 문구만 맞춘다: 아이디 칸의 이름은 "signet 아이디", 안내는 "signet 계정으로 등록".
 - `SIGNET_ACCOUNT_URL` 은 "signet 계정을 관리하는 화면"의 주소다. 그런 화면이 없는 서버(명령으로만 관리)는 비워 두고, 앱은 버튼을 감춘다.
 - **새 키가 승인을 기다릴 수 있다(명세 v0.9).** `POST /signers` 의 응답에 `"approval": "pending"` 이 있으면 관리자가 승인(서버의 `signet approve-signer` 나 웹 화면)해야 키와 토큰이 통한다. 앱은 등록 화면과 상단 알림에서 "관리자 승인 대기"로 알리고, 승인될 때까지 30초마다 조회를 다시 해 본다(`net.rs` 의 `awaiting_approval`). ~~앱을 다시 켜면 이 상태는 잊는다~~ → 지금은 `401 signer_pending` 으로 알 수 있어 앱을 다시 켜도 이어진다(0-0 절 8).
-- **반영함(2026-12-21): `otp_setup_required`.** OTP 필수인 서버는 OTP 가 없는 계정의 로그인과 키 등록을 `403 otp_setup_required` 로 거절한다. 앱은 "OTP를 켜야 쓸 수 있는 서버입니다. 관리자에게 OTP 설정을 요청하세요."로 알린다(서버 0.12 부터 웹에서는 켤 수 없어 문구를 고쳤다)(`net.rs` 의 `OTP_SETUP_TEXT`, 등록·로그인 둘 다). 새 키는 이제 기본으로 승인 대기다(OTP 를 넣어도). 등록 화면의 "OTP 를 켠 계정이면 승인 없이 바로" 문구는 지웠다.
+- **반영함(2026-12-21): `otp_setup_required`.** OTP 필수인 서버는 OTP 가 없는 계정의 로그인과 키 등록을 `403 otp_setup_required` 로 거절한다. 앱은 "OTP를 켜야 쓸 수 있는 서버입니다. 관리 화면의 내 계정에서 OTP를 켠 뒤 OTP 코드로 다시 하세요."로 알린다(서버 0.12 부터 웹에서는 켤 수 없고 앱의 관리 화면에서 켠다)(`net.rs` 의 `OTP_SETUP_TEXT`, 등록·로그인 둘 다). 새 키는 이제 기본으로 승인 대기다(OTP 를 넣어도). 등록 화면의 "OTP 를 켠 계정이면 승인 없이 바로" 문구는 지웠다.
 - **반영함: 등록 전에 이름 묻기(명세 5.1).** 등록 단추를 누르면 `POST /signers/check` 를 먼저 보낸다(`EnrollPhase::Checking`, OTP 는 보내지 않는다). `in_use` 이고 `same_key` 가 아니면 "같은 이름의 기기가 있습니다…"를 보이고 "덮어쓰고 등록"·"이름 바꾸기"를 고르게 한다(`ConfirmReplace`). 확인을 마친 이름은 `Onboard.checked_name` 에 두어 OTP 를 묻느라 다시 보낼 때는 다시 묻지 않는다. `404` 면 옛 서버이므로 그대로 등록한다.
 - **반영함(서버 0.11, 명세 v0.11).** `POST /signers` 응답의 `"replaces": true` 를 등록 결과 화면에 "같은 이름의 기존 기기는 조회가 끊깁니다"로 보이고, "다른 이름으로 다시 등록" 단추를 둔다. 승인 대기 안내는 서버 명령 없이 "관리자 승인 대기"로만 적는다. 사건 `signer_declined` 의 `fingerprint` 가 이 PC 의 키면 대기를 멈추고 "요청이 거부되었습니다"로 알린다(`App.declined`). **서버가 맞춰 줌(2026-12-21, 명세 v0.11 끝 항목):** 승인 전의 PC 는 `/events` 를 받지 못하므로, 서버가 조회의 `401` 본문으로 알려 준다. 대기 중이면 `{"error": "signer_pending"}`, 거부됐으면 `{"error": "signer_declined"}`, 그 밖에는 `unauthorized`. **앱에서 할 일:** 승인을 기다리며 30초마다 하는 조회(`awaiting_approval`)에서 `401` 의 본문을 읽어, `signer_declined` 면 대기를 멈추고 지금의 거부 알림(`App.declined`)을 띄운다. `signer_pending` 이면 계속 기다린다. 상태 코드는 `401` 그대로다. 저장소 범위를 정한 계정으로 등록한 기기에는 그 저장소의 스택만 오고 범위 밖 요청은 `forbidden` 이다(앱은 고칠 것이 없다).
 - **OTP 는 선택이다(명세 v0.7).** 서버는 OTP 를 켠 계정에만 `otp_required` 로 코드를 묻는다. 켜지 않은 계정도 로그인과 스택 관리가 된다. 서버 0.11 부터는 서버 주인이 "OTP 필수"를 켤 수 있고, 그런 서버는 OTP 가 없는 계정에 `otp_setup_required` 를 다시 보낸다(위의 "앱에서 할 일" 참고). 기본은 지금처럼 선택이다.
@@ -361,7 +361,7 @@ curl.exe -s -X POST -H "Content-Type: application/json" -d $body https://example
 | 401 | `otp_required` | OTP 코드를 넣어 다시 보낸다(틀린 시도로 세지 않는다) |
 | 401 | `otp_invalid` | 코드가 틀렸거나 이미 쓴 코드 → 다음 코드를 기다린다 |
 | 401 | `session_required` | 관리 세션이 없거나 만료됨 → 다시 로그인 |
-| 403 | `otp_setup_required` | OTP 필수인 서버에서 OTP 가 없는 계정 → 지금은 "관리자에게 OTP 설정을 요청하세요" 안내 (0-0 절 "짚어 둘 것") |
+| 403 | `otp_setup_required` | OTP 필수인 서버에서 OTP 가 없는 계정 → 관리 화면의 내 계정에서 OTP 를 켜라고 안내 (0-0 절 "짚어 둘 것") |
 | 400 | `bad_request`, `invalid_name`, `invalid_key`, `invalid_repo`, `invalid_branch` | 입력 확인 |
 | 404 | `not_found` | 없는 경로, 없는 배포 id, 또는 서버에서 요청 창구가 꺼짐 |
 | 405 | (본문 없음) | 허용되지 않은 메서드 |

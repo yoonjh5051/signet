@@ -216,7 +216,11 @@ fn me_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     ui.pill(x + w - 22.0 - pw, y + 36.0, label, tone);
     y += 92.0 + 16.0;
 
-    if !me.otp_set {
+    if me.setup_only() {
+        // OTP 필수 서버에 OTP 없이 로그인했다: 이 세션으로는 OTP 켜기와 비밀번호만 된다.
+        let text = "OTP를 켜야 쓸 수 있는 서버입니다. 아래에서 OTP를 켜고 OTP 코드로 다시 로그인하면 다른 관리 기능과 스택 요청을 쓸 수 있습니다.";
+        y = banner(ui, x, y, w, if admin { Tone::Danger } else { Tone::Warn }, glyph::WARNING, text);
+    } else if !me.otp_set {
         let text = if admin {
             "관리자 계정에 OTP가 꺼져 있습니다. 비밀번호만 새면 서버 전체를 바꿀 수 있습니다. 아래에서 OTP를 켜세요."
         } else {
