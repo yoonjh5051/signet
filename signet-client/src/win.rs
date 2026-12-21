@@ -634,6 +634,12 @@ fn run_deferred() {
                     ShellExecuteW(Some(owner), w!("open"), PCWSTR(t.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
                 }
             }
+            Deferred::RunAs(exe, params) => {
+                let (e, p) = (wide(&exe), wide(&params));
+                unsafe {
+                    ShellExecuteW(Some(owner), w!("runas"), PCWSTR(e.as_ptr()), PCWSTR(p.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+                }
+            }
         }
     }
     BUSY.set(false);

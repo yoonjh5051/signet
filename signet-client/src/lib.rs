@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod cred;
+pub mod deps;
 pub mod git;
 pub mod http;
 pub mod ipc;

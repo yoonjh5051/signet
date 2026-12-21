@@ -1,6 +1,7 @@
 //! 암호·확인 창, 경보 창, 첫 실행 안내.
 
 use signet::api::Repo;
+use signet::deps;
 use signet::util::{fmt_local_str, fmt_relative_str, short_hash};
 
 use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, ScrollId, StackDialog, StackPhase};
@@ -225,8 +226,41 @@ fn card_height(ui: &mut Ui, app: &App, ob: &Onboard, w: f32) -> f32 {
         }
         ObStep::Git => 78.0 + 30.0 + 58.0,
     };
-    let _ = app;
-    96.0 + body + err + 78.0
+    let missing = deps_box_text(app, ob).map(|s| ui.wrap_height(&s, font(13.0), w - 56.0) + 22.0 + 10.0 + 32.0 + 18.0).unwrap_or(0.0);
+    96.0 + missing + body + err + 78.0
+}
+
+/// 시작하기 화면에서 빠진 프로그램을 알리는 글. 등록 단계는 서버만 쓰므로 보이지 않는다.
+fn deps_box_text(app: &App, ob: &Onboard) -> Option<String> {
+    let d = app.deps.as_ref().filter(|d| !d.ok() && ob.step != ObStep::Enroll)?;
+    let parts: Vec<String> = [(deps::Dep::OpenSsh, "OpenSSH"), (deps::Dep::Git, "git")]
+        .into_iter()
+        .filter(|(dep, _)| !d.tool(*dep).ok())
+        .map(|(dep, name)| format!("{name}: {}.", crate::views::dep_desc(dep, d.tool(dep))))
+        .collect();
+    Some(format!("서명에 필요한 프로그램이 준비되지 않았습니다. {}", parts.join(" ")))
+}
+
+/// 빠진 프로그램 알림과 설치 단추. 설치를 마치면 알아서 다시 확인해 사라진다.
+fn deps_box(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
+    let (Some(text), Some(d)) = (deps_box_text(app, ob), app.deps.as_ref()) else { return y };
+    let (fg, bg) = ui.tone(Tone::Danger);
+    let th = ui.wrap_height(&text, font(13.0), w - 56.0);
+    let h = th + 22.0 + 10.0 + 32.0 + 12.0;
+    ui.fill_round(Rect::new(x, y, w, h), 9.0, bg);
+    ui.icon(Rect::new(x + 12.0, y + 8.0, 24.0, 24.0), glyph::WARNING, 15.0, fg);
+    ui.text_wrap(x + 44.0, y + 11.0, w - 56.0, &text, font(13.0), ui.t.text);
+    let mut bx = x + 44.0;
+    let by = y + th + 22.0 + 4.0;
+    for (dep, name) in [(deps::Dep::OpenSsh, "OpenSSH"), (deps::Dep::Git, "git")] {
+        if !d.tool(dep).ok() {
+            let label = format!("{name} {}", crate::views::install_label(d, dep));
+            bx += ui.button_auto(bx, by, &label, Btn::Primary, Action::InstallDep(dep), true) + 8.0;
+        }
+    }
+    ui.button_auto(bx, by, "다시 확인", Btn::Secondary, Action::DepsRecheck, true);
+    y += h + 14.0;
+    y
 }
 
 pub fn onboard(ui: &mut Ui, app: &App) {
@@ -282,6 +316,7 @@ pub fn onboard(ui: &mut Ui, app: &App) {
         }
     }
     y += 40.0 + 28.0;
+    y = deps_box(ui, app, ob, x, y, inner);
 
     match ob.step {
         ObStep::Key => y = step_key(ui, ob, x, y, inner),

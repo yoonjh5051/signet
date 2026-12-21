@@ -4,7 +4,7 @@ use signet::api::{event_after, CiState, Deploy, DeployResult, Event, Mode, Sever
 use signet::signlog::{Outcome, SignRecord};
 use signet::util::{fmt_local_str, fmt_relative_str, now_unix, parse_utc, short_hash};
 use signet::settings::ThemeMode;
-use signet::{paths, settings};
+use signet::{deps, paths, settings};
 
 use crate::app::{Action, App, Conn, DeployLogView, LogState, RegStatus, ScrollId, SigningState, View};
 use crate::net::StackOp;
@@ -1364,6 +1364,73 @@ pub(crate) fn set_row(ui: &mut Ui, x: f32, y: f32, w: f32, right_w: f32, title: 
     Rect::new(x, y, w, SET_ROW)
 }
 
+/// 빠진 프로그램을 설치하는 단추의 이름. 무엇을 하는지 알 수 있게 방법을 붙인다.
+pub(crate) fn install_label(d: &deps::Report, dep: deps::Dep) -> &'static str {
+    match dep {
+        deps::Dep::Git if d.winget => "설치 (winget)",
+        deps::Dep::Git => "내려받기",
+        deps::Dep::OpenSsh if d.ssh.health == deps::Health::Missing => "설치 (관리자)",
+        deps::Dep::OpenSsh => "내려받기",
+    }
+}
+
+/// 한 프로그램의 상태를 한 줄로.
+pub(crate) fn dep_desc(dep: deps::Dep, tool: &deps::Tool) -> String {
+    let min = match dep {
+        deps::Dep::Git => deps::GIT_MIN,
+        deps::Dep::OpenSsh => deps::SSH_MIN,
+    };
+    match tool.health {
+        deps::Health::Ok => {
+            let ver = tool.version.as_deref().map(|v| format!("{v} 판")).unwrap_or_else(|| "판 알 수 없음".into());
+            match (&tool.path, dep) {
+                (Some(p), _) => format!("{ver} · {p}"),
+                (None, deps::Dep::Git) => format!("{ver} · PATH의 git"),
+                (None, deps::Dep::OpenSsh) => ver,
+            }
+        }
+        deps::Health::Missing => match dep {
+            deps::Dep::Git => "설치돼 있지 않습니다. 커밋 서명을 git에 등록할 수 없습니다".into(),
+            deps::Dep::OpenSsh => "Windows 기능 'OpenSSH 클라이언트'가 없습니다. 키를 만들거나 서명할 수 없습니다".into(),
+        },
+        deps::Health::TooOld => format!("{} 판은 SSH 서명을 하지 못합니다. {}.{} 이상이 필요합니다", tool.version.as_deref().unwrap_or("지금"), min.0, min.1),
+    }
+}
+
+/// 설정의 "필요한 프로그램": git 과 OpenSSH 가 있는지, 판이 맞는지. 빠졌으면 설치 단추.
+fn deps_section(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
+    y = section_title(ui, x, y, w, "필요한 프로그램");
+    let Some(d) = &app.deps else {
+        set_card(ui, x, y, w, 1);
+        set_row(ui, x, y, w, 0.0, "확인하는 중", "git과 OpenSSH를 찾고 있습니다");
+        return y + SET_ROW + 26.0;
+    };
+    set_card(ui, x, y, w, 2);
+    for (dep, title) in [(deps::Dep::Git, "git"), (deps::Dep::OpenSsh, "OpenSSH (ssh-keygen)")] {
+        let tool = d.tool(dep);
+        let desc = dep_desc(dep, tool);
+        if tool.ok() {
+            let pw = ui.measure("정상", font(11.5).semibold()) + 16.0;
+            let row = set_row(ui, x, y, w, pw + 18.0, title, &desc);
+            ui.pill(row.right() - 18.0 - pw, y + 21.0, "정상", Tone::Ok);
+        } else {
+            let label = install_label(d, dep);
+            let (pill, tone) = if tool.health == deps::Health::Missing { ("없음", Tone::Danger) } else { ("판 낮음", Tone::Danger) };
+            let bw1 = ui.measure(label, font(13.0).semibold()) + 28.0;
+            let bw2 = ui.measure("다시 확인", font(13.0).semibold()) + 28.0;
+            let pw = ui.measure(pill, font(11.5).semibold()) + 16.0;
+            let row = set_row(ui, x, y, w, bw1 + bw2 + pw + 36.0, title, &desc);
+            let mut bx = row.right() - 18.0 - bw2;
+            ui.button(Rect::new(bx, y + 15.0, bw2, 32.0), "다시 확인", Btn::Secondary, Action::DepsRecheck, true);
+            bx -= 8.0 + bw1;
+            ui.button(Rect::new(bx, y + 15.0, bw1, 32.0), label, Btn::Primary, Action::InstallDep(dep), true);
+            ui.pill(bx - 10.0 - pw, y + 21.0, pill, tone);
+        }
+        y += SET_ROW;
+    }
+    y + 26.0
+}
+
 pub(crate) fn set_card(ui: &mut Ui, x: f32, y: f32, w: f32, rows: usize) {
     let card = Rect::new(x, y, w, rows as f32 * SET_ROW);
     ui.fill_round(card, 10.0, ui.t.card);
@@ -1407,6 +1474,8 @@ fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     let row = set_row(ui, x, y, w, 60.0, "절전에 들어가면 잠금", "PC가 절전 모드로 들어갈 때 함께 잠급니다");
     ui.toggle(row.right() - 58.0, y + 20.0, app.settings.lock_on_sleep, Action::ToggleSleepLock);
     y += SET_ROW + 26.0;
+
+    y = deps_section(ui, app, x, y, w);
 
     // git 연동
     y = section_title(ui, x, y, w, "git 연동 (gpg.ssh.program)");

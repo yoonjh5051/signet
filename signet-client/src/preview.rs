@@ -58,7 +58,8 @@ fn fake_qr() -> Vec<String> {
 
 fn shot(gfx: &mut Gfx, app: &App, theme: Theme, dir: &Path, name: &str) {
     let path = dir.join(format!("{name}.raw"));
-    if let Err(e) = gfx::render_raw(gfx, W, H, theme, &path, |ui| views::main(ui, app)) {
+    let draw = |ui: &mut crate::gfx::Ui| if app.onboard.is_some() { crate::dialogs::onboard(ui, app) } else { views::main(ui, app) };
+    if let Err(e) = gfx::render_raw(gfx, W, H, theme, &path, draw) {
         eprintln!("{name}: {e}");
     }
 }
@@ -81,6 +82,16 @@ pub fn run(dir: &str) {
             }
             ui.mark(Rect::new(x, 10.0, 32.0, 32.0), rgb(0x6B7482));
         });
+
+        // 실행 파일 아이콘의 재료: 크기마다 투명 바탕에 파란 표식 (assets/signet.ico 를 만들 때 쓴다).
+        if sfx == "light" {
+            for s in [16, 20, 24, 32, 40, 48, 64, 256] {
+                let path = dir.join(format!("ico-{s}.raw"));
+                let _ = gfx::render_raw_on(&mut gfx, s, s, theme, crate::gfx::Color(0.0, 0.0, 0.0, 0.0), &path, |ui| {
+                    ui.mark(Rect::new(0.0, 0.0, s as f32, s as f32), rgb(BRAND));
+                });
+            }
+        }
 
         let tray = Tray::new(HWND::default(), &mut gfx, theme);
         let mut app = App::new([None, None, None], tray, theme);
@@ -124,5 +135,29 @@ pub fn run(dir: &str) {
         shot(&mut gfx, &app, theme, dir, &format!("7-accounts-open-{sfx}"));
         app.manage.acct = None;
         app.manage.tab = crate::manage::Tab::Me;
+
+        // 필요한 프로그램: OpenSSH 없음 + git 옛 판, 그리고 다 있음.
+        use signet::deps::{Health, Report, Tool};
+        let bad = Report {
+            git: Tool { health: Health::TooOld, path: None, version: Some("2.30.1".into()) },
+            ssh: Tool { health: Health::Missing, path: None, version: None },
+            winget: true,
+        };
+        let good = Report {
+            git: Tool { health: Health::Ok, path: None, version: Some("2.47.1".into()) },
+            ssh: Tool { health: Health::Ok, path: Some(r"C:\Windows\System32\OpenSSH\ssh-keygen.exe".into()), version: Some("9.5p1".into()) },
+            winget: true,
+        };
+        app.view = View::Settings;
+        app.deps = Some(bad.clone());
+        shot(&mut gfx, &app, theme, dir, &format!("8-settings-deps-{sfx}"));
+        app.deps = Some(good);
+        shot(&mut gfx, &app, theme, dir, &format!("9-settings-ok-{sfx}"));
+        app.deps = Some(bad);
+        app.onboard = Some(app.new_onboard(crate::app::ObStep::Key, false));
+        shot(&mut gfx, &app, theme, dir, &format!("10-onboard-deps-{sfx}"));
+        app.onboard = None;
+        app.deps = None;
+        app.view = View::Manage;
     }
 }

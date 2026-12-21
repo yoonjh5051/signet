@@ -11,9 +11,9 @@ use crate::util::run_hidden;
 
 pub const NONCE_ENV: &str = "SIGNET_ASKPASS_NONCE";
 
+/// 쓸 `ssh-keygen.exe`. 고르는 규칙은 [`crate::deps::keygen_exe`].
 pub fn keygen_exe() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    root.join("System32").join("OpenSSH").join("ssh-keygen.exe")
+    crate::deps::keygen_exe()
 }
 
 /// 공개 키 파일 경로.

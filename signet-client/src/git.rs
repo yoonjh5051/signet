@@ -6,7 +6,7 @@ use std::process::Command;
 use crate::util::{run_hidden, run_hidden_with_input};
 
 fn git(cwd: Option<&Path>) -> Command {
-    let mut c = Command::new("git");
+    let mut c = Command::new(crate::deps::git_exe());
     if let Some(d) = cwd {
         c.current_dir(d);
     }

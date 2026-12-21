@@ -8,6 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use signet::api::{event_after, Deploy, Event, PendingSigner, RemoteStacks, Repo, RepoList, RollbackTarget, Severity, SigStatus, Signer, StackState, Status};
+use signet::deps;
 use signet::git;
 use signet::http::ApiError;
 use signet::ipc::Response;
@@ -134,6 +135,10 @@ pub enum Action {
     /// 왼쪽 메뉴의 경계. 누르는 것이 아니라 끈다 (win.rs 가 따로 다룬다).
     SidebarDrag,
     GitGlobal(bool),
+    /// 빠진 프로그램을 설치한다 (git: winget, OpenSSH: Windows 기능 또는 내려받기 쪽).
+    InstallDep(deps::Dep),
+    /// 필요한 프로그램을 다시 확인한다.
+    DepsRecheck,
     GitApplySigning,
     /// 자동 서명만 끈다 (commit·tag.gpgsign). 키 설정은 남겨 `git commit -S` 는 된다.
     GitDisableSigning,
@@ -206,6 +211,7 @@ pub enum Msg {
     /// 승인 서명이 끝났다. 성공하면 `ssh-keygen` 이 만든 서명 전체.
     ApproveSigned { result: Result<String, String>, wrong_pass: bool, secret: Secret },
     Git(GitState),
+    Deps(deps::Report),
     ShowMain,
 }
 
@@ -235,6 +241,8 @@ pub fn take_msg() -> Option<Msg> {
 pub enum Deferred {
     PickKey,
     Open(String),
+    /// 관리자 권한으로 실행한다 (UAC 창이 뜬다): 실행 파일, 인자.
+    RunAs(String, String),
 }
 
 // ───────────────────────── 상태 ─────────────────────────
@@ -473,6 +481,10 @@ pub struct App {
     pub alerts: Vec<Alert>,
 
     pub git: GitState,
+    /// 필요한 프로그램(git, OpenSSH) 확인 결과. 아직 확인 전이면 없다.
+    pub deps: Option<deps::Report>,
+    /// 마지막으로 확인을 시작한 때. 빠진 것이 있으면 tick 에서 가끔 다시 본다.
+    pub deps_checked_at: i64,
     pub autostart: bool,
     pub onboard: Option<Onboard>,
     pub stack_dlg: Option<StackDialog>,
@@ -521,6 +533,8 @@ impl App {
             stack_dlg: None,
             alerts: Vec::new(),
             git: GitState::default(),
+            deps: None,
+            deps_checked_at: 0,
             autostart: win::autostart_get(),
             onboard: None,
             manage: Manage::default(),
@@ -1420,7 +1434,10 @@ impl App {
     // ── git 연동 ──
 
     pub fn refresh_git(&mut self) {
+        self.deps_checked_at = now_unix();
         std::thread::spawn(move || {
+            // 먼저 프로그램을 확인한다. 막 설치한 git 이 PATH 에 없으면 여기서 경로를 잡는다.
+            post(Msg::Deps(deps::check()));
             let available = git::available();
             let state = GitState {
                 loaded: true,
@@ -1433,6 +1450,43 @@ impl App {
             };
             post(Msg::Git(state));
         });
+    }
+
+    /// 빠진 프로그램을 설치한다. 설치는 사용자가 보는 창에서 하고(진행·동의 질문을 직접 본다), 끝나면 tick 이 알아서 다시 확인한다.
+    fn install_dep(&mut self, dep: deps::Dep) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let Some(d) = &self.deps else { return };
+        match dep {
+            deps::Dep::Git if d.winget => {
+                let r = std::process::Command::new("cmd.exe")
+                    .args(["/k", "winget", "install", "--id", "Git.Git", "-e", "--source", "winget"])
+                    .creation_flags(CREATE_NEW_CONSOLE)
+                    .spawn();
+                match r {
+                    Ok(_) => self.toast("새 창에서 git을 설치합니다. 끝나면 알아서 다시 확인합니다"),
+                    Err(_) => {
+                        self.deferred.push(Deferred::Open(deps::GIT_DOWNLOAD.into()));
+                        self.toast("winget을 실행하지 못해 git 내려받기 페이지를 엽니다");
+                    }
+                }
+            }
+            deps::Dep::Git => {
+                self.deferred.push(Deferred::Open(deps::GIT_DOWNLOAD.into()));
+                self.toast("git 내려받기 페이지를 엽니다");
+            }
+            deps::Dep::OpenSsh if d.ssh.health == deps::Health::Missing => {
+                // Windows 기능이라 관리자 권한이 있어야 켤 수 있다. UAC 창이 뜬다.
+                let cmd = format!("-NoProfile -NoExit -Command \"Add-WindowsCapability -Online -Name {}\"", deps::OPENSSH_CAPABILITY);
+                self.deferred.push(Deferred::RunAs("powershell.exe".into(), cmd));
+                self.toast("관리자 권한으로 OpenSSH 클라이언트를 켭니다");
+            }
+            deps::Dep::OpenSsh => {
+                // 옛 판(Windows 10 의 7.7)은 Windows 기능으로 올릴 수 없다. Win32-OpenSSH 를 받아 Program Files 에 깐다.
+                self.deferred.push(Deferred::Open(deps::OPENSSH_DOWNLOAD.into()));
+                self.toast("OpenSSH 내려받기 페이지를 엽니다 (OpenSSH-Win64.msi)");
+            }
+        }
     }
 
     fn reg_status(current: &Option<String>, registered: bool) -> RegStatus {
@@ -1586,9 +1640,29 @@ impl App {
             let tone = if me.is_admin() { Tone::Danger } else { Tone::Warn };
             add(tone, "로그인한 계정에 OTP가 꺼져 있습니다. 관리 화면에서 OTP를 켜세요.".into(), Some(View::Manage));
         }
+        if let Some(d) = &self.deps {
+            for (dep, name) in [(deps::Dep::OpenSsh, "OpenSSH"), (deps::Dep::Git, "git")] {
+                let tool = d.tool(dep);
+                let min = match dep {
+                    deps::Dep::Git => deps::GIT_MIN,
+                    deps::Dep::OpenSsh => deps::SSH_MIN,
+                };
+                match tool.health {
+                    deps::Health::Missing => add(Tone::Danger, format!("{name}이(가) 설치돼 있지 않아 서명할 수 없습니다. 설정에서 설치하세요."), Some(View::Settings)),
+                    deps::Health::TooOld => add(
+                        Tone::Danger,
+                        format!("{name} {}은(는) 너무 낮은 판입니다. {}.{} 이상이 있어야 서명할 수 있습니다.", tool.version.as_deref().unwrap_or(""), min.0, min.1),
+                        Some(View::Settings),
+                    ),
+                    deps::Health::Ok => {}
+                }
+            }
+        }
         if self.git.loaded {
             if !self.git.available {
-                add(Tone::Danger, "git을 실행하지 못했습니다. PATH를 확인하세요.".into(), Some(View::Settings));
+                if self.deps.as_ref().is_some_and(|d| d.git.ok()) {
+                    add(Tone::Danger, "git을 실행하지 못했습니다. PATH를 확인하세요.".into(), Some(View::Settings));
+                }
             } else {
                 match self.global_reg() {
                     RegStatus::Displaced(_) => add(Tone::Warn, "gpg.ssh.program 등록이 해제됐습니다. 다른 프로그램이 값을 바꿨습니다.".into(), Some(View::Settings)),
@@ -1673,7 +1747,7 @@ impl App {
 
     // ── 첫 실행 안내 ──
 
-    fn new_onboard(&self, step: ObStep, single: bool) -> Onboard {
+    pub(crate) fn new_onboard(&self, step: ObStep, single: bool) -> Onboard {
         let default_key = paths::ssh_dir().join("git_signing");
         let existing = if !self.settings.key_path.is_empty() {
             self.settings.key_path.clone()
@@ -2141,6 +2215,11 @@ impl App {
                 self.settings.close_to_tray = !self.settings.close_to_tray;
                 self.settings.save();
             }
+            Action::InstallDep(dep) => self.install_dep(dep),
+            Action::DepsRecheck => {
+                self.refresh_git();
+                self.toast("다시 확인하는 중");
+            }
             Action::GitGlobal(on) => {
                 if let Err(e) = self.git_global(on) {
                     self.toast(&e);
@@ -2314,6 +2393,10 @@ impl App {
             self.lock();
         }
         self.manage_tick();
+        // 빠진 프로그램이 있으면 창이 보이는 동안 가끔 다시 확인한다 (설치를 마치면 알아서 풀린다).
+        if self.main_visible() && self.deps.as_ref().is_some_and(|d| !d.ok()) && now_unix() - self.deps_checked_at >= 10 {
+            self.refresh_git();
+        }
         if let Some(d) = &mut self.stack_dlg {
             let wait = if d.op == net::StackOp::Rollback { ROLLBACK_RESULT_WAIT_SECS } else { STACK_RESULT_WAIT_SECS };
             if d.phase == StackPhase::Waiting && now_unix() - d.sent_at >= wait {
@@ -2455,6 +2538,14 @@ impl App {
             Msg::Repos(r) => self.on_repos(r),
             Msg::StackRequest(r) => self.on_stack_request(r),
             Msg::Git(g) => self.git = g,
+            Msg::Deps(r) => {
+                let fixed = self.deps.as_ref().is_some_and(|d| !d.ok()) && r.ok();
+                self.deps = Some(r);
+                if fixed {
+                    self.toast("필요한 프로그램이 모두 준비됐습니다");
+                }
+                self.update_tray();
+            }
             Msg::ShowMain => self.show_main(),
         }
         self.update_tray();

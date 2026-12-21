@@ -27,8 +27,18 @@ signet 전체가 무엇이고 무엇을 막는지는 [저장소 첫 문서](../R
 
 - Windows 10 또는 11
 - Rust (stable, `x86_64-pc-windows-msvc`). 빌드할 때만 필요합니다.
-- git. `PATH`에 잡혀 있어야 합니다.
-- Windows의 OpenSSH (`C:\Windows\System32\OpenSSH\ssh-keygen.exe`). Windows에 기본으로 들어 있어서 따로 설치할 것은 없습니다.
+- git 2.34 이상. `PATH`에 잡혀 있어야 합니다. 그보다 낮으면 SSH 서명(`gpg.format=ssh`)을 모릅니다.
+- OpenSSH 8.1 이상의 `ssh-keygen.exe`. Windows 10 1809 이후와 Windows 11에는 "OpenSSH 클라이언트" 기능으로 들어 있습니다(`C:\Windows\System32\OpenSSH`). 옛 Windows 10의 7.7은 `-Y sign`이 없어 서명하지 못합니다. 이때는 [Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases)를 깔면 됩니다. `C:\Program Files\OpenSSH`에 있으면 그쪽을 먼저 씁니다.
+
+앱이 켜질 때 둘을 확인합니다. 없거나 판이 낮으면 개요의 경고, 설정의 "필요한 프로그램", 시작하기 화면에 알리고 설치 단추를 보입니다.
+
+| 빠진 것 | 단추 | 하는 일 |
+|---|---|---|
+| git | 설치 (winget) | 새 콘솔 창에서 `winget install --id Git.Git -e --source winget`. winget이 없으면 내려받기 페이지를 엽니다 |
+| OpenSSH 없음 | 설치 (관리자) | UAC를 거쳐 PowerShell에서 `Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0` |
+| OpenSSH 판 낮음 | 내려받기 | Win32-OpenSSH 릴리스 페이지를 엽니다 (`OpenSSH-Win64.msi`) |
+
+설치를 마치면 창이 떠 있는 동안 10초마다 다시 확인해서 경고가 저절로 사라집니다. 막 설치한 git이 앱의 `PATH`에 아직 없으면 흔한 설치 위치(`C:\Program Files\Git\cmd`)에서 찾아 씁니다.
 - signet 계정. 앱에서 키를 등록하거나 스택을 관리할 때만 씁니다. 서버 관리자가 서버의 명령이나 앱의 관리 화면에서 만들어 줍니다([서버 README](../signet-server/README.md#signet에-계정-만들기)). 키를 등록하려면 계정의 역할이 `deployer` 이상이어야 합니다. 서버 없이 서명 기능만 써도 됩니다.
 
 ## 빌드
@@ -363,7 +373,8 @@ GUI 틀을 쓰지 않고 Direct2D와 DirectWrite로 직접 그립니다. 입력 
 
 | 파일 | 맡은 일 |
 |---|---|
-| `build.rs` | `.signet.env`를 읽어 빌드에 넣습니다 |
+| `build.rs` | `.signet.env`를 읽어 빌드에 넣고, `assets/signet.ico`를 실행 파일 아이콘으로 넣습니다 (rc.exe 없이 .res를 직접 만듭니다) |
+| `assets/signet.ico` | 실행 파일 아이콘. 앱의 표식과 같은 그림을 16~256px로 담았습니다 |
 | `src/main.rs` | 트레이 앱의 시작점 |
 | `src/bin/signet-sign.rs` | 중계 프로그램 |
 | `src/app.rs` | 앱의 상태와 동작: 잠금, 서명 요청 처리, 서버에서 받은 정보, 설정 |
@@ -380,6 +391,7 @@ GUI 틀을 쓰지 않고 Direct2D와 DirectWrite로 직접 그립니다. 입력 
 | `src/signlog.rs` | 서명 요청 읽기와 서명 기록 |
 | `src/ipc.rs` | 중계 프로그램과 트레이 앱 사이의 파이프 통신 |
 | `src/git.rs` | 명령줄 git 호출 |
+| `src/deps.rs` | 필요한 프로그램(git, OpenSSH) 확인: 있는지, 판이 맞는지, 쓸 `ssh-keygen.exe`와 git 경로 |
 | `src/net.rs` | 서버 조회와 요청 (별도 스레드) |
 | `src/http.rs` | HTTP (WinHTTP) |
 | `src/api.rs` | 서버 응답의 형식 |
@@ -448,7 +460,7 @@ HANDOVER에 없는 것, 그리고 HANDOVER와 다르게 정한 것을 적어 둡
 - 서버 연결은 "온라인"과 "오프라인" 두 가지로만 표시하고, 스택의 모드는 관찰 모드일 때만 표시합니다.
 - 화면의 앱 이름은 "Signet"입니다. 실행 파일, 폴더, 파이프, 자격 증명의 이름은 `signet` 그대로입니다.
 - 앱 로고와 창·작업 표시줄 아이콘은 늘 파란색이고(안에 열쇠), 어두운 테마에서는 바탕에 맞게 조금 어두운 파랑(`#1352BE`)을 씁니다. 트레이 아이콘은 색으로 잠금 상태를 알립니다.
-- 디버그 빌드에는 `signet.exe --preview <폴더>`가 있습니다. 앱을 띄우지 않고 관리 화면과 아이콘을 예시 자료로 그려 그림 파일(`.raw`, 첫 줄 `너비 높이` 다음에 BGRA)로 남깁니다. 떠 있는 Signet과 부딪치지 않고 서버에 연결하지 않습니다. 릴리스 빌드에는 들어가지 않습니다.
+- 디버그 빌드에는 `signet.exe --preview <폴더>`가 있습니다. 앱을 띄우지 않고 관리 화면과 아이콘을 예시 자료로 그려 그림 파일(`.raw`, 첫 줄 `너비 높이` 다음에 BGRA)로 남깁니다. 떠 있는 Signet과 부딪치지 않고 서버에 연결하지 않습니다. 릴리스 빌드에는 들어가지 않습니다. 실행 파일 아이콘의 재료(`ico-16.raw` … `ico-256.raw`, 투명 바탕)도 함께 남기니, 표식을 바꾸면 이것을 PNG 프레임으로 묶어 `assets/signet.ico`를 새로 만드세요.
 - 자동 잠금은 기본이 꺼짐입니다. "부팅 뒤 한 번"을 기본으로 삼았습니다.
 - 창을 닫으면 기본으로 트레이로 최소화됩니다. 이 설정을 끄면 창을 닫을 때 앱이 끝나고 키가 잠기며, 그 뒤 서명 요청이 오면 중계 프로그램이 앱을 다시 띄우고 암호를 묻습니다.
 - 역할에 따라 단추를 미리 숨기지 않습니다. 세션이 창 하나에만 있어서 로그인하기 전에는 역할을 알 수 없기 때문입니다. 로그인한 뒤에 할 수 없는 일이면 요청을 보내지 않고 알려 줍니다.

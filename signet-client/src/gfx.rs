@@ -848,6 +848,12 @@ pub fn make_icon(gfx: &mut Gfx, size: i32, theme: Theme, draw: impl FnOnce(&mut 
 /// 파일은 `너비 높이\n` 다음에 BGRA 화소가 위에서부터 이어진다. 입력 칸(실제 EDIT 컨트롤)은 빈 칸으로 나온다.
 #[cfg(debug_assertions)]
 pub fn render_raw(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, path: &std::path::Path, draw: impl FnOnce(&mut Ui)) -> std::io::Result<()> {
+    render_raw_on(gfx, w, h, theme, theme.bg, path, draw)
+}
+
+/// `render_raw` 와 같되 바탕을 `clear` 로 채운다. 투명(알파 0)이면 아이콘 파일을 만들 때 쓴다 (화소는 premultiplied).
+#[cfg(debug_assertions)]
+pub fn render_raw_on(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, clear: Color, path: &std::path::Path, draw: impl FnOnce(&mut Ui)) -> std::io::Result<()> {
     unsafe {
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -878,7 +884,7 @@ pub fn render_raw(gfx: &mut Gfx, w: i32, h: i32, theme: Theme, path: &std::path:
             if dc.BindDC(hdc, &rc).is_ok() {
                 if let Ok(base) = dc.cast::<ID2D1RenderTarget>() {
                     base.BeginDraw();
-                    base.Clear(Some(&theme.bg.d2d()));
+                    base.Clear(Some(&clear.d2d()));
                     if let Some(mut ui) = Ui::new(gfx, base.clone(), theme, w as f32, h as f32, Input::default()) {
                         draw(&mut ui);
                     }

@@ -1,5 +1,8 @@
 //! 서버마다 다른 값(주소)을 소스에 적지 않고, 저장소 최상위의 `.signet.env` 에서 읽어 빌드에 넣는다.
 //! 파일이나 키가 없으면 빈 문자열이다. 그때 앱은 기본 서버 없이 뜨고, 첫 실행 안내에서 주소를 묻는다.
+//!
+//! 실행 파일 아이콘(`assets/signet.ico`)도 여기서 넣는다. rc.exe 없이 리소스 파일(.res)을 직접 만들어
+//! 링커(link.exe 는 .res 를 바로 받는다)에 넘긴다.
 
 use std::path::Path;
 
@@ -13,6 +16,70 @@ fn main() {
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     for key in KEYS {
         println!("cargo:rustc-env={key}={}", value(&text, key));
+    }
+    embed_icon(Path::new(&dir));
+}
+
+/// `assets/signet.ico` 를 RT_ICON·RT_GROUP_ICON 리소스로 묶어 두 실행 파일에 넣는다 (탐색기·바로 가기의 아이콘).
+fn embed_icon(dir: &Path) {
+    let ico = dir.join("assets").join("signet.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let Ok(data) = std::fs::read(&ico) else { return };
+    let Some(res) = icon_res(&data) else {
+        println!("cargo:warning=assets/signet.ico 를 읽지 못해 실행 파일 아이콘을 넣지 않습니다");
+        return;
+    };
+    let out = Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("signet-icon.res");
+    if std::fs::write(&out, res).is_ok() {
+        println!("cargo:rustc-link-arg-bins={}", out.display());
+    }
+}
+
+/// .ico 파일 → .res 내용. 프레임마다 RT_ICON(3, 이름 1..), 묶음 하나를 RT_GROUP_ICON(14, 이름 1).
+fn icon_res(ico: &[u8]) -> Option<Vec<u8>> {
+    let u16_at = |o: usize| Some(u16::from_le_bytes(ico.get(o..o + 2)?.try_into().ok()?));
+    let u32_at = |o: usize| Some(u32::from_le_bytes(ico.get(o..o + 4)?.try_into().ok()?));
+    if u16_at(0)? != 0 || u16_at(2)? != 1 {
+        return None;
+    }
+    let count = u16_at(4)? as usize;
+    let mut res = Vec::new();
+    entry(&mut res, 0, 0, 0, &[]); // .res 파일은 빈 항목으로 시작한다.
+    let mut group = Vec::new();
+    group.extend_from_slice(&[0, 0, 1, 0]);
+    group.extend_from_slice(&(count as u16).to_le_bytes());
+    for i in 0..count {
+        let d = 6 + i * 16;
+        let (size, off) = (u32_at(d + 8)? as usize, u32_at(d + 12)? as usize);
+        let image = ico.get(off..off + size)?;
+        let id = (i + 1) as u16;
+        entry(&mut res, 3, id, 0x1010, image);
+        group.extend_from_slice(ico.get(d..d + 12)?); // 너비, 높이, 색 수, 예약, 면, 비트, 크기
+        group.extend_from_slice(&id.to_le_bytes());
+    }
+    entry(&mut res, 14, 1, 0x1030, &group);
+    Some(res)
+}
+
+/// 리소스 항목 하나: 머리(번호로 된 종류·이름, 언어 중립) + 4바이트로 맞춘 내용.
+fn entry(out: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&32u32.to_le_bytes());
+    out.extend_from_slice(&[0xFF, 0xFF]);
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&[0xFF, 0xFF]);
+    out.extend_from_slice(&name.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // DataVersion
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // LanguageId
+    out.extend_from_slice(&0u32.to_le_bytes()); // Version
+    out.extend_from_slice(&0u32.to_le_bytes()); // Characteristics
+    out.extend_from_slice(data);
+    while !out.len().is_multiple_of(4) {
+        out.push(0);
     }
 }
 
