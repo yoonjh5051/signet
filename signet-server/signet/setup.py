@@ -474,6 +474,7 @@ def check(argv):
             if conf is None:
                 line(False, f"compose 설정 ({src})", err)
             else:
+                conf.pop(deploy.RAW, None)
                 if conf.pop(deploy.ENV_FILE_UNSEEN, None):
                     line(None, "env_file", "이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못합니다")
                 allow = policy.read_allow(st)
@@ -613,7 +614,11 @@ def doctor(argv):
     from . import notify as nt
     if os.path.exists(f"{c.ETC}/notify-url"):
         ns = nt.settings()
-        h = c.read_json(f"{c.VAR}/notify/health.json", {}) or {}
+        try:
+            h = json.loads(c.read_untrusted(f"{c.VAR}/notify/health.json", 65536))
+        except (OSError, ValueError):
+            h = {}
+        h = h if isinstance(h, dict) else {}
         if ns is None:
             line(False, "앱 밖 알림", f"{c.ETC}/notify-url 의 주소를 쓸 수 없습니다 (https:// 로 시작하는 한 줄이어야 합니다)")
         elif h.get("ok") is False:

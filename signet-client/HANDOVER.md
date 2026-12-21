@@ -2,6 +2,20 @@
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(올리지 않는 파일)에 있다. 없으면 `.signet.env.example` 을 복사해 채운다.
 
+## 0-C. 서버 0.13 점검 수정에 맞출 것 (2026-12-21 밤) — 앱 할 일
+
+서버가 과한 동작 점검(A1~C13)을 고치면서 앱이 받는 것이 조금 바뀌었다. 자세한 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절과 명세(`docs/ops-api-spec.md` 3.1, 3.4, 6.2, 6.14).
+
+- **`account_reset` 승인.** 관리 화면의 계정 목록에서 다른 admin 이나 어느 스택의 `approvers` 에 든 계정의 비밀번호 바꾸기, OTP 지우기는 `approval`(action `account_reset`, target 그 계정 이름)을 붙인다. 없으면 `400 signature_required`. 승인을 만드는 길은 `owner_add` 와 같다(`src/app/manage.rs`). 누가 승인자인지는 `/status` 의 `stacks[].approval.approvers` 로 안다. 모르면 늘 붙여도 된다(서버가 필요 없는 승인은 보지 않는다).
+- **자기 계정.** 계정 목록에서 자기 계정의 비밀번호 바꾸기, OTP 지우기 단추를 감춘다(`400 self`). 자기 비밀번호는 내 계정 탭(`/manage/password`)에서 바꾼다.
+- **`/status` 의 빠진 키.** admin 이 아니면 `github`, `backups`, `remote_stacks`, `host.ssh_banned`, `host.updates` 가 없다. 그 칸을 감추고, 없다고 오류로 보지 않는다.
+- **`/signers` 의 대기 키.** admin 이 아니면 `pending[]` 에 `ip`·`account` 가 없다.
+- **`/repos`.** admin 이 아닌 계정의 토큰에는 `403 forbidden`. 스택 추가 화면은 admin 에게만 열리므로 평소에는 닿지 않는다. 받았으면 목록 칸을 비운다.
+- **새 사건 `gh_token_owner_changed`**(critical, admin 만): "GitHub 토큰 주인 바뀜". 그 주인의 저장소를 쓰려면 서명해 소유자로 더하라는 안내로 소유자 화면을 연다.
+- **같은 이름의 키**: 이미 허용된 이름으로 등록하면 OTP 를 확인했어도 `"approval": "pending"` 이 온다. "같은 이름의 기기가 이미 있어 관리자 승인을 기다립니다"로 안내한다.
+- **첫 키**: 키를 한 번이라도 폐기한 서버에서는 첫 키도 승인을 기다린다. 승인할 키가 없으면 서버에서 `signet add-signer` 로 넣으라고 안내한다.
+- **현재 비밀번호 재확인**: 틀리면 로그인 실패로 세므로 `429 rate_limited` 가 올 수 있다. 10분 뒤에 다시 하라고 안내한다.
+
 ## 0-B. 과한 동작 점검에서 고친 것 (2026-12-21 저녁, 사용자 요청)
 
 앱과 명령줄 도구에서 필요보다 많이 하던 것을 고쳤다. 서버에서 나온 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md) 0-A 절에 남겼다.

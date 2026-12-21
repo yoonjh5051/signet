@@ -37,6 +37,8 @@
 
 서버가 1분마다 다시 만드는 전체 상태. 예: [examples/status.json](examples/status.json)
 
+admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 준다: `github`, `backups`, `remote_stacks`, `host.ssh_banned`, `host.updates`. 앱은 이 키들이 없을 수 있다고 보고 그 칸을 감춘다.
+
 ```json
 {
   "generated_at": "2026-12-19T06:23:17Z",
@@ -159,6 +161,8 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 
 앱은 **내 키의 지문이 이 목록에 있는지** 보여 주면 된다. 없으면 "이 PC 의 키가 서버에 등록되지 않음".
 
+`pending`(승인을 기다리는 키)의 `ip`·`account` 는 admin 에게만 간다(v0.13).
+
 ### 3.5 나중에 늘어날 값
 
 형식은 유지하고 값만 늘린다. 앱은 **모르는 필드는 무시하고, 모르는 enum 값은 "알 수 없음"으로 표시**해야 한다(오류로 처리하지 않는다).
@@ -259,6 +263,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
 | `gh_token_rejected` | warning | — | GitHub 이 서버의 토큰을 거부함(만료·폐기) 또는 토큰 파일 형식 오류. 상태가 바뀔 때 한 번 |
 | `gh_token_ok` | info | — | 거부되던 토큰이 다시 통함 |
+| `gh_token_owner_changed` | critical | `owner` | 토큰을 다른 GitHub 계정의 것으로 바꿨다. 새 주인은 서명 승인으로 소유자에 더하기 전에는 믿지 않는다 (v0.13) |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
 
 나중에 추가: `deploy_started`, `deploy_succeeded`, `deploy_failed`. **모르는 `type` 은 `title` 과 `detail` 을 그대로 보여 주면 된다.**
@@ -367,7 +372,7 @@ OTP 필수인 서버에서 OTP 가 없는 계정도 로그인은 된다. 그때 
 
 ### 6.2 `GET /repos` — 저장소·브랜치 목록
 
-조회 토큰(`sgt_…`)으로 부른다. 예: [examples/repos.json](examples/repos.json)
+조회 토큰(`sgt_…`)으로 부른다. admin 계정의 토큰만 받는다(v0.13, 아니면 `403 forbidden`). 예: [examples/repos.json](examples/repos.json)
 
 ```json
 {
@@ -562,7 +567,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`, `400 weak_password`(10자 미만).
 - `POST /manage/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(`qr` 은 0/1 문자열의 줄들. 키는 10분 동안 창구의 메모리에만 있다). `{"op": "confirm", "code"}` → `202`. 코드가 틀리면 `400 otp_invalid`. 이미 켠 계정이 새것으로 바꾸는 `begin` 은 OTP 로 로그인한 세션에서만(`403 otp_setup_required`). 켠 뒤에는 다시 로그인해야 OTP 를 확인한 세션이 된다.
 - 아래는 `admin` 만(`403 forbidden`). 서버가 `[ops] remote_admin = false` 면 `404`.
-  - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "role"?, "repos"?}`. 자기 계정의 `role`·`remove` 는 `400 self`. `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부).
+  - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "role"?, "repos"?}`. 자기 계정의 `role`·`remove`·`passwd`·`clear_otp` 는 `400 self`(v0.13, 자기 비밀번호는 `/manage/password`). 다른 admin 이나 어느 스택의 `approvers` 에 든 계정의 `passwd`·`clear_otp` 는 **`approval` 필요**(v0.13). `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부).
   - `POST /manage/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. **`owner_add` 는 `approval` 필요.**
   - `POST /manage/settings` `{"key": "signer_approval"|"require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.**
   - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
@@ -590,6 +595,7 @@ expires: 2026-12-21T02:10:00Z
 | 서명 키 승인 | `signer_approve` | 그 키의 지문(`SHA256:…`) |
 | 저장소 소유자 추가 | `owner_add` | 소유자 이름(요청의 `owner` 와 글자까지 같게) |
 | 설정 끄기 | `setting_off` | `signer_approval` 또는 `require_otp` |
+| 다른 admin·승인자의 비밀번호 바꾸기, OTP 지우기 (v0.13) | `account_reset` | 그 계정 이름 |
 
 - `payload` 는 위 여섯 줄 그대로다(줄마다 `
 `, 마지막 줄 뒤에도). `server` 는 `/manage/me` 의 `server_id`, `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
@@ -598,7 +604,13 @@ expires: 2026-12-21T02:10:00Z
 - `approval` 이 없거나 형식이 아니면 창구가 `400 signature_required` 로 돌려준다.
 - 이 PC 의 키가 아직 허용되지 않았으면 서명해도 통하지 않는다. 앱은 그때 "이 PC 의 키가 승인된 뒤에 할 수 있습니다"로 알린다.
 
-**첫 키**: 허용된 키도 대기 중인 키도 없는 서버에서 `admin` 계정이 보낸 `POST /signers` 는 승인 없이 등록된다(응답에 `approval` 이 없다). 서버에서 `signet add-signer` 로 넣을 수도 있다.
+**첫 키**: 허용된 키도 대기 중인 키도 없는 서버에서 `admin` 계정이 보낸 `POST /signers` 는 승인 없이 등록된다(응답에 `approval` 이 없다). 서버에서 `signet add-signer` 로 넣을 수도 있다. 한 번이라도 키를 폐기한 서버는 첫 키가 아니다(v0.13): 키를 모두 지운 뒤에는 서버에서 `signet add-signer` 로 넣는다.
+
+**이미 허용된 이름**(v0.13): 그 이름의 키가 이미 허용돼 있으면 새 키는 `signer_requires` 와 상관없이 승인을 기다린다(응답에 `"approval": "pending"`).
+
+**토큰 주인**(v0.13): `op=token` 으로 다른 GitHub 계정의 토큰을 넣으면 그 주인은 저장소 소유자로 믿지 않는다(`gh_token_owner_changed` 사건, `/status` 의 `remote_stacks.owners` 에 빠진다). 믿으려면 `owner_add`(서명 승인)로 더한다.
+
+**OTP 필수**(v0.13): `require_otp` 가 켜진 서버에서는 root 부품도 요청이 OTP 를 확인한 세션에서 왔는지 다시 본다.
 
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
 

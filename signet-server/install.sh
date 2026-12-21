@@ -88,7 +88,7 @@ getent passwd signet-notify >/dev/null || useradd --system --home-dir /nonexiste
 
 install -d -o root   -g root       -m 755  $LIB $ETC $VAR
 install -d -o root   -g signet     -m 750  $ETC/watch
-install -d -o signet -g signet     -m 755  $VAR/mirror $VAR/pending
+install -d -o signet -g signet     -m 750  $VAR/mirror $VAR/pending
 install -d -o root   -g root       -m 755  $VAR/pub
 install -d -o root   -g root       -m 700  $VAR/intake
 install -d -o root   -g signet-ops -m 2750 $VAR/state $VAR/state/stacks $VAR/state/deploy $VAR/state/deploy-logs

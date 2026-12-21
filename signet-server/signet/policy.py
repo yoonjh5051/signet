@@ -88,7 +88,11 @@ def _inside(path, roots):
 
 
 def _list(v):
-    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    """허락 목록의 값들(문자열). 포트처럼 숫자로 적은 것도 문자열로 읽는다."""
+    if not isinstance(v, list):
+        return []
+    return [str(x) if isinstance(x, int) and not isinstance(x, bool) else x for x in v
+            if isinstance(x, str) or (isinstance(x, int) and not isinstance(x, bool))]
 
 
 def _empty(v):
@@ -105,7 +109,7 @@ def _unknown(where, d, known):
 
 def read_allow(st):
     a = st.get("allow") if isinstance(st.get("allow"), dict) else {}
-    return {k: _list(a.get(k)) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host")}
+    return {k: _list(a.get(k)) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports")}
 
 
 def suggest(found, allow=None):
@@ -114,10 +118,11 @@ def suggest(found, allow=None):
     허락할 수 없는 것(빌드 컨텍스트 등)은 들어가지 않는다. allow 를 주면 이미 허락한 것에 더한 전체를 돌려준다.
     """
     import re
-    need = {k: list((allow or {}).get(k) or []) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host")}
+    need = {k: list((allow or {}).get(k) or []) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports")}
     pats = (("binds", r"^.*?: 호스트 경로 (\S+) \("), ("cap_add", r"^.*?: cap_add (\S+) — "),
             ("devices", r"^.*?: device (\S+) — "), ("security_opt", r"^.*?: security_opt (\S+) — "),
-            ("privileged", r"^([^:]+): .* allow\.privileged$"), ("host", r"^([^:]+): .* allow\.host$"))
+            ("privileged", r"^([^:]+): .* allow\.privileged$"), ("host", r"^([^:]+): .* allow\.host$"),
+            ("ports", r"^.*?: 포트 (\S+) 를 모든 주소에 연다"))
     for line in found:
         for key, pat in pats:
             m = re.match(pat, line)
@@ -183,6 +188,16 @@ def violations(cfg, deploy_dir, allow):
             out.append(f"{name}: provider 서비스는 쓸 수 없음 (호스트에서 프로그램을 실행한다)")
         if svc.get("privileged") and name not in allow["privileged"]:
             out.append(f"{name}: privileged — 허락하려면 allow.privileged")
+        # 모든 주소에 여는 포트: docker 가 방화벽(ufw 등)보다 앞에서 연다. 주소를 정해 열거나(127.0.0.1:8080:80)
+        # 서버 설정에서 그 포트를 허락한다. 주소를 정한 포트는 전처럼 받는다.
+        for p in svc.get("ports") or []:
+            if not isinstance(p, dict):
+                out.append(f"{name}: ports 형식 오류")
+                continue
+            if str(p.get("host_ip") or "") in ("", "0.0.0.0", "::", "[::]"):
+                pub = str(p.get("published") or p.get("target") or "?")
+                if pub not in allow["ports"] and "*" not in allow["ports"]:
+                    out.append(f"{name}: 포트 {pub} 를 모든 주소에 연다 — 주소를 정하거나(127.0.0.1:{pub}:…) 허락하려면 allow.ports")
         if svc.get("use_api_socket") and name not in allow["privileged"]:
             out.append(f"{name}: use_api_socket (docker 소켓을 내준다) — 허락하려면 allow.privileged")
         for hook in ("post_start", "pre_stop"):

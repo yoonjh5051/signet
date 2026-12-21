@@ -1,6 +1,7 @@
 """계정 시험: 비밀번호·OTP 계산, 관리 명령, 창구의 등록·로그인 흐름."""
 import glob
 import http.client
+import hashlib
 import json
 import os
 import sys
@@ -35,6 +36,7 @@ class AccountsTest(unittest.TestCase):
             f.write("[accounts]\nweb_requests = true\n")
         serve._sessions.clear(), serve._fails.clear(), serve._otp_used.clear()
         serve._otp_fails.clear(), serve._reported.clear()
+        serve._last_refresh[0] = 0.0
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -244,7 +246,7 @@ class AccountsTest(unittest.TestCase):
         code, res = self.post("/session", dict(b, otp=good))
         self.assertEqual((code, res["expires_in"]), (200, 600))
         s = res["session"]
-        self.assertEqual([r.get("action") for r in self.dropped()], ["repos_refresh"])
+        self.assertEqual([r.get("action") for r in self.dropped()], [])     # 새로고침은 1분에 한 번만 부탁한다
         self.assertEqual(self.post("/session", dict(b, otp=good))[1], {"error": "otp_invalid"})  # 같은 코드 재사용
 
         self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"})[1], {"error": "session_required"})
@@ -702,6 +704,34 @@ class AccountsTest(unittest.TestCase):
         post({"op": "remove", "name": "eve"})
         self.assertNotIn("eve", run())
 
+        # 남의 비밀번호·OTP 재설정: 자기 것은 /manage/accounts 로 못 한다. 다른 admin 과 배포 승인자는 서명이 필요하다
+        admin.add_account("boss", PW, role="admin")
+        admin.add_account("amy", PW, role="deployer")
+        sec = a.new_secret()
+        admin.set_otp("amy", code=self.code(sec, -1), secret=sec)
+        c.write_json(f"{c.STATE}/status.json", {"stacks": [{"name": "shop", "approval": {"approvers": ["amy"]}}]})
+        with open(f"{self.d}/projects.toml", "a") as f:
+            f.write('\n[stacks.shop]\nrepo = "octocat/shop"\nbranch = "main"\ndeploy_dir = "/srv/shop"\napprovers = ["amy"]\n')
+        for op in ({"op": "passwd", "name": "root1", "password": PW + "x"}, {"op": "clear_otp", "name": "root1"}):
+            self.assertEqual(post(op).json, {"error": "self"})
+        for who in ("boss", "amy"):
+            self.assertEqual(post({"op": "passwd", "name": who, "password": PW + "x"}).json, {"error": "signature_required"})
+            self.assertEqual(post({"op": "clear_otp", "name": who}).json, {"error": "signature_required"})
+        self.dropped()
+        self.raw({"op": "clear_otp", "name": "amy", "account": "root1"})                  # 창구를 건너뛰어도
+        self.raw({"op": "passwd", "name": "boss", "pw": a.hash_password(PW + "x"), "account": "root1"})
+        self.raw({"op": "clear_otp", "name": "root1", "account": "root1"})
+        self.raw({"op": "clear_otp", "name": "amy", "account": "root1", "approval": sign("account_reset", "boss")})
+        acc = run()
+        self.assertTrue(acc["amy"].get("otp") and acc["root1"] is not None)
+        self.assertTrue(a.check_password(acc, "boss", PW))
+        self.assertEqual(post({"op": "clear_otp", "name": "amy", "approval": sign("account_reset", "amy")}).status, 202)
+        self.assertFalse(run()["amy"].get("otp"))
+        open(f"{self.d}/projects.toml", "w").write("[accounts]\nweb_requests = true\n")
+        os.unlink(f"{c.STATE}/status.json")
+        for n in ("boss", "amy"):
+            admin.remove_account(n)
+
         # 자기 비밀번호: 누구나, 현재 비밀번호를 확인한다
         self.assertEqual(self.web_post("/manage/password", {"current": "wrong", "new": PW + "3"}, dc).status, 403)
         self.assertEqual(self.web_post("/manage/password", {"current": PW, "new": PW + "3"}, dc).status, 202)
@@ -768,6 +798,67 @@ class AccountsTest(unittest.TestCase):
         serve.ADMIN["on"] = False
         self.addCleanup(serve.ADMIN.update, on=True)
         self.assertEqual(self.web_post("/manage/accounts", {"op": "remove", "name": "dan"}, rc).status, 404)
+
+    def test_what_each_role_sees(self):
+        """서버 관리에 쓰는 값(막은 주소, 토큰 상태, 백업, 업데이트, 소유자, 저장소 목록, 기다리는 키의 주소)은 admin 에게만."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        c.write_json(f"{c.STATE}/status.json", {
+            "stacks": [], "github": {"token": "ok"}, "backups": {"db": {}}, "remote_stacks": {"owners": ["octocat"]},
+            "host": {"disk": {}, "ssh_banned": ["203.0.113.9"], "updates": {"n": 3}}})
+        c.write_json(f"{c.STATE}/signers.json", {"signers": [], "pending": [
+            {"principal": "pc9", "fingerprint": "SHA256:x", "ip": "203.0.113.9", "account": "dan"}]})
+        c.write_json(f"{c.STATE}/repos.json", {"repos": [{"full_name": "octocat/app"}]})
+        rt, dt = self.web_login("root1")[0], self.web_login("dan")[0]
+        get = lambda path, ck: self.web("GET", path, cookie=ck)
+        full = get("/status", rt).json
+        self.assertIn("203.0.113.9", full["host"]["ssh_banned"])
+        mine = get("/status", dt).json
+        self.assertEqual(sorted(mine), ["host", "stacks"])
+        self.assertEqual(mine["host"], {"disk": {}})
+        self.assertEqual(get("/signers", dt).json["pending"],
+                         [{"principal": "pc9", "fingerprint": "SHA256:x"}])
+        self.assertEqual(get("/signers", rt).json["pending"][0]["ip"], "203.0.113.9")
+        self.assertEqual(get("/repos", dt).status, 401)                   # 웹 화면은 저장소 목록을 보지 않는다
+        self.addCleanup(setattr, serve, "TOKENS", serve.TOKENS)
+        serve.TOKENS = f"{self.d}/ops-tokens"
+        h = lambda t: hashlib.sha256(t.encode()).hexdigest()
+        open(serve.TOKENS, "w").write(f"{h('sgt_dan')} pcd dan\n{h('sgt_root')} pcr root1\n")
+        self.assertEqual(self.app_get("/repos", "sgt_dan").status, 403)    # 앱: admin 만
+        self.assertEqual(self.app_get("/repos", "sgt_root").status, 200)
+
+    def test_session_table_and_rechecks(self):
+        """한 계정이 로그인을 되풀이해 남의 세션을 밀어내지 못한다. 현재 비밀번호 재확인은 틀린 시도로 센다."""
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        rt = self.sess("root1")
+        for _ in range(serve.LIMITS["sessions"] * 2):
+            dt = self.sess("dan")
+        self.assertEqual(sum(1 for v in serve._sessions.values() if v[1] == "dan"), serve.per_account())
+        self.assertEqual([v[1] for v in serve._sessions.values()].count("root1"), 1)    # root1 의 세션은 살아 있다
+        S = types.SimpleNamespace
+        self.web_post = lambda path, body, tok: S(**dict(zip(("status", "json"), self.post(path, body, auth=tok))))
+        serve._fails.clear()
+        for i in range(serve.FAIL_IP):
+            self.assertEqual(self.web_post("/manage/password", {"current": "wrong", "new": PW + "9"}, dt).status, 403)
+        self.assertEqual(self.web_post("/manage/password", {"current": PW, "new": PW + "9"}, dt).status, 429)
+        serve._fails.clear()
+        self.assertEqual(self.web_post("/manage/password", {"current": PW, "new": PW + "9"}, dt).status, 202)
+
+    def test_root_checks_otp_when_required(self):
+        """OTP 필수인 서버: root 부품도 OTP 를 확인한 요청만 받는다."""
+        enroll.ENROLL = f"{self.d}/enroll"
+        admin.add_account("root1", PW, role="admin")
+        c.write_json(f"{self.d}/settings.json", {"require_otp": True}, 0o644)
+        self.raw({"op": "add", "name": "eve", "role": "viewer", "pw": a.hash_password(PW), "account": "root1"})
+        enroll.main()
+        self.assertNotIn("eve", a.load())
+        self.raw({"op": "add", "name": "eve", "role": "viewer", "pw": a.hash_password(PW), "account": "root1", "otp": True})
+        enroll.main()
+        self.assertIn("eve", a.load())
 
     def test_web_static_files(self):
         serve.WEB.update(on=True)
@@ -1086,7 +1177,7 @@ class AccountsTest(unittest.TestCase):
         admin_only = {"signer_pending", "signer_declined", "signer_rejected", "signer_token_renewed", "token_revoked",
                       "account_added", "account_changed", "account_removed", "account_rejected", "login_failed", "otp_failed",
                       "admin_rejected", "settings_changed", "gh_token_changed", "gh_token_excess", "gh_token_ok", "gh_token_rejected",
-                      "gh_token_restored", "owners_changed", "ssh_ban", "notify_failed", "notify_ok", "cert_expiring", "reboot_required",
+                      "gh_token_restored", "gh_token_owner_changed", "owners_changed", "ssh_ban", "notify_failed", "notify_ok", "cert_expiring", "reboot_required",
                       "ups_on_battery", "ups_restored", "backup_failed", "backup_ok", "daily_summary", "disk_low", "disk_ok"}
         src = "".join(open(fn, encoding="utf-8").read() for fn in glob.glob(os.path.join(os.path.dirname(serve.__file__), "*.py")))
         found = set(re.findall(r'emit\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"(deploy_(?:succeeded|failed|rejected|skipped))"', src))

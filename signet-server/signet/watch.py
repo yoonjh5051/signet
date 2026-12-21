@@ -78,10 +78,10 @@ def main():
             print(f"[{name}] 묶음 생성 실패: {err.strip()[:200]}", file=sys.stderr)
             rc_all = 1
             continue
-        os.chmod(tmp, 0o644)
+        os.chmod(tmp, 0o640)
         os.replace(tmp, bundle)
         c.write_json(f"{c.PENDING}/{name}.json",
-                     {"stack": name, "tip": tip, "seen_at": c.now()}, 0o644)
+                     {"stack": name, "tip": tip, "seen_at": c.now()}, 0o640)
         print(f"[{name}] 새 커밋 {tip[:7]} 넘김")
     return rc_all
 

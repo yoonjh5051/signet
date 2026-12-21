@@ -26,5 +26,11 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
+# 읽을 것만 보이게 한다: 사건 기록, 설정, 보낼 주소. signet-ops 그룹은 계정 파일(OTP 비밀 값, 비밀번호 해시),
+# 조회 토큰, 배포 기록, 저장소 목록도 읽을 수 있어서, 바깥으로 나가는 이 부품에는 두 폴더를 빈 것으로 덮고
+# 필요한 파일만 얹는다.
+TemporaryFileSystem=/etc/signet:ro /var/lib/signet:ro
+BindReadOnlyPaths=/etc/signet/projects.toml -/etc/signet/notify-url -/var/lib/signet/state/events.jsonl
+BindPaths=/var/lib/signet/notify
 ReadWritePaths=/var/lib/signet/notify
 MemoryMax=128M

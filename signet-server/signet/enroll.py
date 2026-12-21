@@ -129,6 +129,17 @@ def _set_token(name, tok, account=None):
     rewrite(TOKENS, tl, 0o640, os.stat(TOKENS).st_gid if os.path.exists(TOKENS) else None)
 
 
+def drop_account_tokens(account):
+    """지운 계정이 등록한 기기의 조회 토큰을 없앤다. 남겨 두면 그 기기는 계정 없이 계속 조회한다."""
+    gone = [l.split()[1] for l in _lines(TOKENS) if len(l.split()) >= 3 and l.split()[2] == account]
+    for dev in gone:
+        _set_token(dev, None)
+    if gone:
+        c.emit("token_revoked", "warning", "조회 토큰 폐기", f"{account} 계정을 지워서 그 계정이 등록한 기기 "
+               f"{len(gone)}대의 조회 토큰도 없앴습니다.", account=account)
+    return gone
+
+
 def waiting_path():
     return f"{c.STATE}/.signer-tokens.json"
 
@@ -198,11 +209,17 @@ def apply(req):
                             settings()["signer_requires"])
     # 첫 키: 허용된 키도 기다리는 키도 없는 서버에서 admin 계정이 보낸 요청은 승인 없이 넣는다.
     # 승인에 서명할 키가 아직 없기 때문이다. 둘째 키부터는 이미 있는 키의 서명이 필요하다.
-    first = (not _active(_lines(ALLOWED)) and not pending() and who is not None
+    # 한 번이라도 키를 폐기한 서버는 처음이 아니다. 키를 모두 지워 이 길을 다시 여는 일을 막는다
+    # (그때는 서버에서 signet add-signer 로 넣는다).
+    first = (not _active(_lines(ALLOWED)) and not pending() and not _active(_lines(REVOKED)) and who is not None
              and accts.role_of(accts.load().get(who) or {"role": "viewer"}) == "admin"
              and not (accts.load().get(who) or {}).get("unconfirmed"))
     if first:
         why = None
+    # 이미 허용된 이름: 스택의 signers 제한은 이름만 본다. 남의 기기 이름으로 바로 등록되면 그 사람의
+    # 스택에 배포할 수 있고 조회 토큰도 가져간다. 그런 요청은 바로 허락하지 않고 승인을 기다리게 한다.
+    if why is None and any(k and k[0] == name for k in (_key_of(l) for l in _active(_lines(ALLOWED)))):
+        why = "이미 허용된 이름"
     # 같은 이름의 기기가 이미 있으면, 이 키가 허락될 때 그 기기의 조회 토큰이 새것으로 바뀐다
     dup = name in token_devices()
     if why is None:
@@ -415,6 +432,9 @@ def authorize(req, what):
     role = accts.role_of(rec)
     if not accts.can(role, what):
         raise ValueError(f"{who} 계정({role})에는 권한이 없습니다. {accts.NEEDS[what]} 이상이어야 합니다.")
+    # OTP 필수인 서버: 창구가 OTP 를 확인한 세션의 요청만 받는다(창구가 뚫려도 OTP 없이 일하지 못하게)
+    if accts.site_settings(c.ETC).get("require_otp") and req.get("otp") is not True:
+        raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 이 서버는 OTP가 필수입니다.")
     return who
 
 
@@ -481,6 +501,15 @@ def check_approval(req, action, target):
     used[nonce] = exp
     c.write_json(USED, used, 0o600)
     return who
+
+
+def is_approver(name):
+    """어느 스택의 배포 승인자로 적힌 계정인가(서버 설정을 직접 읽는다)."""
+    try:
+        cfg = c.load_config()
+    except Exception:
+        return True                     # 설정을 못 읽으면 조심하는 쪽으로
+    return any(isinstance(st.get("approvers"), list) and name in st["approvers"] for st in cfg["stacks"].values())
 
 
 def add_signer(name, pubkey):
@@ -558,6 +587,11 @@ def manage(req):
         # 창구가 코드를 확인했더라도 여기서 다시 맞춰 본다
         return admin.set_otp(name, code=req.get("code") if isinstance(req.get("code"), str) else "",
                              secret=req.get("secret") if isinstance(req.get("secret"), str) else "x", by=by)
+    if op == "clear_otp" and name == who:
+        raise ValueError("자기 OTP는 지울 수 없습니다.")
+    # 자기 비밀번호는 창구가 현재 비밀번호를 확인한 요청(/manage/password)이다. root 는 원문을 받지 않아 다시 볼 수 없다.
+    if op in ("passwd", "clear_otp") and name != who and (accts.role_of(acc.get(name)) == "admin" or is_approver(name)):
+        check_approval(req, "account_reset", name)
     if op in ("add", "passwd"):
         if not accts.valid_pw_record(req.get("pw")):
             raise ValueError("비밀번호 형식이 올바르지 않습니다.")
@@ -574,7 +608,9 @@ def manage(req):
     if op == "remove":
         if name == who or last_admin(name):
             raise ValueError("마지막 admin 계정은 지울 수 없습니다." if name != who else "자기 계정은 지울 수 없습니다.")
-        return admin.remove_account(name, by=by)
+        out = admin.remove_account(name, by=by)
+        drop_account_tokens(name)
+        return out
     if op == "setting":
         key, val = req.get("key"), req.get("value")
         if key not in ("signer_approval", "require_otp") or not isinstance(val, bool):

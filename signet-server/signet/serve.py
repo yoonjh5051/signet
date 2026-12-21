@@ -37,6 +37,8 @@ SESSION_TTL = 600
 LIMITS = dict(c.LIMITS)          # main 에서 [limits] 로 덮는다. 바꾸면 창구를 다시 시작해야 반영된다
 FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
 FAIL_KEYS = 4096      # 틀린 시도를 세는 주소의 한도(넘으면 오래된 것부터 비운다)
+REFRESH_GAP = 60      # 저장소 목록 새로 받기를 root 부품에 부탁하는 최소 간격(초)
+_last_refresh = [0.0]
 KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})$")
 SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -158,13 +160,43 @@ def otp_failed(name):
         return True, OTP_TRIES
 
 
-def any_signer():
-    """허용된 서명 키가 하나라도 있는가. 판단은 root 부품이 한다. 여기서는 앱에 미리 알려 주려고 본다."""
+def per_account():
+    """한 계정이 가질 수 있는 관리 세션 수(전체 한도의 4분의 1, 적어도 2)."""
+    return max(2, LIMITS["sessions"] // 4)
+
+
+def reset_needs_signature(name, acc):
+    """그 계정의 비밀번호·OTP 를 남이 바꾸려면 서명한 승인이 필요한가(admin, 또는 어느 스택의 승인자).
+    판단은 root 부품이 다시 한다. 여기서는 서명 없이 온 요청을 일찍 돌려보낸다."""
+    if accounts.role_of(acc.get(name)) == "admin":
+        return True
+    for st in (read_json("status.json") or {}).get("stacks", []):
+        ap = (st.get("approval") or {}).get("approvers") if isinstance(st, dict) else None
+        if isinstance(ap, list) and name in ap:
+            return True
+    return False
+
+
+def name_taken(name):
+    """그 이름의 서명 키가 이미 허용돼 있는가. 그런 등록은 늘 승인을 기다린다(판단은 root 부품이 한다)."""
     try:
         with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
-            return any(ln.strip() and not ln.lstrip().startswith("#") for ln in f)
+            return any(ln.split()[:1] == [name] for ln in f if ln.strip() and not ln.lstrip().startswith("#"))
     except OSError:
         return False
+
+
+def any_signer():
+    """허용했거나 폐기한 서명 키가 하나라도 있는가(그러면 첫 키가 아니다). 판단은 root 부품이 한다.
+    여기서는 앱에 미리 알려 주려고 본다."""
+    for fn in ("allowed_signers", "revoked_signers"):
+        try:
+            with open(f"{c.ETC}/{fn}", encoding="utf-8") as f:
+                if any(ln.strip() and not ln.lstrip().startswith("#") for ln in f):
+                    return True
+        except OSError:
+            pass
+    return False
 
 
 def key_allowed(key):
@@ -491,6 +523,20 @@ class H(BaseHTTPRequestHandler):
         mac = self.device_mac(name, acc[name], int(m.group(2)))
         return bool(mac) and hmac.compare_digest(mac, m.group(3))
 
+    def recheck(self, acc, name, password):
+        """세션을 가진 사람에게 현재 비밀번호를 다시 묻는다. 틀린 시도는 로그인과 같은 표에 센다
+        (훔친 세션으로 비밀번호를 맞혀 보는 길이 되지 않게). 통과하면 True, 아니면 응답을 보내고 False."""
+        keys = (rate_key(self.peer()), f"acct:{name}")
+        if throttled(*keys):
+            self.send(429, {"error": "rate_limited"})
+            return False
+        if accounts.check_password(acc, name, password):
+            return True
+        note_fail(*keys)
+        time.sleep(1)
+        self.send(403, {"error": "invalid_credentials"})
+        return False
+
     def login(self, acc, b, trusted=False):
         """계정 확인. OTP 는 켠 계정에만 묻는다. 통과하면 (계정 이름, OTP 를 확인했는지), 아니면 응답을 보내고 None."""
         ip = self.peer()
@@ -713,7 +759,8 @@ class H(BaseHTTPRequestHandler):
             # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
             if not key_allowed(m.group(2)):
                 first = not any_signer() and accounts.role_of(acc.get(got[0])) == "admin"    # 첫 키는 승인 없이 등록된다
-                if not first and accounts.signer_wait(got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"]):
+                if (not first and accounts.signer_wait(got[1], acc.get(got[0]) or {}, accounts.settings(c.ETC)["signer_requires"])) \
+                        or name_taken(text("name")):
                     res["approval"] = "pending"
                 # 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀐다(앱이 미리 알린다).
                 if any(d == text("name") for d, _ in tokens().values()):
@@ -732,10 +779,19 @@ class H(BaseHTTPRequestHandler):
             with _lock:
                 for k in [k for k, v in _sessions.items() if v[0] <= now]:
                     del _sessions[k]
+                # 한 계정은 표의 일부만 쓴다. 같은 계정의 오래된 세션부터 비워, 한 계정이 로그인을 되풀이해
+                # 다른 사람의 세션을 밀어내지 못하게 한다.
+                mine = [k for k, v in _sessions.items() if v[1] == got[0]]
+                while mine and (len(mine) >= per_account() or len(_sessions) >= LIMITS["sessions"]):
+                    del _sessions[mine.pop(0)]
                 while len(_sessions) >= LIMITS["sessions"]:
                     del _sessions[next(iter(_sessions))]
                 _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0], got[1])
-            if not setup:
+                refresh = (not setup and now - _last_refresh[0] >= REFRESH_GAP
+                           and accounts.role_of(acc.get(got[0])) == "admin")     # 목록은 admin 만 본다
+                if refresh:
+                    _last_refresh[0] = now
+            if refresh:
                 try:                               # 저장소 목록을 새로 받아 두게 한다(실패해도 로그인은 된다)
                     drop({"action": "repos_refresh", "ip": ip, "account": got[0], "at": at})
                 except OSError:
@@ -794,16 +850,15 @@ class H(BaseHTTPRequestHandler):
                 return {"payload": a["payload"], "signature": a["signature"]}
             return None
         text = lambda k: b.get(k) if isinstance(b.get(k), str) else ""    # noqa: E731
-        req = {"action": "manage", "account": who[0], "ip": self.peer(),
+        req = {"action": "manage", "account": who[0], "ip": self.peer(), "otp": who[1],
                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
         def pw(value):
             return accounts.hash_password(value) if 10 <= len(value) <= 200 else None
 
         if path == "/manage/password":                # 자기 비밀번호: 역할과 무관하게 누구나
-            if not accounts.check_password(acc, who[0], text("current")):
-                time.sleep(1)
-                return self.send(403, {"error": "invalid_credentials"})
+            if not self.recheck(acc, who[0], text("current")):
+                return
             rec = pw(text("new"))
             if not rec:
                 return self.send(400, {"error": "weak_password"})
@@ -814,9 +869,8 @@ class H(BaseHTTPRequestHandler):
                 # 이미 켠 계정은 OTP 로 로그인한 세션에서만 새것으로 바꾼다
                 if (acc.get(who[0]) or {}).get("otp") and not who[1]:
                     return self.send(403, {"error": "otp_setup_required"})
-                if not accounts.check_password(acc, who[0], text("current")):
-                    time.sleep(1)
-                    return self.send(403, {"error": "invalid_credentials"})
+                if not self.recheck(acc, who[0], text("current")):
+                    return
                 secret = accounts.new_secret()
                 with _lock:
                     for k in [k for k, v in _otp_setup.items() if v[0] <= now]:
@@ -845,8 +899,10 @@ class H(BaseHTTPRequestHandler):
             op, name = text("op"), text("name")
             if op not in ("add", "role", "passwd", "clear_otp", "remove", "repos") or not accounts.NAME_RE.match(name):
                 return self.send(400, {"error": "invalid_name" if op else "bad_request"})
-            if name == who[0] and op in ("role", "remove"):
-                return self.send(400, {"error": "self"})      # 자기 역할을 내리거나 자신을 지워 잠기는 일을 막는다
+            if name == who[0] and op in ("role", "remove", "passwd", "clear_otp"):
+                # 자기 역할을 내리거나 자신을 지워 잠기는 일을 막는다. 자기 비밀번호·OTP 는 현재 비밀번호를
+                # 확인하는 /manage/password, /manage/otp 로만 바꾼다(훔친 세션으로 계정을 아주 가져가지 못하게).
+                return self.send(400, {"error": "self"})
             req.update(op=op, name=name)
             if op in ("add", "role"):
                 if text("role") not in accounts.ROLES:
@@ -858,6 +914,11 @@ class H(BaseHTTPRequestHandler):
                         isinstance(x, str) and REPO_RE.match(x) for x in rp)):
                     return self.send(400, {"error": "invalid_repo"})
                 req["repos"] = rp
+            if op in ("passwd", "clear_otp") and reset_needs_signature(name, acc):
+                # 다른 admin 이나 배포 승인자의 비밀번호·OTP 를 바꾸면 그 사람으로 로그인해 그 사람의 일을 할 수 있다
+                req["approval"] = approval()
+                if not req["approval"]:
+                    return self.send(400, {"error": "signature_required"})
             if op in ("add", "passwd"):
                 rec = pw(text("password"))
                 if not rec:
@@ -977,6 +1038,13 @@ class H(BaseHTTPRequestHandler):
 
         if path == "/status":
             st = read_json("status.json")
+            if st and not self.full:
+                # 서버 관리에 쓰는 값은 admin 에게만: 막은 주소, 조회 토큰 상태, 백업, 업데이트, 저장소 소유자
+                for k in ("github", "backups", "remote_stacks"):
+                    st.pop(k, None)
+                if isinstance(st.get("host"), dict):
+                    for k in ("ssh_banned", "updates"):
+                        st["host"].pop(k, None)
             if st and self.seen is not None:
                 st["stacks"] = [x for x in st.get("stacks", []) if x.get("name") in self.seen]
                 if isinstance(st.get("containers"), dict):
@@ -997,6 +1065,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, {"error": "not_found"})
 
         if path == "/repos":
+            if not self.full:                  # 스택을 더하는 화면에서만 쓴다(admin)
+                return self.send(403, {"error": "forbidden"})
             data = read_json("repos.json") or {"fetched_at": None, "owner": None,
                                                "error": "not_ready", "repos": []}
             st = read_json("status.json") or {}
@@ -1011,7 +1081,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, data)
 
         if path == "/signers":
-            return self.send(200, read_json("signers.json") or {"signers": []})
+            data = read_json("signers.json") or {"signers": []}
+            if not self.full:                  # 기다리는 키를 보낸 주소와 계정은 admin 에게만
+                data["pending"] = [{k: v for k, v in p.items() if k not in ("ip", "account")}
+                                   for p in data.get("pending") or [] if isinstance(p, dict)]
+            return self.send(200, data)
 
         if path == "/events":
             return self.events(q)

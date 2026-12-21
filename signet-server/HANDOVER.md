@@ -22,78 +22,55 @@ Windows 개발 PC에서 저장소를 읽고 쓴 계획이다. 받는 쪽은 **Li
 
 혼자 쓰는 서버가 설정을 건드리지 않고 올렸을 때 0.9.0과 똑같이 동작해야 한다. 이것이 모든 단계의 통과 기준이다.
 
-## 0-A. 과한 동작 점검 (2026-12-21, 0.13.0 뒤) — 다음에 고칠 것
+## 0-A. 과한 동작 점검 (2026-12-21, 0.13.0 뒤) — 고친 것
 
-사용자가 "모든 동작에서 과한 부분이 있나" 확인을 요청해서, 원격 요청, 서버 부품의 권한, 앱·명령줄 도구를 나눠 읽었다. **아직 아무것도 고치지 않았다.** 줄 번호는 커밋 `c4e192a` 기준이다. "확인함"은 코드에서 다시 읽어 맞는 것을 본 것이고, 나머지는 검토에서 나온 것이라 손대기 전에 다시 읽는다. 앱과 명령줄 도구에서 나온 것(창 없이 한 서명 알림, git 설정 되돌리기, 명령줄 도구의 토큰 위치 등)은 같은 날 PC 에서 고쳤다([../signet-client/HANDOVER.md](../signet-client/HANDOVER.md) 0-B 절). 여기에는 서버 것만 남긴다.
+사용자가 "모든 동작에서 과한 부분이 있나" 확인을 요청해서, 원격 요청, 서버 부품의 권한, 앱·명령줄 도구를 나눠 읽었다. 앱과 명령줄 도구에서 나온 것은 같은 날 PC 에서 고쳤다([../signet-client/HANDOVER.md](../signet-client/HANDOVER.md) 0-B 절). 서버 것은 같은 날 `v0.13-followups` 브랜치에서 아래처럼 고쳤다(0.13.0 에 들어간다, `UPGRADING.md` 0.13.0 절). 처음 찾은 내용은 커밋 `d0e811b` 의 이 절에 있다.
 
-README 의 "창구 프로세스가 뚫리거나 관리자 계정의 비밀번호와 OTP가 새도 이 셋은 되지 않습니다"와 2.1 절의 약속을 깨는 것이 셋(A1~A3) 있다. 이것부터 고친다.
+### 심각 (README 의 "창구가 뚫리거나 관리자 계정이 새도 서명 없이는 안 된다"를 깨던 것)
 
-### 심각
-
-**A1. 정책 검사와 실제 `up` 사이에 compose 가 바뀔 수 있다 — 컨테이너에서 호스트 root 로 (확인함)**
-- `deploy.py` `run_stack`: 파일 동기화 → `policy_check`(배포 폴더의 compose 를 `docker compose config` 로 읽어 검사) → `run_script`. `templates/compose.sh` 는 같은 폴더의 `compose.yaml` 과 `.env` 를 **다시 읽어** `build`, `up` 한다. 그 사이가 빌드 시간만큼 열린다.
-- `policy.py` `violations`/`host_path`: 배포 폴더 안의 바인드는 기본으로 허락한다(`.:/app` 을 rw 로).
-- `perm_problem` 은 compose 파일의 주인이 root 면 받아들이므로, root 로 도는 컨테이너가 고쳐 쓴 파일도 통과한다.
-- 시나리오: 배포 폴더를 rw 로 물고 있는 컨테이너가 뚫렸다. 다음 배포의 빌드 중에 `compose.yaml` 에 `privileged: true` 나 `/:/host` 를 넣는다. 검사받지 않은 설정이 root 로 올라간다.
-- 고칠 방향: 검사한 `docker compose config` 출력을 root 만 읽는 파일(`deploy-home/<스택>.compose.yaml`, 600)에 두고, `compose.sh` 가 `docker compose -f <그 파일> --project-directory "$DEPLOY_DIR"` 로 build/up/run 한다. `.env` 보간도 이미 풀린 결과를 쓰게 된다. `config` 출력이 원본과 다르게 동작하는 곳(상대 경로, `build.context`, `env_file`, 프로필)을 시험으로 확인한다. 함께, 배포 폴더 자체나 compose·`.env`·override 파일을 덮는 rw 바인드를 기본으로 막는 것도 검토한다.
-
-**A2. GitHub 토큰 교체가 서명 없는 저장소 소유자 추가가 된다 (확인함)**
-- `serve.py` `/manage/github` `op=token` 은 admin 세션만 본다. `enroll.py` `gh_token` 분기가 그대로 `gh-token` 에 쓴다.
-- `common.owners()` 는 늘 토큰 주인(`gh_owner`)을 넣고, `gh_owner` 는 토큰 파일이 바뀌면 다시 조회한다. `stacks.add` 는 그 소유자의 저장소를 받는다.
-- 결과는 서명 승인이 필요한 `owner_add` 와 같다.
-- 고칠 방향: 토큰 주인이 지금과 다르면(또는 아직 없으면 제외하고) `owner_add` 와 같은 서명 승인(`approval`)을 받는다. 주인이 같은 토큰으로 바꾸는 것(만료 갱신)은 지금처럼 둔다. 바꾼 뒤 주인을 조회해 비교해야 하므로, 새 토큰으로 `user` 를 먼저 조회하고 다르면 쓰지 않고 거절한다.
-
-**A3. 키를 모두 지우면 "첫 키" 길이 다시 열린다 (확인함)**
-- `/manage/signers/remove`(`enroll.py` `signer_remove` → `remove_signer`)는 서명 없이 된다.
-- `apply()` 의 `first`: 허용된 키도 기다리는 키도 없고 admin 이 보낸 요청이면 승인 없이 넣는다. 폐기 목록(`REVOKED`)은 보지 않는다. 이름도 자유라 폐기한 이름을 다시 써서 스택의 `signers` 제한을 통과한다.
-- A2 와 이으면 관리자 비밀번호+OTP(또는 뚫린 창구가 꾸민 요청 파일)만으로 공격자 저장소를 서명 배포한다. 시끄럽지만(critical 사건, 기존 키가 사라짐) 약속과 어긋난다.
-- 고칠 방향: 폐기한 키가 하나라도 있으면 첫 키 길을 닫는다(서버에서 `add-signer` 로만 넣는다). 또는 마지막 키를 지우는 원격 요청에 서명을 받는다. 앞쪽이 단순하다.
+| # | 무엇이었나 | 어떻게 고쳤나 |
+|---|---|---|
+| A1 | 정책 검사와 `up` 사이에 배포 폴더의 compose·`.env` 가 바뀌면 검사받지 않은 설정이 root 로 올라갔다 | `deploy.policy_check` 가 검사한 `docker compose config --format json` 출력 원문을 `deploy-home/<스택>.compose.json`(600, O_NOFOLLOW, tmp+replace)에 둔다. 검사 시작 때 지우고 통과했을 때만 쓴다. `compose.sh` 는 `SIGNET_COMPOSE_FILE` 이 없으면 시작하지 않고, `docker()` 래퍼가 `COMPOSE_FILE` 로 그 파일만 읽게 한다(build, run, up, exec, ps 모두). 실패 뒤 되돌리기(`deploy.docker("compose", …)`)도 같다. 서버에서 실제 compose 로 확인함: 출력을 다시 `config` 하면 한 글자도 다르지 않고(프로젝트 이름, 프로필, `$$`, 절대 경로 유지), 이 파일로 `up` 해도 컨테이너를 다시 만들지 않으며, `.env` 를 바꿔도 검사한 값이 쓰인다. **남은 것**: 배포 폴더·compose·`.env` 를 덮는 rw 바인드를 기본으로 막는 것은 하지 않았다(이제 그것으로 다음 배포의 설정을 바꿀 수는 없다. 다음 배포의 정책 검사가 다시 본다) |
+| A2 | 토큰 교체(`/manage/github op=token`, 서명 없음)가 서명 없는 소유자 추가였다 | root 의 enroll 은 네트워크가 없어(PrivateNetwork) 바꾸기 전에 주인을 조회할 수 없다. 그래서 "믿는 주인"을 따로 둔다: `gh-owner` 에 `trusted <이름>` 줄. 처음 조회한 주인을 믿고, 다른 주인이 되면 `common.trusted_gh_owner()` 가 None 을 돌려 `owners()`·`repos` 에서 빠지며 `gh_token_owner_changed`(critical) 사건. 믿으려면 서명한 `owner_add` 나 서버에서 `gh-owner` 삭제. 예전 한 줄 파일은 그 주인을 믿는다 |
+| A3 | 키를 모두 지우면 첫 키 길(승인 없음)이 다시 열렸다 | `enroll.apply` 의 `first` 가 폐기 목록(`REVOKED`)도 비어 있어야 참. 창구의 `any_signer()` 도 같이 본다. 키를 모두 지운 서버는 `signet add-signer` 로 넣는다 |
 
 ### 중간
 
-**B1. admin 이 다른 계정(자기 포함)의 비밀번호를 바꾸고 OTP 를 지운다 (확인함)**
-- `serve.py` `/manage/accounts`: 자기 계정에 막는 것은 `role`, `remove` 뿐이다. `passwd`, `clear_otp` 는 누구에게나 된다. root(`enroll.py`)도 더 보지 않는다.
-- 시나리오 1: `approvers=["bob"]` 인 스택. admin alice 는 승인할 수 없지만(`common.can_approve`), bob 의 비밀번호를 바꾸고 OTP 를 지워 bob 으로 로그인해 승인한다.
-- 시나리오 2: 훔친 10분짜리 admin 세션으로 `/manage/accounts` 에서 자기 비밀번호를 바꾸고 OTP 를 지운다. `/manage/password` 의 현재 비밀번호 확인을 건너뛰고 영구히 가로챈다.
-- 고칠 방향: 자기 계정의 `passwd`/`clear_otp` 는 `/manage/accounts` 에서 막는다(자기 것은 `/manage/password`, `/manage/otp`). 어느 스택의 `approvers` 에 든 계정이나 다른 admin 에게 하는 것은 서명 승인을 받는다. 양쪽(serve, enroll)에서 본다.
+| # | 무엇이었나 | 어떻게 고쳤나 |
+|---|---|---|
+| B1 | admin 이 `/manage/accounts` 로 자기/남의 `passwd`·`clear_otp` | 창구: 자기 계정의 `passwd`·`clear_otp` 는 `400 self`. 대상이 admin 이거나 `status.json` 의 어느 스택 `approval.approvers` 에 있으면 `approval`(action `account_reset`, target 계정 이름) 없으면 `400 signature_required`. root: 자기 `clear_otp` 거절(자기 `passwd` 는 현재 비밀번호를 확인한 `/manage/password` 의 것이라 둔다), 남의 것은 대상이 admin 이거나 설정의 `approvers` 에 있으면 `check_approval` |
+| B2 | `signet-notify` 가 `signet-ops` 그룹으로 계정 파일 등을 읽었다 | 유닛에 `TemporaryFileSystem=/etc/signet:ro /var/lib/signet:ro` 로 덮고 `projects.toml`·`notify-url`·`events.jsonl` 만 `BindReadOnlyPaths`, `notify` 폴더만 `BindPaths`. 같은 설정의 `systemd-run` 으로 서버에서 확인함(계정 파일·토큰·배포 기록 못 읽음, 필요한 셋은 읽음) |
+| B3 | 원격 키 등록이 이름 중복을 막지 않았다 | 이미 허용된 이름이면 `why = "이미 허용된 이름"` 으로 승인 대기. 창구도 `name_taken` 으로 `approval: pending` 을 미리 알린다. 같은 계정이 같은 이름으로 키를 바꾸는 경우도 예외 없이 승인을 받는다 |
 
-**B2. 알림 부품이 계정 비밀을 읽는다 (확인함)**
-- `systemd/signet-notify.service` 가 `SupplementaryGroups=signet-ops` 이다. 이 그룹은 `accounts.json`(TOTP 비밀 원문, 비밀번호 해시, `install.sh` 640 root:signet-ops), `ops-tokens`(해시), `state/` 전부(배포 기록, 비공개 저장소 목록)를 읽는다. 알림 부품은 바깥으로 나가는 네트워크(AF_INET/6, 주소 제한 없음)를 가진다.
-- 알림이 읽어야 하는 것은 `state/events.jsonl`, `projects.toml`, `notify-url` 뿐이다. README 의 "이 계정은 이벤트 기록과 URL 파일만 읽는다"는 지금 사실이 아니다.
-- 고칠 방향: 유닛에 `InaccessiblePaths=-/etc/signet/accounts.json -/etc/signet/ops-tokens -/var/lib/signet/state/deploy-logs …`(필요 없는 것 전부)를 둔다. 더 깔끔하게는 `events.jsonl` 만 읽는 그룹(또는 ACL)을 따로 두고 `SupplementaryGroups` 를 뺀다.
+### 작은 것
 
-**B3. 원격 키 등록이 이름 중복을 막지 않는다**
-- `enroll.py` `apply()`/`_allow()` 는 이름을 보지 않고 줄을 더한다. 서버 명령(`add_signer`)은 중복을 거절한다. 스택별 `signers` 제한은 이름만 본다(`verify.py`).
-- `signer_requires="otp"` 이면 deployer 가 남의 기기 이름으로 자동 등록되어 그 사람의 스택 제한을 통과하고 조회 토큰도 바꾼다. 기본(`approve`)에서는 사람이 막는다(앱이 "이름 중복"을 보여 준다).
-- 고칠 방향: 이미 허용된 이름이면 자동 허용하지 않고 승인 대기로 보낸다. 같은 계정이 같은 이름으로 키를 바꾸는 경우만 예외로 둘지 정한다.
+| # | 어떻게 고쳤나 |
+|---|---|
+| C1 | `GET /signers` 의 `pending[].ip`·`account` 는 admin(또는 계정 없는 옛 토큰)에게만. 계정을 지우면(`enroll.manage op=remove`) `drop_account_tokens` 가 그 계정의 조회 토큰을 없앤다 |
+| C2 | admin 이 아니면 `/status` 에서 `github`, `backups`, `remote_stacks`, `host.ssh_banned`, `host.updates` 를 뺀다 |
+| C3 | 앱 관리 세션은 계정마다 `max(2, sessions // 4)` 개. 같은 계정의 오래된 것부터 밀어낸다. `repos_refresh` 는 admin 로그인에서만, 60초에 한 번 |
+| C4 | `enroll.authorize` 가 `require_otp` 서버에서 요청의 `otp` 가 참인지 본다. 창구는 관리 요청에도 `otp` 를 싣는다 |
+| C5 | `/repos` 는 admin 만(웹 세션은 전처럼 401, 앱 토큰은 403) |
+| C6 | `/manage/password`, `/manage/otp begin` 의 현재 비밀번호 확인을 `recheck` 로 바꿔 로그인과 같은 `_fails` 표에 센다(429) |
+| C7 | `signet-verify` 의 `ReadWritePaths` 를 `intake state pub pending` 으로 |
+| C8 | `signet-verify`·`signet-repos`·`signet-enroll` 에 `CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER`, `RestrictAddressFamilies`(verify·enroll `AF_UNIX`, repos 는 `AF_INET AF_INET6 AF_NETLINK` 도), `RestrictNamespaces`, `LockPersonality`. 설치본을 같은 설정의 `systemd-run` 으로 돌려 확인함 |
+| C9 | `mirror`·`pending` 750, 묶음과 표시 파일 0640. **`accounts/list.json` 은 그대로**(0644): 계정 관리를 맡기는 바깥 화면이 자기 uid 로 읽는 파일이라 그룹을 정하지 않고는 줄일 수 없다. 그 화면을 쓰는 서버가 있는지 보고 정한다 |
+| C10 | `common.read_untrusted`(O_NOFOLLOW·O_NONBLOCK·보통 파일·크기 한도)로 `notify/health.json`(collect, doctor)과 `read_git_head` 를 읽는다 |
+| C11 | 정해진 절차는 `--filter label=com.docker.compose.project=<검사한 설정의 name>`, 나중 정리는 `--filter label=com.docker.compose.project`. `[deploy] prune_images = false` 로 끈다 |
+| C12 | 주소가 없거나 `0.0.0.0`·`::` 인 `ports` 는 `allow.ports`(호스트 포트, `"*"` 는 전부)로 허락해야 한다. 기존 서버에는 바꿔야 할 수 있는 동작이라 `UPGRADING.md` 맨 앞에 적었다. 이 서버의 스택은 모두 주소를 정해 열고 있어 걸리지 않는다 |
+| C13 | `signet-ops` 의 `Wants=docker.service` 를 뺐다(`After=` 는 둔다) |
 
-### 작은 것 (검토에서 나옴, 손대기 전에 다시 읽을 것)
-
-| # | 무엇 | 곳 | 고칠 방향 |
-|---|---|---|---|
-| C1 | `GET /signers` 가 대기 키의 요청 IP·계정을 viewer, 저장소 범위 계정, 지운 계정의 토큰에도 준다 | `enroll.py` 대기 기록, `serve.py` `/signers` | admin 만 `ip`·`account` 를 받게 거른다. 계정을 지울 때 그 계정이 낸 토큰도 폐기한다(`admin.remove_account`). 명세 v0.11 과 README 를 맞춘다 |
-| C2 | `/status` 의 `host.ssh_banned` IP, 토큰 점검, 백업, 업데이트, 소유자가 역할과 상관없이 나간다 | `serve.py` `/status`, `collect.py` | 역할로 거른다(README 의 알림 표와 같은 기준) |
-| C3 | 세션 표(앱 8, 웹 16)가 전체 공용이라 아무 계정이나 로그인을 되풀이해 admin 세션을 밀어낸다. 성공한 로그인은 제한이 없고, 로그인마다 `repos_refresh` 요청이 생긴다 | `serve.py` 세션 발급 | 계정마다 상한을 두고 같은 계정의 가장 오래된 것부터 밀어낸다. `repos_refresh` 는 일정 시간에 한 번 |
-| C4 | OTP 필수 여부를 창구에서만 보고 root 는 역할만 다시 본다 | `serve.py`, `enroll.py` `authorize` | 요청의 `otp` 로 root 도 `require_otp` 를 다시 본다(2.2 절) |
-| C5 | `/repos` 가 토큰을 가진 누구에게나 나간다(스택 추가는 admin 만 한다) | `serve.py` `/repos` | admin 세션만 |
-| C6 | `/manage/password`, `/manage/otp begin` 의 현재 비밀번호 확인이 `sleep(1)` 뿐이고 실패 횟수에 들지 않는다 | `serve.py` | 계정 실패 횟수(`_fails`)에 넣는다 |
-| C7 | `signet-verify.service` 의 `ReadWritePaths=/var/lib/signet` 이 트리 전체다 | 유닛 | `intake state pub pending` 만 |
-| C8 | root 로 도는 타이머·path 유닛(`signet-repos`, `signet-enroll` 등)이 capability 를 다 가진다 | 유닛 | `CapabilityBoundingSet`, `RestrictAddressFamilies`, `RestrictNamespaces` 를 `signet-watch` 처럼. docker 를 부르는 deploy, collect 는 빼고 |
-| C9 | `mirror`, `pending` 이 755, 묶음이 0644 라 로컬 사용자 누구나 비공개 저장소 소스를 읽는다. `accounts/list.json`(이름, 역할, OTP 없는 계정)도 0644 | `install.sh`, `watch.py`, `admin.py` | 750/0640. 읽는 쪽(root)만 남긴다 |
-| C10 | root 가 `signet-notify` 의 폴더에 있는 `health.json` 을 링크·FIFO 확인 없이 읽는다. FIFO 로 바꾸면 collect 가 매번 시간 초과로 멈춘다. `read_git_head` 도 같다 | `collect.py`, `common.read_json`, `common.read_git_head` | `read_commit_file` 처럼 `O_NOFOLLOW|O_NONBLOCK` + 보통 파일 확인 |
-| C11 | `docker image prune -f` 가 signet 밖의 이름 없는 이미지까지 지운다 | `compose.sh`, `deploy.prune_images` | 라벨로 거르거나(`--filter label=…`), 서버 주인이 끌 수 있게 |
-| C12 | 정책이 `ports` 를 기본으로 받는다. 서명된 커밋이 0.0.0.0 의 아무 포트나 연다(docker 포트는 ufw 를 지나친다) | `policy.py` | 선택 설정 `allow.ports` 나 바인드 주소 규칙 |
-| C13 | `signet-ops.service` 의 `Wants=docker.service` 가 창구를 켤 때 docker 를 끌어올린다 | 유닛 | `After=` 만 |
-
-문서 어긋남: README 는 실패 표(4096)가 차면 새 주소를 거부한다고 적었지만 코드는 오래된 것을 지운다. README 의 알림 계정 설명은 B2 를 고치면 맞게 된다.
+문서 어긋남(실패 표 4096)은 README 를 코드에 맞췄다(가득 차면 오래된 주소부터 비운다).
 
 ### 과하지 않았던 곳
 
 스택 작업의 역할 확인(양쪽, root 가 저장소 범위와 `can_approve` 도 다시 본다), 서명 승인 검증(서버 id, 동작·대상, 10분, 1회용 nonce, 폐기 키), `.env`·compose 허용 목록·`OWNER_KEYS` 는 원격으로 닿을 길이 없음, 웹의 CSRF 확인, 요청 크기 4096, ops 유닛 격리, docker 그룹·sudoers 없음, `setpriv --clear-groups`, root 가 미러에서 git 을 돌리지 않음, 함께 배포의 상한과 잠금, 기록 보관 기간.
 
-### 고칠 순서 제안
+### 서버에 올린 뒤 확인할 것
 
-A1 → A3 → A2 → B1 → B2 → B3 → C 표. A1 은 배포 방식이 바뀌므로 실제 서버에서 compose 스택 하나로 확인한다. A2·A3·B1 은 서명 승인이 필요한 일이 늘어나므로 앱의 승인 흐름(`../signet-client/src/app/manage.rs`)도 같이 맞춘다. 고친 것마다 `UPGRADING.md` 에 적는다.
+- compose 스택 하나를 재배포해 기록의 단계가 전과 같고 `deploy-home/<스택>.compose.json` 이 600 으로 남는지.
+- `signet doctor` 문제 없음, `systemctl status signet-notify` 가 성공하는지(알림 주소가 있는 서버), 저장소 목록이 앱에서 보이는지(admin).
+- 앱의 할 일: `account_reset` 승인 붙이기, `/status`·`/signers` 의 빠진 키 다루기, `/repos` 403 처리([../signet-client/HANDOVER.md](../signet-client/HANDOVER.md)).
 
 ## 1. 지금 코드에서 확인한 한계
 

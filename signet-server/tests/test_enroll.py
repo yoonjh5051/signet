@@ -157,6 +157,39 @@ class EnrollTest(unittest.TestCase):
         enroll.apply(dict(self.req, principal="pc2", key=k2, account="boss", otp=True, token_sha256="b" * 64))
         self.assertEqual([p["principal"] for p in enroll.pending()], ["pc2"])
 
+    def test_no_first_key_after_revoking(self):
+        """한 번이라도 키를 폐기한 서버는 첫 키 길을 닫는다(키를 모두 지워 승인 없이 넣는 길을 막는다)."""
+        with open(f"{self.d}/projects.toml", "w") as f:
+            f.write('[accounts]\nsigner_requires = "approve"\n')
+        accounts.save({"boss": {"pw": {}, "role": "admin"}})
+        enroll.apply(dict(self.req, account="boss", otp=False))
+        self.assertIn(self.req["key"], open(enroll.ALLOWED).read())        # 첫 키
+        enroll.remove_signer("pc1")                                        # 모두 지웠다
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        k2 = open(f"{self.d}/k2.pub").read().split()[1]
+        enroll.apply(dict(self.req, principal="pc1", key=k2, account="boss", otp=True, token_sha256="b" * 64))
+        self.assertEqual([p["principal"] for p in enroll.pending()], ["pc1"])     # 기다린다
+        self.assertNotIn(k2, open(enroll.ALLOWED).read())
+        self.assertIn("넣었습니다", enroll.add_signer("pc2", f"{self.d}/k2.pub"))   # 서버에서는 넣는다
+
+    def test_taken_name_waits(self):
+        """이미 허용된 이름으로 온 새 키는 OTP 를 확인했어도 바로 허락하지 않는다(스택의 signers 는 이름만 본다)."""
+        enroll.apply(self.req)                                             # signer_requires = "otp": 바로 허락
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        k2 = open(f"{self.d}/k2.pub").read().split()[1]
+        enroll.apply(dict(self.req, key=k2, token_sha256="b" * 64))       # 같은 이름, 다른 키
+        self.assertNotIn(k2, open(enroll.ALLOWED).read())
+        self.assertEqual([p["principal"] for p in enroll.pending()], ["pc1"])
+        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + " pc1\n")  # 그 기기의 조회 토큰도 그대로다
+        enroll.apply(dict(self.req, principal="pc2", key=k2, token_sha256="c" * 64))     # 다른 이름이면 전처럼
+        self.assertIn(k2, open(enroll.ALLOWED).read())
+
+    def test_removed_account_loses_device_tokens(self):
+        open(enroll.TOKENS, "w").write("a" * 64 + " pc1 dan\n" + "b" * 64 + " pc2 amy\n" + "c" * 64 + " pc3\n")
+        self.assertEqual(enroll.drop_account_tokens("dan"), ["pc1"])
+        self.assertEqual(open(enroll.TOKENS).read(), "b" * 64 + " pc2 amy\n" + "c" * 64 + " pc3\n")
+        self.assertEqual(enroll.drop_account_tokens("nobody"), [])
+
     def test_add_signer_command(self):
         """signet add-signer: 서버에서 공개 키를 바로 넣는다. 줄로도, .pub 파일로도 받는다."""
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)

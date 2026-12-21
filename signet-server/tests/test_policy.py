@@ -70,6 +70,18 @@ class PolicyTest(unittest.TestCase):
                          secrets={"key": {"file": f"{self.dd}/secret.txt"}}, allow={"binds": ["/srv/db"]})
         self.assertEqual(got, [])
 
+    def test_ports_on_all_addresses(self):
+        """모든 주소에 여는 포트는 allow.ports 로 허락해야 한다. 주소를 정한 포트는 받는다."""
+        svc = {"web": {"image": "x", "ports": [{"target": 80, "published": "8080", "protocol": "tcp"},
+                                              {"target": 5432, "published": "5432", "host_ip": "127.0.0.1"},
+                                              {"target": 53, "published": "53", "host_ip": "::"}]}}
+        got = self.check(svc)
+        self.assertEqual(len(got), 2, got)
+        self.assertTrue(all("allow.ports" in x for x in got))
+        self.assertEqual(policy.suggest(got), {"ports": ["8080", "53"]})
+        self.assertEqual(self.check(svc, {"ports": [8080, "53"]}), [])
+        self.assertEqual(self.check(svc, {"ports": ["*"]}), [])
+
     def test_allow_list(self):
         svc = {"x": {"privileged": True, "pid": "host", "cap_add": ["NET_ADMIN", "CAP_NET_RAW"],
                      "devices": [{"source": "/dev/dri/card0"}], "security_opt": ["apparmor:unconfined"],

@@ -49,10 +49,14 @@ SCRIPT_TIMEOUT = 40 * 60
 PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로그(root 만 읽는다). 창구로 나가지 않는다
 ROLLBACK_WAIT = 180
 # 서버 설정에서 읽어 두는 값. main()·manual() 이 채운다.
-OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1}
+OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1,
+        "prune_images": True}
+PRUNE_LABEL = "com.docker.compose.project"     # compose 가 빌드한 이미지에 붙는 라벨. 이것이 붙은 것만 정리한다
+PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 ROUND_SEC = 30          # 함께 돌릴 때: 긴 배포가 도는 동안 다른 스택을 다시 살피는 간격(타이머의 주기와 같다)
 SPAWN_WINDOW = 3600     # 함께 돌릴 때: 이만큼 지나면 새 일을 시작하지 않고, 돌던 것이 끝나면 물러난다(다음 주기가 잇는다)
 ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
+RAW = "\0raw"                  # compose_config 가 검사한 설정의 원문을 실어 보내는 열쇠(검사 전에 뺀다)
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
@@ -389,6 +393,11 @@ def script_env(name, st, tip=""):
     return {**compose_env(), "DEPLOY_DIR": st["deploy_dir"], "SIGNET_STACK": name, "SIGNET_COMMIT": tip}
 
 
+def checked_path(name):
+    """정책 검사를 통과한 compose 설정을 두는 곳(root 600). 배포 절차와 되돌리기는 이 파일로만 올린다."""
+    return f"{HOME}/{name}.compose.json"
+
+
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
@@ -404,6 +413,7 @@ def compose_config(name, st):
         return None, "docker compose config 의 결과를 읽지 못함"
     if not isinstance(cfg, dict) or not isinstance(cfg.get("services"), dict):
         return None, "docker compose config 의 결과를 읽지 못함"
+    raw_text = out
     # env_file 은 위 결과에서 값으로 풀려 사라진다. 어느 파일을 읽는지는 한 번 더 물어야 보인다.
     rc, out, _ = c.run(cmd + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
     try:
@@ -416,6 +426,7 @@ def compose_config(name, st):
                 cfg["services"][n]["env_file"] = svc["env_file"]
     else:                               # 이 옵션을 모르는 옛 compose
         cfg[ENV_FILE_UNSEEN] = True
+    cfg[RAW] = raw_text
     return cfg, None
 
 
@@ -424,10 +435,12 @@ def policy_check(name, st, log, dp=None):
 
     dp: 저장소의 [deploy]. 거기 적은 서비스는 검사한 설정 안에 있는 것이어야 한다.
     """
+    drop_checked(name)                  # 검사하지 않은 설정이 남아 쓰이지 않게, 통과했을 때만 새로 둔다
     cfg, err = compose_config(name, st)
     if cfg is None:
         log.w(f"compose 설정 오류: {err}")
         return "compose 설정 오류"
+    raw = cfg.pop(RAW, None)
     if cfg.pop(ENV_FILE_UNSEEN, None):
         log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
     bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st))
@@ -440,12 +453,48 @@ def policy_check(name, st, log, dp=None):
     if bad:
         log.w(f"  서버의 projects.toml [stacks.{name}.allow] 에 적은 것만 통과한다")
         return f"허락되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
+    keep_checked(name, raw if raw is not None else json.dumps(cfg))
     log.w("통과")
     return None
 
 
+def keep_checked(name, text):
+    """검사한 설정을 그대로 적어 둔다. 배포 폴더의 compose 파일과 .env 는 검사 뒤에도 바뀔 수 있다
+    (배포 폴더를 물고 있는 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
+    값(.env, env_file)은 이미 풀려 있고 경로는 절대 경로다."""
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    path = checked_path(name)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def checked_project(name):
+    """검사한 설정의 compose 프로젝트 이름. 읽지 못하거나 모양이 다르면 None."""
+    try:
+        with open(checked_path(name), encoding="utf-8") as f:
+            v = json.load(f).get("name")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) and PROJECT_RE.match(v) else None
+
+
+def drop_checked(name):
+    try:
+        os.unlink(checked_path(name))
+    except FileNotFoundError:
+        pass
+
+
 def docker(name, st, *args, timeout=120):
-    return c.run(["docker", *args], cwd=st["deploy_dir"], env=compose_env(), timeout=timeout)
+    env = compose_env()
+    if args[:1] == ("compose",):        # 검사한 설정으로만 올린다(정해진 절차의 스택)
+        if not os.path.isfile(checked_path(name)):
+            return 1, "", "검사한 compose 설정이 없음"
+        env["COMPOSE_FILE"] = checked_path(name)
+    return c.run(["docker", *args], cwd=st["deploy_dir"], env=env, timeout=timeout)
 
 
 def snapshot_containers(name, st, log):
@@ -500,8 +549,14 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(body)
         extra = {"SIGNET_OPTIONAL": " ".join(dp["optional"]),
-                 "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"])}
-        if OPTS["parallel"] > 1:            # 다른 스택이 빌드하는 중일 수 있다. 정리는 나중에 한 번(prune_images)
+                 "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"]),
+                 "SIGNET_COMPOSE_FILE": checked_path(name)}
+        project_name = checked_project(name)
+        if project_name:                   # 끝날 때 이 프로젝트가 빌드한 이름 없는 이미지만 정리한다
+            extra["SIGNET_PRUNE_FILTER"] = f"label={PRUNE_LABEL}={project_name}"
+        if not OPTS["prune_images"] or not project_name:
+            extra["SIGNET_PRUNE_LATER"] = "1"
+        if OPTS["prune_images"] and OPTS["parallel"] > 1:   # 다른 스택이 빌드하는 중일 수 있다. 정리는 나중에 한 번
             extra["SIGNET_PRUNE_LATER"] = "1"
             want_prune()
     elif dp and (dp["before"] or dp["after"] or dp["optional"]):
@@ -848,6 +903,7 @@ def load_opts(cfg):
     ret = cfg.get("retention") if isinstance(cfg.get("retention"), dict) else {}
     dep = cfg.get("deploy") if isinstance(cfg.get("deploy"), dict) else {}
     OPTS["expose_container_logs"] = ops.get("expose_container_logs") is True
+    OPTS["prune_images"] = dep.get("prune_images") is not False
     par = dep.get("parallel")
     OPTS["parallel"] = par if isinstance(par, int) and not isinstance(par, bool) and 1 <= par <= 8 else 1
     for k, lo, hi in (("deploy_logs_days", 1, 3650), ("deploys_keep", 20, 100000)):
@@ -1016,7 +1072,8 @@ def prune_images(cfg):
             os.unlink(prune_flag())
         except OSError:
             pass
-        rc, _, err = c.run(["docker", "image", "prune", "-f"], env=compose_env(), timeout=600)
+        rc, _, err = c.run(["docker", "image", "prune", "-f", "--filter", f"label={PRUNE_LABEL}"],
+                           env=compose_env(), timeout=600)
         if rc != 0:
             print(f"이미지 정리: {err.strip()[:300]}", file=sys.stderr)
     return True
