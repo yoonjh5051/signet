@@ -79,7 +79,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         let deployed = short_hash(h.deployed.as_deref().unwrap_or(""));
         match h.accepted_by.as_deref().filter(|b| !b.is_empty()) {
             Some(by) => {
-                y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &format!("이력 이어 받기 승인됨 · {by} · 다음 배포 주기에 배포합니다"));
+                y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &format!("{by} 키로 이력 이어 받기를 승인했습니다. 다음 배포 주기에 배포합니다."));
             }
             None => {
                 y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, &format!("이력이 바뀌었습니다. 마지막 커밋이 배포본 {deployed}에서 이어지지 않아 배포하지 않았습니다. 직접 이력을 바꾼 것이 아니면 저장소부터 살펴보세요."));
@@ -147,7 +147,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
     }
     // GitHub 병합 커밋 (v0.14). 서명은 합친 커밋(head)의 것이다.
     if s.signature.is_merge() {
-        sig.push(f("확인 방식", "GitHub 병합 · 서버가 다시 계산한 병합과 같음".to_string()).wrap());
+        sig.push(f("확인 방식", "GitHub 병합 커밋입니다. 서버가 다시 계산한 병합과 같습니다.".to_string()).wrap());
         if let Some(head) = s.signature.merge.as_ref().and_then(|m| m.head.clone()) {
             sig.push(f("합친 커밋", head).mono().copy());
         }
