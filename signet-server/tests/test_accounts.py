@@ -36,6 +36,8 @@ class AccountsTest(unittest.TestCase):
         serve._sessions.clear(), serve._fails.clear(), serve._otp_used.clear()
         serve._otp_fails.clear(), serve._reported.clear()
         serve._last_refresh[0] = 0.0
+        self.addCleanup(setattr, a, "ADMIN_OTP", True)
+        a.ADMIN_OTP = False                              # 아래 시험 대부분은 OTP 없는 admin 을 쓴다(규칙 자체는 test_admin_needs_otp)
         self.addCleanup(setattr, enroll, "NOISE_MAX", enroll.NOISE_MAX)
         enroll.NOISE_MAX = 10 ** 6                       # 거부를 여럿 일으키는 시험이 사건 상한에 걸리지 않게
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.H)
@@ -1213,6 +1215,43 @@ class AccountsTest(unittest.TestCase):
         self.assertGreater(len(found), 40)
         self.assertEqual(sorted(found - set(a.EVENT_ROLE) - admin_only), [])
         self.assertEqual(sorted(set(a.EVENT_ROLE) & admin_only), [])
+
+    def test_admin_needs_otp(self):
+        """admin 계정은 서버 설정과 상관없이 OTP 를 확인한 세션에서만 일한다. 다른 역할은 서버 설정을 따른다."""
+        a.ADMIN_OTP = True
+        enroll.ENROLL = f"{self.d}/enroll"
+        admin.add_account("boss", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        # OTP 를 켜지 않은 admin: 로그인은 되지만 OTP 켜기와 자기 비밀번호만 된다
+        code, res = self.post("/session", {"username": "boss", "password": PW})
+        self.assertEqual((code, res.get("otp_setup_required")), (200, True), res)
+        bt = res["session"]
+        self.assertEqual(self.app_get("/manage/me", bt).json["otp_required"], True)
+        self.assertEqual(self.app_get("/manage/accounts", bt).json, {"error": "otp_setup_required"})
+        self.assertEqual(self.post("/manage/accounts", {"op": "remove", "name": "dan"}, auth=bt)[1], {"error": "otp_setup_required"})
+        self.assertEqual(self.post("/stacks/redeploy", {"stack": "shop"}, auth=bt)[1], {"error": "otp_setup_required"})
+        self.assertEqual(self.post("/manage/otp", {"op": "begin", "current": PW}, auth=bt)[0], 200)
+        self.assertEqual(self.post("/signers", {"username": "boss", "password": PW, "name": "pc", "public_key": KEY})[1],
+                         {"error": "otp_setup_required"})
+        # deployer 는 서버 설정(꺼짐)을 따른다
+        code, res = self.post("/session", {"username": "dan", "password": PW})
+        self.assertIs(res["otp_setup_required"], False)
+        self.assertEqual(self.app_get("/manage/me", res["session"]).json["otp_required"], False)
+        # OTP 를 켠 admin 이 코드로 로그인하면 된다
+        sec = a.new_secret()
+        admin.set_otp("boss", code=self.code(sec, -1), secret=sec)
+        bt = self.sess("boss", self.code(sec))
+        self.assertEqual(self.app_get("/manage/accounts", bt).status, 200)
+        self.assertEqual(self.app_get("/manage/settings", bt).json["require_otp"], False)   # 서버 설정은 그대로 보인다
+        # root 부품도 다시 본다: 창구를 건너뛴 admin 의 요청에 OTP 확인 표시가 없으면 받지 않는다
+        self.dropped()
+        self.raw({"op": "role", "name": "dan", "role": "viewer", "account": "boss"})
+        enroll.main()
+        self.assertEqual(a.role_of(a.load()["dan"]), "deployer")
+        self.assertIn("관리 계정은 OTP가 필수", open(c.EVENTS).read())
+        self.raw({"op": "role", "name": "dan", "role": "viewer", "account": "boss", "otp": True})
+        enroll.main()
+        self.assertEqual(a.role_of(a.load()["dan"]), "viewer")
 
     def test_rejections_are_capped(self):
         """거부가 쏟아지면 10분에 NOISE_MAX 건까지만 사건으로 남기고, 넘을 때 긴급 사건을 한 번 낸다."""

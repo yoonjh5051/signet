@@ -365,7 +365,7 @@ Bearer 토큰 없이 부른다. OTP 는 선택이다. 계정에 OTP 가 켜져 �
 | 401 | `otp_invalid` / `invalid_credentials` | 5절과 같다 |
 | 429, 404, 500 | 5절과 같다 | |
 
-OTP 필수인 서버에서 OTP 가 없는 계정도 로그인은 된다. 그때 200 본문에 `"otp_setup_required": true` 가 붙고(그 밖에는 `false`), 그 세션은 자기 OTP 켜기·비밀번호 바꾸기·`GET /manage/me` 만 된다(6.14). 스택 요청과 나머지 관리는 `403 otp_setup_required` 다. 앱은 관리 화면이면 내 계정의 OTP 켜기로 이끌고, 스택 요청 창이면 세션을 끝내고 OTP 를 켜라고 알린다. OTP 를 켠 뒤에는 코드를 넣어 다시 로그인한다(그 전의 세션은 그대로 OTP 없는 세션이다). v0.12 이전 서버는 이 경우 `403 otp_setup_required` 로 거절했다.
+OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계정이면(v0.13), OTP 가 없는 계정도 로그인은 된다. 그때 200 본문에 `"otp_setup_required": true` 가 붙고(그 밖에는 `false`), 그 세션은 자기 OTP 켜기·비밀번호 바꾸기·`GET /manage/me` 만 된다(6.14). 스택 요청과 나머지 관리는 `403 otp_setup_required` 다. 앱은 관리 화면이면 내 계정의 OTP 켜기로 이끌고, 스택 요청 창이면 세션을 끝내고 OTP 를 켜라고 알린다. OTP 를 켠 뒤에는 코드를 넣어 다시 로그인한다(그 전의 세션은 그대로 OTP 없는 세션이다). v0.12 이전 서버는 이 경우 `403 otp_setup_required` 로 거절했다.
 
 로그인하면 서버가 저장소 목록을 새로 받아 온다(몇 초). `POST /session/end` (`Authorization: Bearer sgs_…`) 로 세션을 바로 끝낼 수 있다. 창을 닫을 때 부른다.
 
@@ -579,7 +579,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
   - `POST /manage/settings` `{"key": "require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.** `signer_approval` 은 `true` 면 `202`(바뀌는 것 없음), `false` 면 `400 fixed`(v0.13).
   - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
   - `POST /manage/signers/remove` `{"name"}`
-- OTP 필수인 서버에서 OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 그런 계정의 `POST /session` 은 이 세션을 내주며 응답에 `"otp_setup_required": true` 를 붙인다(6.1). 앱은 그때 내 계정 탭만 열어 OTP 를 켜게 한다.
+- OTP 필수인 서버에서, 그리고 `admin` 계정은 늘(v0.13), OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 그런 계정의 `POST /session` 은 이 세션을 내주며 응답에 `"otp_setup_required": true` 를 붙인다(6.1). 앱은 그때 내 계정 탭만 열어 OTP 를 켜게 한다.
 
 **서명한 승인(`approval`)**: 믿는 범위를 넓히거나 무언가를 내주는 일에 붙인다. 계정과 OTP 만으로는 되지 않는다.
 
@@ -621,7 +621,7 @@ expires: 2026-12-21T02:10:00Z
 
 **토큰 주인**(v0.13): `op=token` 으로 다른 GitHub 계정의 토큰을 넣으면 그 주인은 저장소 소유자로 믿지 않는다(`gh_token_owner_changed` 사건, `/status` 의 `remote_stacks.owners` 에 빠진다). 믿으려면 `owner_add`(서명 승인)로 더한다.
 
-**OTP 필수**(v0.13): `require_otp` 가 켜진 서버에서는 root 부품도 요청이 OTP 를 확인한 세션에서 왔는지 다시 본다.
+**OTP 필수**(v0.13): `require_otp` 가 켜진 서버에서는 root 부품도 요청이 OTP 를 확인한 세션에서 왔는지 다시 본다. `admin` 계정은 이 설정과 상관없이 늘 그렇다: OTP 를 확인하지 않은 `admin` 세션은 OTP 켜기와 자기 비밀번호만 되고(`403 otp_setup_required`), `POST /signers` 도 `403 otp_setup_required` 다. `GET /manage/me`·`/web/me` 의 `otp_required` 는 그 계정에 OTP 가 필요한지다(`admin` 이면 `true`). 서버 설정 값은 `GET /manage/settings` 의 `require_otp` 로 본다.
 
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
 
@@ -730,6 +730,7 @@ v0.13: 창구의 경로는 그대로다. 요청 형식은 아래가 달라졌다
 - 발급은 서명으로만 한다(6.14 의 승인 표). 계정 만들기(`account_add`, `role` 필수, `pw`), `admin` 으로 올리기(`account_admin`), 남의 재설정(`account_reset` 의 target 이 `passwd:<이름>:<해시 앞 16자>`·`clear_otp:<이름>` 으로 바뀌었다), 이미 허용된 키의 토큰 다시 받기(`POST /signers` 의 `approval`, `token_renew`).
 - 첫 키가 아닌 새 키는 늘 `"approval": "pending"` 이다. `signer_approval` 설정은 끌 수 없다(`400 fixed`).
 - 바깥 관리 화면의 계정 요청(`/var/lib/signet/accounts/requests`)이 없어졌다.
+- `admin` 계정은 서버 설정과 상관없이 OTP 를 확인한 세션에서만 일한다(6.14 의 "OTP 필수"). `otp_required` 는 계정별 값이 됐다.
 - 사건 `requests_flood`. 앱 밖 알림에는 `ip`·`fingerprint` 를 본문에 싣지 않는다(`json` 형식은 그대로).
 
 - `/status` 의 `stacks[].host`: 저장소가 GitHub 밖에 있는 스택(서버 설정의 `host`)이면 그 호스트, 아니면 `null`(3.1). 이런 스택은 `ci.state` 가 늘 `none` 이고, 앱에서 추가할 수 없다(`/repos` 는 GitHub 저장소만 준다).

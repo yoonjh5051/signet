@@ -12,6 +12,7 @@
 - **토큰 다시 받기.** 이 PC 의 키가 이미 허용돼 있으면 `POST /signers` 에 `approval` 을 붙인다: action `token_renew`, target 그 키의 지문, **이 키로** 서명. `server_id` 는 `/signers/check` 응답에 있다(로그인을 한 번 더 하면 OTP 코드를 또 써야 해서 거기에 실었다). 없으면 `400 signature_required`. 기기 이름은 그 키가 허용된 이름이어야 한다(`/signers/check` 의 `same_key` 로 안다).
 - **새 키는 늘 대기.** 첫 키가 아니면 `"approval": "pending"` 이 늘 온다. "관리자의 승인을 기다립니다"를 기본 안내로 둔다. 0-C 의 "같은 이름의 키" 문구는 이 안내에 합친다.
 - **설정 화면.** "서명 키 등록 시 관리자 승인" 스위치를 뺀다(`signer_approval` 은 늘 `true`, 끄면 `400 fixed`). OTP 필수만 남는다.
+- **관리 계정 OTP 강제.** `admin` 은 서버 설정과 상관없이 OTP 가 필수다. OTP 가 없는 admin 의 `POST /session` 응답에 `"otp_setup_required": true` 가 오고, `/manage/me` 의 `otp_required` 가 `true` 다(계정별 값이 됐다). 앱의 기존 OTP 설정 흐름이 그대로 쓰인다. 설정 화면의 "OTP 필수" 스위치 값은 `/manage/settings` 의 `require_otp` 로 읽는다(`/manage/me` 의 `otp_required` 로 읽으면 admin 에게는 늘 켜진 것처럼 보인다).
 - **새 사건 `requests_flood`**(critical, admin 만): "요청 거부가 쏟아짐". 누가 창구로 요청을 쏟고 있다는 뜻이라 사건 목록을 열어 보게 한다.
 - 서명 승인을 만드는 코드는 `owner_add` 와 같은 길(`src/app/manage.rs`)을 쓴다. 이 PC 의 키가 아직 허용되지 않았으면 위 일들은 할 수 없다고 미리 알린다.
 

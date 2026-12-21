@@ -640,7 +640,11 @@ def doctor(argv):
         line(None, "계정", "없음 (앱에서 로그인·등록을 쓰려면 sudo signet add-account <이름>)")
     else:
         no = sorted(n for n, r in have.items() if isinstance(r, dict) and not r.get("otp"))
+        boss = [n for n in no if acc.role_of(have[n]) == "admin"]
         line(None if no else True, "계정", f"{len(have)}개" + (f", OTP 꺼짐: {', '.join(no)} (sudo signet set-otp)" if no else ""))
+        if boss and acc.ADMIN_OTP:
+            line(False, "관리 계정 OTP", f"{', '.join(boss)} 은 OTP 를 켜기 전에는 앱에서 관리 일을 하지 못합니다 "
+                                         f"(앱의 내 계정 탭이나 sudo signet set-otp <이름>)")
     try:
         with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
             n = sum(1 for ln in f if ln.strip() and not ln.startswith("#"))
