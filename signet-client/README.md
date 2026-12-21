@@ -236,7 +236,7 @@ cargo build --release
 | | 화면을 잠그면 키도 잠금 (Win+L 등) | 꺼짐 |
 | | 절전에 들어가면 잠금 | 꺼짐 |
 | git 연동 | 서명할 때 Signet 사용 (`gpg.ssh.program`, global) | 첫 실행 때 고른 대로 |
-| | git 서명 설정 (`gpg.format`, `user.signingkey`, `commit.gpgsign`) | |
+| | 커밋 자동 서명 (`gpg.format`, `user.signingkey`, `commit.gpgsign`, `tag.gpgsign`). 적용 / 비활성화(자동 서명만 끄고 키 설정은 남김, `git commit -S` 는 됨) / 켜기 / 제거(이 키로 된 네 값을 지움) | 첫 실행 때 고른 대로 |
 | 화면 | 테마: 시스템 / 밝게 / 어둡게 | 시스템 |
 | | 왼쪽 메뉴 너비 (경계를 끌어서 조절, 190~380) | 232 |
 | 알림·시작·종료 | 정보 알림도 표시 (Windows 알림으로) | 꺼짐 |
@@ -378,7 +378,8 @@ GUI 틀을 쓰지 않고 Direct2D와 DirectWrite로 직접 그립니다. 입력 
 | 증상 | 볼 곳 |
 |---|---|
 | 커밋할 때 "트레이 앱(signet.exe)에 연결하지 못해 서명하지 않았습니다" | `signet.exe`와 `signet-sign.exe`가 같은 폴더에 있는지 봅니다. 앱을 직접 실행해서 뜨는지도 확인합니다 |
-| 커밋이 서명되지 않는다 | 설정의 git 연동이 "등록됨"인지, `git config --global commit.gpgsign`이 `true`인지 봅니다 |
+| 커밋이 서명되지 않는다 | 설정의 git 연동이 "등록됨"인지, "커밋 자동 서명"이 켜져 있는지(`git config --global commit.gpgsign`이 `true`) 봅니다 |
+| 커밋할 때마다 서명(키 암호)을 요구한다 | 설정의 "커밋 자동 서명"에서 "비활성화"를 누릅니다. 서명이 필요한 커밋만 `git commit -S`로 합니다 |
 | 설정에 "등록 해제됨" | 다른 프로그램이 `gpg.ssh.program`을 바꿨거나 실행 파일을 옮긴 경우입니다. 설정에서 다시 켭니다 |
 | 암호 창이 뜨지 않고 실패한다 | 서명에 쓰는 키(`user.signingkey`)가 앱이 관리하는 키인지 봅니다. 다른 키면 요청이 `ssh-keygen`으로 그대로 넘어갑니다 |
 | 왼쪽 아래가 "오프라인" | 개요의 경고에 까닭이 나옵니다: 서버 미등록, 토큰 확인 필요, 연결할 수 없음 |

@@ -119,6 +119,10 @@ pub enum Action {
     SidebarDrag,
     GitGlobal(bool),
     GitApplySigning,
+    /// 자동 서명만 끈다 (commit·tag.gpgsign). 키 설정은 남겨 `git commit -S` 는 된다.
+    GitDisableSigning,
+    /// 앱이 적용한 서명 설정을 모두 지운다.
+    GitRemoveSigning,
     Reenroll,
     ChangeKey,
     // 첫 실행 안내
@@ -245,6 +249,17 @@ pub struct Prompt {
     pub job: Option<Box<SignJob>>,
     pub error: Option<String>,
     pub busy: bool,
+}
+
+/// git 서명 설정 (global).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SigningState {
+    /// 이 키로 커밋·태그에 자동으로 서명한다.
+    On,
+    /// 이 키가 설정돼 있지만 자동 서명은 꺼져 있다 (`git commit -S` 로만).
+    Off,
+    /// 이 키로 된 설정이 없다.
+    None,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1404,12 +1419,39 @@ impl App {
         Ok(())
     }
 
-    /// git 서명 설정이 이 앱의 키를 가리키는지.
-    pub fn signing_configured(&self) -> bool {
+    /// 커밋·태그 자동 서명만 끈다. `gpg.format`·`user.signingkey` 는 남겨 `git commit -S` 로 한 번씩 서명할 수 있고,
+    /// "켜기"로 바로 되돌린다.
+    fn git_disable_signing(&mut self) -> Result<(), String> {
+        git::config_unset("commit.gpgsign")?;
+        git::config_unset("tag.gpgsign")?;
+        self.refresh_git();
+        Ok(())
+    }
+
+    /// 앱이 적용한 서명 설정(`gpg.format`·`user.signingkey`·`commit.gpgsign`·`tag.gpgsign`)을 지운다.
+    /// 다른 키를 가리키는 설정은 이 앱이 한 것이 아니므로 건드리지 않는다.
+    fn git_remove_signing(&mut self) -> Result<(), String> {
+        if self.signing_state() == SigningState::None {
+            return Err("이 키로 적용된 git 서명 설정이 없습니다".into());
+        }
+        for key in ["commit.gpgsign", "tag.gpgsign", "user.signingkey", "gpg.format"] {
+            git::config_unset(key)?;
+        }
+        self.refresh_git();
+        Ok(())
+    }
+
+    /// git 서명 설정이 이 앱의 키를 가리키는지, 자동 서명이 켜져 있는지.
+    pub fn signing_state(&self) -> SigningState {
         let g = &self.git;
-        g.format.as_deref() == Some("ssh")
-            && g.signing_key.as_deref().is_some_and(|k| sshkey::same_key(k, &self.settings.key_path))
-            && g.commit_sign.as_deref() == Some("true")
+        let ours = !self.settings.key_path.is_empty()
+            && g.format.as_deref() == Some("ssh")
+            && g.signing_key.as_deref().is_some_and(|k| sshkey::same_key(k, &self.settings.key_path));
+        match (ours, g.commit_sign.as_deref() == Some("true")) {
+            (true, true) => SigningState::On,
+            (true, false) => SigningState::Off,
+            (false, _) => SigningState::None,
+        }
     }
 
     // ── 경고 ──
@@ -1990,6 +2032,14 @@ impl App {
             }
             Action::GitApplySigning => match self.git_apply_signing() {
                 Ok(()) => self.toast("git 서명 설정을 적용했습니다"),
+                Err(e) => self.toast(&e),
+            },
+            Action::GitDisableSigning => match self.git_disable_signing() {
+                Ok(()) => self.toast("커밋·태그 자동 서명을 껐습니다"),
+                Err(e) => self.toast(&e),
+            },
+            Action::GitRemoveSigning => match self.git_remove_signing() {
+                Ok(()) => self.toast("git 서명 설정을 지웠습니다"),
                 Err(e) => self.toast(&e),
             },
             Action::Reenroll => {

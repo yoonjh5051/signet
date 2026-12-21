@@ -6,7 +6,7 @@ use signet::util::{fmt_local_str, fmt_relative_str, now_unix, parse_utc, short_h
 use signet::settings::ThemeMode;
 use signet::{paths, settings};
 
-use crate::app::{Action, App, Conn, DeployLogView, LogState, RegStatus, ScrollId, View};
+use crate::app::{Action, App, Conn, DeployLogView, LogState, RegStatus, ScrollId, SigningState, View};
 use crate::net::StackOp;
 use crate::gfx::{font, glyph, Align, Btn, Color, Rect, Tone, Ui};
 
@@ -1433,23 +1433,32 @@ fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
             }
         }
         y += SET_ROW;
-        let configured = app.signing_configured();
-        let desc = if configured {
-            "gpg.format=ssh · user.signingkey=이 키 · commit.gpgsign=true".to_string()
-        } else {
-            format!(
+        let state = app.signing_state();
+        let desc = match state {
+            SigningState::On => "켜짐. 커밋·태그에 이 키로 자동 서명합니다 (commit.gpgsign=true)".to_string(),
+            SigningState::Off => "꺼짐. 키 설정은 남아 있어 git commit -S 로 한 번씩 서명할 수 있습니다".to_string(),
+            SigningState::None => format!(
                 "지금: gpg.format={} · commit.gpgsign={} · tag.gpgsign={}",
                 app.git.format.as_deref().unwrap_or("없음"),
                 app.git.commit_sign.as_deref().unwrap_or("없음"),
                 app.git.tag_sign.as_deref().unwrap_or("없음")
-            )
+            ),
         };
-        let row = set_row(ui, x, y, w, 120.0, "git 서명 설정 (global)", &desc);
-        if configured {
-            let pw = ui.measure("적용됨", font(11.5).semibold()) + 16.0;
-            ui.pill(row.right() - 18.0 - pw, y + 21.0, "적용됨", Tone::Ok);
-        } else {
-            ui.button(Rect::new(row.right() - 18.0 - 72.0, y + 15.0, 72.0, 32.0), "적용", Btn::Primary, Action::GitApplySigning, !app.settings.key_path.is_empty());
+        // 오른쪽 단추: 켜져 있으면 [비활성화][제거], 꺼져 있으면 [켜기][제거], 설정이 없으면 [적용].
+        let buttons: &[(&str, Btn, Action)] = match state {
+            SigningState::On => &[("비활성화", Btn::Secondary, Action::GitDisableSigning), ("제거", Btn::Secondary, Action::GitRemoveSigning)],
+            SigningState::Off => &[("켜기", Btn::Primary, Action::GitApplySigning), ("제거", Btn::Secondary, Action::GitRemoveSigning)],
+            SigningState::None => &[("적용", Btn::Primary, Action::GitApplySigning)],
+        };
+        let bw = |ui: &mut Ui, label: &str| ui.measure(label, font(13.0).semibold()) + 28.0;
+        let widths: Vec<f32> = buttons.iter().map(|(l, _, _)| bw(ui, l)).collect();
+        let reserve = widths.iter().sum::<f32>() + 8.0 * (widths.len() as f32 - 1.0) + 18.0;
+        let row = set_row(ui, x, y, w, reserve, "커밋 자동 서명 (global)", &desc);
+        let mut bx = row.right() - 18.0;
+        for ((label, kind, action), bw) in buttons.iter().zip(&widths).rev() {
+            bx -= bw;
+            ui.button(Rect::new(bx, y + 15.0, *bw, 32.0), label, *kind, action.clone(), !app.settings.key_path.is_empty());
+            bx -= 8.0;
         }
         y += SET_ROW + 26.0;
     }
