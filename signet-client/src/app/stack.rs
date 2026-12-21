@@ -341,7 +341,7 @@ impl App {
         self.invalidate(m);
     }
 
-    /// 이력 이어 받기의 승인 서명 창을 띄운다 (서버 인수인계 6.1, `history_accept`).
+    /// 이력 이어 받기의 승인 서명 창을 띄운다 (명세 6.15, `history_accept`).
     fn stack_sign_history(&mut self) {
         let Some(d) = &self.stack_dlg else { return };
         let server_id = self.status.as_ref().and_then(|s| s.server_id.clone()).unwrap_or_default();

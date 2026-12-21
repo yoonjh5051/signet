@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.13, 2026-12-21)
+# signet 운영 창구 — 인터페이스 (v0.14, 2026-12-21)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -86,6 +86,9 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `stacks[].signature.principal` | 문자열 또는 `null` | `valid` 일 때 허용 목록의 이름 |
 | `stacks[].signature.fingerprint` | `SHA256:…` 또는 `null` | 서명한 키의 지문 (`untrusted` 일 때도 채워질 수 있다) |
 | `stacks[].signature.kind` | `ssh` / `pgp` / `null` | `pgp` 는 GitHub 웹에서 만든 커밋 등 — 항상 `untrusted` |
+| `stacks[].signature.via` | `merge` 또는 없음 | (v0.14) 서명이 아닌 다른 근거로 받았을 때. `merge`: GitHub 병합 커밋을 서버가 다시 계산해 확인했다(스택의 `accept_merges`, 기본 켜짐). 그때 `principal`·`fingerprint` 는 합친 커밋의 서명이다 |
+| `stacks[].signature.merge` | `{"base", "head"}` 또는 없음 | (v0.14) `via` 가 `merge` 일 때 병합 커밋의 첫 부모(`base`)와 둘째 부모(`head`, 보통 PR 의 끝 커밋) |
+| `stacks[].signature.note` | 문자열 또는 없음 | 받지 않은 까닭(예: `이 스택에 허락되지 않은 서명자`, `서명 없는 부모: 1a2b3c4`) |
 | `stacks[].ci.state` | `passed` / `failed` / `pending` / `none` / `unknown` | GitHub 의 검사 결과 요약. 참고용이며 보안 판단 근거가 아니다 |
 | `remote_stacks.enabled` | bool | 원격 스택 추가(6절)가 켜져 있는지 |
 | `remote_stacks.owner` | 문자열/null | 서버의 GitHub 토큰 주인. 추가할 수 있는 소유자 전체는 `remote_stacks.owners`(v0.10)이고, 토큰 주인이 바뀌면 그 주인은 거기에 빠진다(v0.13, 6.14) |
@@ -99,6 +102,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `stacks[].last_deploy` | 객체/null | `{id, commit, result, failed_step, reason, finished_at}` — signet 의 마지막 판정 |
 | `stacks[].deploying` | bool | 지금 배포 중 |
 | `stacks[].waiting_ci` | 문자열/null | CI 를 기다리는 중이면 그 상태(`pending`/`none`/`unknown`) |
+| `stacks[].history_blocked` | 객체 또는 없음 | (v0.14) 끝 커밋이 배포본에서 이어지지 않아 거부된 상태(강제 푸시 등). `{"commit": 끝 커밋, "deployed": 배포본}`, 이어 받기 승인을 받았으면 `"accepted_by": 서명한 키의 이름` 이 붙는다. 그런 상태가 아니면 키가 없다. 6.15 |
 | `github` | 객체/null | 서버의 GitHub 토큰 상태 `{token, since}`. `token` 은 `ok` / `rejected`(만료·폐기) / `invalid`(파일 내용이 토큰이 아님). 토큰을 두지 않았거나 아직 써 본 적이 없으면 `null`. 없는 필드로 와도(옛 서버) `null` 로 본다 |
 | `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
 | `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
@@ -227,7 +231,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 
 | type | severity | 덧붙는 필드 | 언제 |
 |---|---|---|---|
-| `commit_seen` | info | `stack`, `commit`, `signature`=`valid` | 새 커밋이 허용 키로 서명돼 있음 |
+| `commit_seen` | info | `stack`, `commit`, `signature`=`valid`, `via`(v0.14) | 새 커밋이 허용 키로 서명돼 있음. GitHub 병합 커밋을 다시 계산해 받았으면 `via`=`merge`, 제목이 `… 병합 확인` |
 | `signature_rejected` | warning (enforce 에서는 critical) | `stack`, `commit`, `signature`=`none`/`untrusted` | 새 커밋에 서명이 없거나 허용되지 않은 키 |
 | `non_fast_forward` | critical | `stack`, `commit` | 브랜치가 과거로 되돌려짐(강제 push) |
 | `deploy_observed` | info | `stack`, `commit` | 배포본 커밋이 바뀜 (관찰 모드 스택) |
@@ -239,6 +243,8 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `deploy_failed` | critical | `stack`, `commit`, `deploy_id` | 배포 단계 실패 — `detail` 앞머리에 사유. 배포 도중 서버가 꺼졌으면 제목이 `배포 중단`, 기록의 `failed_step` 이 `중단` |
 | `deploy_rejected` | critical | `stack`, `commit`, `deploy_id` | 서명·이력 조건에 걸려 배포하지 않음 |
 | `deploy_skipped` | warning/info | `stack`, `commit`, `deploy_id` | CI 실패·시간 초과(warning), CI 대상 아닌 변경(info) |
+| `history_accept_requested` | info | `stack`, `commit`, `account`, `signer` | (v0.14) 이력 이어 받기 승인을 받음. 다음 배포 주기에 판정한다 (6.15) |
+| `history_accepted` | critical | `stack`, `commit`, `account`, `signer` | (v0.14) 배포본에서 이어지지 않는 끝 커밋을 서명한 승인으로 배포함. 뒤에 평소의 `deploy_started` 가 이어진다 |
 | `container_unhealthy` | warning | `container` | 컨테이너가 비정상·재시작 반복 |
 | `container_recovered` | info | `container` | 위 상태에서 회복 |
 | `ups_on_battery` | critical | — | 정전 |
@@ -613,6 +619,7 @@ expires: 2026-12-21T02:10:00Z
 | 다른 admin·승인자의 비밀번호 바꾸기 (v0.13) | `account_reset` | `passwd:<이름>:<pw.hash 앞 16자>` |
 | 다른 admin·승인자의 OTP 지우기 (v0.13) | `account_reset` | `clear_otp:<이름>` |
 | 이미 허용된 키로 토큰 다시 받기 (v0.13, 5절) | `token_renew` | 그 키의 지문. **그 키로** 서명한다 |
+| 이력 이어 받기 (v0.14, 6.15) | `history_accept` | `<스택>:<커밋 40자>` |
 
 - `payload` 는 위 여섯 줄 그대로다(줄마다 `
 `, 마지막 줄 뒤에도). `server` 는 `/manage/me` 의 `server_id`, `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
@@ -628,6 +635,22 @@ expires: 2026-12-21T02:10:00Z
 **토큰 주인**(v0.13): `op=token` 으로 다른 GitHub 계정의 토큰을 넣으면 그 주인은 저장소 소유자로 믿지 않는다(`gh_token_owner_changed` 사건, `/status` 의 `remote_stacks.owners` 에 빠진다). 믿으려면 `owner_add`(서명 승인)로 더한다.
 
 **OTP 필수**(v0.13): `require_otp` 가 켜진 서버에서는 root 부품도 요청이 OTP 를 확인한 세션에서 왔는지 다시 본다. `admin` 계정은 이 설정과 상관없이 늘 그렇다: OTP 를 확인하지 않은 `admin` 세션은 OTP 켜기와 자기 비밀번호만 되고(`403 otp_setup_required`), `POST /signers` 도 `403 otp_setup_required` 다. `GET /manage/me`·`/web/me` 의 `otp_required` 는 그 계정에 OTP 가 필요한지다(`admin` 이면 `true`). 서버 설정 값은 `GET /manage/settings` 의 `require_otp` 로 본다.
+
+### 6.15 `POST /stacks/accept-history` — 이력 이어 받기 (v0.14)
+
+`Authorization: Bearer sgs_…` (세션). `deployer` 이상의 계정이, 그 계정에 보이는 저장소의 스택에 부른다.
+
+```json
+{"name": "shop", "commit": "…40자", "approval": {"payload": "…", "signature": "…"}}
+```
+
+강제 푸시로 이력을 다시 써서 끝 커밋이 배포본의 후속이 아니게 되면 배포가 거부된다(`result: "rejected"`, `failed_step: "이력"`). 그때 `/status` 의 `stacks[].history_blocked` 가 생긴다. 예: [examples/status-history.json](examples/status-history.json) 이 요청은 그 끝 커밋 하나를 새 기준으로 받겠다는 승인이다.
+
+- `commit` 은 `history_blocked.commit` 을 그대로 보낸다. 지금 끝 커밋이 아니면 거부된다.
+- `approval` 은 6.14 의 서명한 승인이다. `action` 은 `history_accept`, `target` 은 `<스택>:<커밋 40자>`. 서명은 root 부품이 확인하고, 스택에 `signers` 가 있으면 서명한 키가 그 안에 있어야 한다. 없거나 형식이 아니면 `400 signature_required`, `commit` 이 형식이 아니면 `400 invalid_commit`.
+- 응답은 `202 {"status": "accepted", "action": "history_accept", "name"}`. 받아들이면 사건 `history_accept_requested`(info), 아니면 `stack_rejected`(warning)가 온다. 승인은 24시간 동안 그 커밋에만 쓰인다.
+- 서명 확인은 건너뛰지 않는다. 배포 부품이 다음 주기에 끝 커밋의 서명, `require_signed`, CI, 배포 승인을 평소처럼 본 뒤 배포하고, 그때 `history_accepted`(critical)를 낸다. 배포 기록에 `history_accepted_by` 가 실린다.
+- 서버에서 `run.py deploy --force` 로 하던 일을 대신한다. `--force` 는 서명 확인까지 건너뛰지만, 이 요청은 그렇지 않다.
 
 ## 7. 앱 쪽 요구 사항 (사용자가 정한 것)
 
@@ -728,6 +751,11 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 - 서버 설정 이름 `web_admin` → `remote_admin`(예전 이름도 읽는다). 웹 화면을 켜지 않은 서버에서도 `/manage/*` 는 된다.
 - OTP 필수인 서버에서 OTP 가 없는 계정의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 준다(`"otp_setup_required": true`, 6.1). `POST /signers` 는 그대로 `403 otp_setup_required` 다.
 - `/events` 가 역할에 맞는 사건만 준다. `viewer`: 배포·배포 조작·스택 추가와 제외·컨테이너. `deployer`: 거기에 `signer_added`·`signer_removed`. 나머지(서명 키 승인 대기, 서버 상태, 계정·보안)는 `admin` 만. 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 역할과 무관하게 온다. `deploy_approval_pending` 은 승인할 수 없는 계정에는 `severity` 가 `info` 로 온다. `container_unhealthy`·`container_recovered` 에 `stack` 이 붙는다. 서버가 모르는 종류는 `admin` 에게만 준다. 앱은 고칠 것이 없다(오지 않는 사건이 생길 뿐이다).
+
+v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.
+
+- `POST /stacks/accept-history`(6.15)와 승인 동작 `history_accept`. `/status` 의 `stacks[].history_blocked`. 사건 `history_accept_requested`(`deployer` 부터), `history_accepted`(`viewer` 부터).
+- 스택 설정 `accept_merges`(기본 켜짐, `false` 면 끔): GitHub 병합 단추로 만든 병합 커밋을, 부모 둘이 믿을 수 있는 커밋이고 서버가 `git merge-tree` 로 다시 계산한 트리가 같을 때 받는다. 그때 `signature` 에 `via: "merge"`, `merge: {"base", "head"}` 가 붙고 `commit_seen` 에 `via` 가 붙는다. 받지 못한 병합은 `signature.note` 에 까닭이 실린다.
 
 v0.13: 창구의 경로는 그대로다. 요청 형식은 아래가 달라졌다.
 

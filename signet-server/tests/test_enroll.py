@@ -8,7 +8,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from signet import accounts, common as c, enroll  # noqa: E402
+from signet import accounts, common as c, enroll, stacks  # noqa: E402
 
 
 class EnrollTest(unittest.TestCase):
@@ -246,3 +246,74 @@ class EnrollTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoryAcceptTest(unittest.TestCase):
+    """이력 이어 받기(명세 6.15): 서명한 승인이 맞을 때만 .history 를 적는다."""
+    tearDown, sign, first, events = EnrollTest.tearDown, EnrollTest.sign, EnrollTest.first, EnrollTest.events
+
+    def setUp(self):
+        EnrollTest.setUp(self)
+        d = self.d
+        c.STACKS_D = f"{d}/stacks.d"
+        enroll.ENROLL = f"{d}/enroll"
+        os.makedirs(enroll.ENROLL)
+        with open(f"{d}/projects.toml", "w") as f:
+            f.write(f'[stacks.shop]\nrepo = "me/shop"\ndeploy_dir = "{d}/shop"\n'
+                    f'[stacks.blog]\nrepo = "me/blog"\ndeploy_dir = "{d}/blog"\nsigners = ["someone"]\n')
+        accounts.save({"boss": {"pw": {}, "role": "admin"}, "dan": {"pw": {}, "role": "deployer"},
+                       "vic": {"pw": {}, "role": "viewer"}})
+        self.first()                                       # pc1 이 허용된 키다
+        self.tip, self.other = "1" * 40, "2" * 40
+        os.makedirs(f"{c.STATE}/stacks")
+        for n in ("shop", "blog"):
+            c.write_json(f"{c.STATE}/stacks/{n}.json", {"tip": self.tip})
+
+    def run_req(self, **kw):
+        req = {"action": "history_accept", "name": "shop", "commit": self.tip, "account": "dan", "otp": True,
+               "ip": "1.2.3.4", "at": c.now()}
+        req.update(kw)
+        with open(f"{enroll.ENROLL}/r.json", "w") as f:
+            json.dump(req, f)
+        return enroll.main()
+
+    def hist(self, name="shop"):
+        return c.read_json(f"{c.STATE}/deploy/{name}.history")
+
+    def test_accept(self):
+        self.assertEqual(self.run_req(approval=self.sign("history_accept", f"shop:{self.tip}")), 0)
+        h = self.hist()
+        self.assertEqual((h["commit"], h["by"], h["account"]), (self.tip, "pc1", "dan"))
+        self.assertGreater(h["expires"], c.now())
+        self.assertEqual(self.events()[-1], "history_accept_requested")
+
+    def test_rejects(self):
+        ok = lambda: self.sign("history_accept", f"shop:{self.tip}")   # noqa: E731
+        bad = [
+            {},                                                            # 승인 없음
+            {"approval": self.sign("history_accept", f"blog:{self.tip}")},  # 다른 스택을 승인한 것
+            {"approval": self.sign("history_accept", f"shop:{self.other}")},  # 다른 커밋
+            {"approval": self.sign("stack_rollback", f"shop:{self.tip}")},  # 다른 일
+            {"commit": self.other, "approval": self.sign("history_accept", f"shop:{self.other}")},  # 끝 커밋이 아님
+            {"account": "vic", "approval": ok()},                          # viewer 는 못 한다
+            {"name": "blog", "approval": self.sign("history_accept", f"blog:{self.tip}")},  # signers 밖의 서명자
+        ]
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        bad.append({"approval": self.sign("history_accept", f"shop:{self.tip}", "k2")})   # 허용되지 않은 키
+        for kw in bad:
+            self.assertEqual(self.run_req(**kw), 1, kw)
+            self.assertIsNone(self.hist())
+        self.assertIsNone(self.hist("blog"))
+        self.assertTrue(all(e == "stack_rejected" for e in self.events()[1:]), self.events())
+        ap = ok()
+        self.assertEqual(self.run_req(approval=ap), 0)
+        os.unlink(f"{c.STATE}/deploy/shop.history")
+        self.assertEqual(self.run_req(approval=ap), 1)                     # 같은 승인은 한 번만
+        self.assertIsNone(self.hist())
+
+    def test_accept_history_checks_before_signature(self):
+        """끝 커밋이 아니면 승인을 확인하기 전에 거절한다(승인을 헛되이 쓰지 않는다)."""
+        called = []
+        with self.assertRaises(stacks.Rejected):
+            stacks.accept_history({"name": "shop", "commit": self.other}, lambda t: called.append(t) or "pc1")
+        self.assertEqual(called, [])

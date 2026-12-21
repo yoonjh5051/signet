@@ -726,6 +726,10 @@ def main():
                 elif action == "stack_rollback":
                     authorize(req, "stacks")
                     stacks.rollback(req)
+                elif action == "history_accept":
+                    authorize(req, "redeploy")
+                    in_scope(req)
+                    stacks.accept_history(req, lambda target: check_approval(req, "history_accept", target))
                 elif action == "manage":
                     manage(req)
                 elif action == "repos_refresh":
@@ -754,7 +758,7 @@ def main():
                 elif action == "deploy_approve":
                     c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200], stack=on)
                 elif action in ("stack_add", "stack_remove", "stack_redeploy", "stack_pause", "stack_resume",
-                                "stack_rollback"):
+                                "stack_rollback", "history_accept"):
                     c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200], stack=on)
                 elif action is None:
                     c.emit("signer_rejected", "warning", "서명 키 등록 거부", str(e)[:200])

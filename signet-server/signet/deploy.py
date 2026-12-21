@@ -8,7 +8,8 @@ root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인�
 
 배포 조건(모두 만족해야 한다):
   1. 끝 커밋의 서명이 /etc/signet/allowed_signers 의 키로 확인된다 (지금 다시 확인한다)
-  2. 끝 커밋이 지금 배포본의 후손이다 (과거로 되돌리거나 갈라진 이력은 거절)
+  2. 끝 커밋이 지금 배포본의 후손이다 (과거로 되돌리거나 갈라진 이력은 거절).
+     예외: 그 끝 커밋을 새 기준으로 받는다는 서명한 승인(.history, 명세 6.15)이 있을 때
   3. ci_workflow 를 적은 스택은 그 워크플로가 이 커밋에서 통과했다
 
 파일 반영:
@@ -235,7 +236,7 @@ def set_paused(name, by, reason):
 def rollback(name, st, cfg, d, s, path):
     """되돌리기 요청(요청 처리 부품이 권한을 확인하고 내려놓은 것)을 실행한다.
 
-    이력 확인을 건너뛰는 유일한 길이므로 조건을 여기서 다시 본다: 켜 둔 서버인가, 이 스택에서 성공한 적이
+    서명한 승인 없이 이력 확인을 건너뛰는 유일한 원격 기능이므로 조건을 여기서 다시 본다: 켜 둔 서버인가, 이 스택에서 성공한 적이
     있는 최근 배포본인가, 그 커밋의 서명이 지금도 유효한가. 되돌린 스택은 같이 일시정지한다
     (그러지 않으면 다음 주기에 끝 커밋이 다시 올라간다).
     """
@@ -266,7 +267,7 @@ def rollback(name, st, cfg, d, s, path):
     rc, _, _ = v.git(repo_dir, "cat-file", "-e", f"{target}^{{commit}}")
     if rc != 0:
         return refuse(f"커밋을 찾을 수 없음 ({target[:7]})")
-    sig = v.stack_signature(repo_dir, target, st)
+    sig = v.stack_signature(repo_dir, target, st, old)
     if sig["status"] != "valid":            # 그 뒤에 키를 폐기했거나 서명자에서 뺐으면 되돌리지 못한다
         return refuse(f"{v.reject_reason(sig)} ({target[:7]})")
     rc, out, _ = v.git(repo_dir, "log", "-1", "--format=%s", target)
@@ -853,6 +854,33 @@ def precheck(name, st, first=False):
     return None
 
 
+def history_path(name):
+    return f"{c.STATE}/deploy/{name}.history"
+
+
+def drop_history(name):
+    try:
+        os.unlink(history_path(name))
+    except OSError:
+        pass
+
+
+def history_accept(name, tip):
+    """지금 끝 커밋을 새 기준으로 받기로 한 승인(요청 처리 부품이 서명을 확인하고 적은 것). 없으면 None.
+
+    다른 커밋을 가리키거나 기한(24시간)이 지난 것은 지운다.
+    """
+    h = c.read_json(history_path(name))
+    if h is None:
+        return None
+    ok = (isinstance(h, dict) and h.get("commit") == tip and isinstance(h.get("by"), str) and h["by"]
+          and isinstance(h.get("expires"), str) and h["expires"] >= c.now())
+    if not ok:
+        drop_history(name)
+        return None
+    return h
+
+
 def tick(name, st, cfg):
     s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
     d = c.read_json(dstate_path(name), {}) or {}
@@ -882,17 +910,24 @@ def tick(name, st, cfg):
                 os.unlink(c.approval_path(name))
             except OSError:
                 pass
+    # 이력 이어 받기(서명한 승인, 명세 6.15). 지금 끝 커밋을 가리키고 기한 안인 것만 쓴다.
+    hist = history_accept(name, tip)
+    if hist and d.get("attempt") == tip and d.get("result") == "rejected" and d.get("failed_step") == "이력":
+        d.pop("attempt", None)          # 이력 때문에 거부했던 그 커밋을 다시 판정한다(서명 확인은 아래에서 똑같이)
+        d.pop("waiting", None)
     if tip == old or d.get("attempt") == tip:
         return
     # 첫 배포: 원격으로 추가한 스택이거나, 서버에서 추가했고 배포 폴더가 아직 비어 있는 스택.
     # 어느 쪽이든 서명은 아래에서 똑같이 확인하고, 이미 무엇인가 든 폴더에는 풀지 않는다(prepare_new_dir).
     first = not old and (bool(st.get("managed")) or fresh_dir(st))
+    rewritten = False
     err = precheck(name, st, first)
     if err:
         return finish(name, st, d, s, tip, "failed", "설정", err)
     repo_dir = f"{c.INTAKE}/{c.repo_key(st['repo'])}.git"
 
-    sig = v.stack_signature(repo_dir, tip, st)
+    memo = {}                           # 이 판정 안에서 같은 커밋의 서명을 여러 번 보지 않게
+    sig = v.stack_signature(repo_dir, tip, st, old, memo)
     if sig["status"] != "valid":
         return finish(name, st, d, s, tip, "rejected", "서명", v.reject_reason(sig))
     s["signature"] = sig
@@ -905,9 +940,10 @@ def tick(name, st, cfg):
                       "현재 배포 커밋 확인 불가 · 수동 배포 필요")
     else:
         rc, _, _ = v.git(repo_dir, "merge-base", "--is-ancestor", old, tip)
-        if rc != 0:
+        if rc != 0 and not hist:
             return finish(name, st, d, s, tip, "rejected", "이력",
                           f"배포본({old[:7]})의 후속 커밋이 아님")
+        rewritten = rc != 0             # 서명한 승인으로 새 이력을 받는다. CI·배포 승인을 기다리는 동안에도 승인은 남겨 둔다
     if st.get("require_signed") == "all" and old:
         # 끝 커밋만이 아니라 이전 배포본 뒤의 모든 커밋에 허용 키의 서명이 있어야 한다.
         rc, out, _ = v.git(repo_dir, "rev-list", "--max-count=2001", f"{old}..{tip}")
@@ -915,7 +951,7 @@ def tick(name, st, cfg):
         if rc != 0 or len(shas) > 2000:
             return finish(name, st, d, s, tip, "rejected", "서명", "커밋 목록 확인 불가 (2000개 초과 등)")
         for sha in shas[1:]:
-            if v.stack_signature(repo_dir, sha, st)["status"] != "valid":
+            if v.stack_signature(repo_dir, sha, st, old, memo)["status"] != "valid":
                 return finish(name, st, d, s, tip, "rejected", "서명",
                               f"서명이 없거나 모르는 키로 서명한 커밋 포함: {sha[:7]}")
     w = d.get("waiting") or {}
@@ -931,6 +967,12 @@ def tick(name, st, cfg):
         return
     if isinstance(ap, tuple):
         return finish(name, st, d, s, tip, "skipped", "승인", ap[1])
+    if rewritten:
+        c.emit("history_accepted", "critical", f"{name} 새 이력으로 배포",
+               f"{hist['by']} 키로 승인해 {old[:7]}에서 이어지지 않는 {tip[:7]}을 배포합니다.",
+               stack=name, commit=tip, account=hist.get("account"), signer=hist["by"])
+        ap = dict(ap or {}, history_accepted_by=hist["by"])
+    drop_history(name)
     d["attempt"] = tip
     return execute(name, st, d, s, tip, old, extra=ap)
 

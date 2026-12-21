@@ -86,3 +86,154 @@ class SignatureTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MergeSignatureTest(unittest.TestCase):
+    """GitHub 병합 받기(명세 9절 v0.14, 서버 README "GitHub에서 병합하기"): 서버가 병합을 다시 계산해 같을 때만 받는다."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.d = self.tmp.name
+        lines = []
+        for k in ("me", "you", "stranger"):
+            sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", k, "-f", f"{d}/{k}")
+            if k != "stranger":
+                with open(f"{d}/{k}.pub") as f:
+                    pub = f.read().split()
+                lines.append(f'{k} namespaces="git" {pub[0]} {pub[1]}\n')
+        with open(f"{d}/allowed", "w") as f:
+            f.writelines(lines)
+        self._allowed = verify.ALLOWED
+        verify.ALLOWED = f"{d}/allowed"
+        self.repo = f"{d}/repo"
+        self.env = dict(c.GIT_ENV, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        sh("git", "init", "-q", "-b", "main", self.repo, env=self.env)
+        self.st = {"accept_merges": True}
+
+    def tearDown(self):
+        verify.ALLOWED = self._allowed
+        self.tmp.cleanup()
+
+    def git(self, *a):
+        return subprocess.run(["git", "-C", self.repo, *a], env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files, key="me"):
+        for n, body in files.items():
+            with open(f"{self.repo}/{n}", "w") as f:
+                f.write(body)
+        self.git("add", "-A")
+        sign = ["-c", "gpg.format=ssh", "-c", f"user.signingkey={self.d}/{key}.pub", "commit", "-S"] if key else ["commit"]
+        self.git(*sign, "-q", "--allow-empty", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def merge(self, branch):
+        """GitHub 의 병합 단추처럼 서명 없는 병합 커밋을 만든다."""
+        self.git("merge", "-q", "--no-ff", "--no-edit", branch)
+        return self.git("rev-parse", "HEAD")
+
+    def sig(self, sha, st=None, base=None):
+        return verify.stack_signature(self.repo, sha, self.st if st is None else st, base)
+
+    def two_branches(self, feat_key="me", main_key="me"):
+        base = self.commit({"a.txt": "1"})
+        self.git("switch", "-q", "-c", "feat")
+        f = self.commit({"b.txt": "feat"}, feat_key)
+        self.git("switch", "-q", "main")
+        m = self.commit({"c.txt": "main"}, main_key)
+        return base, f, m
+
+    def test_signed_parents(self):
+        _, f, m = self.two_branches(main_key="you")
+        sha = self.merge("feat")
+        s = self.sig(sha)
+        self.assertEqual((s["status"], s["via"], s["principal"]), ("valid", "merge", "me"))   # 서명자는 둘째 부모(PR)의 것
+        self.assertEqual(s["merge"], {"base": m, "head": f})
+        self.assertEqual(self.sig(sha, st={})["status"], "valid")         # 기본은 켜짐
+        self.assertEqual(self.sig(sha, st={"accept_merges": False})["status"], "none")   # 끄면 전처럼(서명 없음)
+
+    def test_refused(self):
+        _, f, m = self.two_branches()
+        # 병합 커밋에 다른 내용을 섞은 것
+        other = self.git("rev-parse", f"{self.commit({'evil.txt': 'x'}, None)}^{{tree}}")
+        self.git("reset", "-q", "--hard", m)
+        forged = self.git("commit-tree", other, "-p", m, "-p", f, "-m", "merge")
+        s = self.sig(forged)
+        self.assertNotEqual(s["status"], "valid")
+        self.assertIn("다름", s["note"])
+        self.assertIn("다름", verify.reject_reason(s))
+        # 서명 없는 둘째 부모
+        self.git("switch", "-q", "-c", "loose", m)
+        u = self.commit({"d.txt": "u"}, None)
+        self.git("switch", "-q", "main")
+        s = self.sig(self.merge("loose"))
+        self.assertEqual((s["status"], s["note"]), ("none", f"서명 없는 부모: {u[:7]}"))
+        # 모르는 키로 서명한 둘째 부모
+        self.git("reset", "-q", "--hard", m)
+        self.git("switch", "-q", "-c", "strange", m)
+        x = self.commit({"e.txt": "x"}, "stranger")
+        self.git("switch", "-q", "main")
+        self.assertIn(x[:7], self.sig(self.merge("strange"))["note"])
+        # 부모가 셋인 병합
+        self.git("reset", "-q", "--hard", m)
+        self.git("switch", "-q", "-c", "third", m)
+        self.commit({"g.txt": "g"})
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "--no-edit", "feat", "third")
+        self.assertEqual(self.sig(self.git("rev-parse", "HEAD"))["note"], "부모가 셋 이상인 병합")
+
+    def test_conflict_resolved_by_hand(self):
+        self.commit({"a.txt": "1"})
+        self.git("switch", "-q", "-c", "feat")
+        self.commit({"a.txt": "feat"})
+        self.git("switch", "-q", "main")
+        self.commit({"a.txt": "main"})
+        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-ff", "feat"], env=self.env, capture_output=True)
+        with open(f"{self.repo}/a.txt", "w") as f:
+            f.write("both")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-edit")
+        self.assertEqual(self.sig(self.git("rev-parse", "HEAD"))["note"], "충돌을 손으로 푼 병합")
+
+    def test_chains_and_deployed_content(self):
+        base, f, m = self.two_branches()
+        # "Update branch": 기능 브랜치에 main 을 합친 병합(서명 없음) 뒤에 다시 main 으로 병합
+        self.git("switch", "-q", "feat")
+        up = self.merge("main")
+        self.git("switch", "-q", "main")
+        top = self.merge("feat")
+        self.assertEqual(self.sig(up)["via"], "merge")
+        s = self.sig(top)
+        self.assertEqual((s["status"], s["merge"]["head"]), ("valid", up))
+        # 첫 부모가 서명 없는 배포본이어도, 이미 배포된 내용이면 믿는다
+        self.git("switch", "-q", "-c", "fresh", base)
+        dep = self.commit({"h.txt": "deployed"}, None)
+        self.git("switch", "-q", "-c", "pr", dep)
+        pr = self.commit({"i.txt": "pr"})
+        self.git("switch", "-q", "fresh")
+        sha = self.merge("pr")
+        self.assertNotEqual(self.sig(sha)["status"], "valid")              # 배포본을 모르면 받지 않는다
+        self.assertEqual(self.sig(sha, base=dep)["status"], "valid")
+        self.assertEqual(self.sig(sha, base=dep)["merge"]["head"], pr)
+        # 둘 다 이미 배포된 내용뿐이면 받지 않는다
+        self.git("switch", "-q", "-c", "old1", base)
+        o1 = self.commit({"j.txt": "1"}, None)
+        self.git("switch", "-q", "-c", "old2", base)
+        self.commit({"k.txt": "2"}, None)
+        self.git("switch", "-q", "old1")
+        both = self.merge("old2")
+        self.git("switch", "-q", "-c", "later", both)
+        self.commit({"l.txt": "3"}, None)
+        s = self.sig(both, base=self.git("rev-parse", "HEAD"))
+        self.assertEqual(s["note"], "이미 배포된 내용만 합친 병합")
+        self.assertTrue(o1)
+
+    def test_stack_signers(self):
+        """스택의 signers 밖의 서명자가 서명한 부모는 믿지 않는다."""
+        self.two_branches(feat_key="you")
+        sha = self.merge("feat")
+        self.assertEqual(self.sig(sha)["status"], "valid")
+        s = self.sig(sha, st={"accept_merges": True, "signers": ["me"]})
+        self.assertNotEqual(s["status"], "valid")
+        self.assertIn("허락되지 않은 서명자", s["note"])

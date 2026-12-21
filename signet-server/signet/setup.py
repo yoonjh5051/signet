@@ -135,6 +135,7 @@ def proxy_help(listen, domain):
     일시정지·재개      POST /ops/v1/stacks/pause, /ops/v1/stacks/resume
     웹 화면([ops] web)  GET /ops/ui/*,  POST /ops/v1/web/login, /ops/v1/web/logout
     승인·되돌리기      POST /ops/v1/deploys/approve, /ops/v1/stacks/rollback
+    이력 이어 받기      POST /ops/v1/stacks/accept-history
     앱의 관리          GET·POST /ops/v1/manage/*,  POST /ops/v1/signers/check
   웹 화면은 HTTPS 로만 쓸 수 있습니다(세션 쿠키가 Secure 입니다)."""
 
@@ -324,6 +325,7 @@ def add_stack(argv):
     if a.ci:
         body.append(f"ci_workflow = {tq(a.ci)}")
     body += ["# require_signed = \"all\"      # 끝 커밋만이 아니라 모든 커밋에 서명을 요구한다",
+             "# accept_merges = false       # GitHub 병합 단추로 만든 병합 커밋을 받지 않는다(기본은 다시 계산해 같으면 받는다)",
              "# rollback = true             # 배포가 실패하면 컨테이너도 이전 이미지로 되돌린다", "",
              "# compose 정책 검사에서 허락할 것.  sudo signet check " + a.name + "  이 필요한 값을 보여 준다.",
              "# [allow]", '# binds = ["/srv/' + a.name + '-data"]', ""]
@@ -426,6 +428,12 @@ def check(argv):
         known = _signer_names()
         gone = [x for x in st["signers"] if x not in known]
         line(not gone, "허락된 서명자", ", ".join(st["signers"]) + (f"  (허용 키 목록에 없는 이름: {', '.join(gone)})" if gone else ""))
+    if v.accepts_merges(st):
+        ver = v._git_version()
+        line(True if ver >= v.MERGE_TREE_GIT else None, "GitHub 병합 받기", "켜짐" if ver >= v.MERGE_TREE_GIT
+             else f"git {ver[0]}.{ver[1]} 이라 병합 커밋은 받지 못합니다. git 2.38 이상이 필요합니다")
+    else:
+        line(None, "GitHub 병합 받기", "꺼짐 (accept_merges = false)")
     if st.get("approval") == "required":
         from . import accounts as acc
         try:
@@ -440,9 +448,11 @@ def check(argv):
     if not tip:
         line(None, "끝 커밋", "아직 받은 커밋이 없습니다(배포 키를 GitHub 에 등록했는지, 감시가 도는지 확인)")
     else:
-        sig = v.stack_signature(repo_dir, tip, st)
+        sig = v.stack_signature(repo_dir, tip, st, old)
         sig_ok = sig["status"] == "valid"
         what = f"유효 ({sig['principal']})" if sig_ok else v.reject_reason(sig)
+        if sig_ok and sig.get("via") == "merge":
+            what += f", GitHub 병합 {((sig.get('merge') or {}).get('head') or '')[:7]}을 다시 계산해 확인"
         line(sig_ok, f"끝 커밋 {tip[:7]} 의 서명", what)
         if old and old != tip:
             rc, _, _ = v.git(repo_dir, "merge-base", "--is-ancestor", old, tip)
@@ -548,6 +558,11 @@ def doctor(argv):
     except Exception as e:
         line(False, "설정", str(e)[:300])
         return "\n".join(out + ["문제 1건"]), 1
+    from . import verify as v
+    merges = [n for n, st in cfg["stacks"].items() if v.accepts_merges(st)]
+    if merges and v._git_version() < v.MERGE_TREE_GIT:
+        gv = v._git_version()
+        line(None, "GitHub 병합 받기", f"git {gv[0]}.{gv[1]} 이라 병합 커밋은 받지 못합니다. 쓰려면 git 2.38 이상으로 올리세요")
 
     off = []
     for u in UNITS:

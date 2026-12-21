@@ -20,7 +20,7 @@ STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 # 창구가 받는 POST 경로(PREFIX 뒤). 창구와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
 OPS_PREFIX = "/ops/v1"
 OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
-            "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/deploys/approve", "/web/login", "/web/logout",
+            "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/stacks/accept-history", "/deploys/approve", "/web/login", "/web/logout",
             # 관리(앱의 관리 세션으로만 받는다. 웹 화면은 보기만 한다)
             "/manage/password", "/manage/otp", "/manage/accounts", "/manage/github", "/manage/signers/remove",
             "/manage/signers/approve", "/manage/settings")
@@ -266,7 +266,8 @@ def load_config(include_removed=False):
             if isinstance(st, dict) and fn[:-5] not in cfg["stacks"]:
                 st["managed"] = True
                 # 요청으로 만든 스택이 정할 수 없는 것들. 서버 설정에서만 온다.
-                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed", "host") + OWNER_KEYS:
+                for k in ("allow", "trust_deploy_owner", "deploy_user", "rollback", "require_signed", "host",
+                          "accept_merges") + OWNER_KEYS:
                     st.pop(k, None)
                 du = (cfg.get("remote_stacks") or {}).get("deploy_user")
                 if isinstance(du, str) and NAME_RE.match(du):
@@ -311,6 +312,8 @@ def load_config(include_removed=False):
         if sg is not None and not (isinstance(sg, list) and sg and all(
                 isinstance(x, str) and SIGNER_NAME_RE.match(x) for x in sg)):
             raise ValueError(f"스택 {name}: signers 는 서명자 이름의 목록이다 (예: [\"alice\", \"build-pc\"]). 비워 둘 수 없다")
+        if st.get("accept_merges") not in (None, True, False):
+            raise ValueError(f"스택 {name}: accept_merges 는 true 나 false 만 적을 수 있다")
         if st.get("approval") not in (None, "required"):
             raise ValueError(f"스택 {name}: approval 은 \"required\" 만 적을 수 있다")
         ap = st.get("approvers")

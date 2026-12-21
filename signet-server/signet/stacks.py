@@ -234,3 +234,35 @@ def redeploy(req):
     os.close(fd)
     c.emit("deploy_retry", "info", f"{name} 재배포 요청", f"{_by(req)} 다시 배포를 요청했습니다.", stack=name,
            account=_who(req))
+
+
+HISTORY_HOURS = 24                      # 이력 이어 받기 승인은 하루 안에 배포 부품이 써야 한다
+
+
+def accept_history(req, approve):
+    """강제 푸시로 이력이 바뀌어 거부된 끝 커밋 하나를 새 기준으로 받기로 한다(명세 6.15).
+
+    approve(target): 요청에 붙은 서명한 승인을 확인하고 서명한 키의 이름을 돌려준다(enroll.check_approval).
+    대상은 "<스택>:<커밋>" 이다. 서명 판정과 배포는 배포 부품이 다음 주기에 다시 한다.
+    """
+    import time
+    name, commit = req.get("name"), req.get("commit")
+    st = c.load_config()["stacks"].get(name) if isinstance(name, str) and c.NAME_RE.match(name) else None
+    if not st:
+        raise Rejected(f"{str(name)[:40]} 스택이 없습니다.")
+    if not (isinstance(commit, str) and c.SHA_RE.match(commit)):
+        raise Rejected("커밋 형식이 올바르지 않습니다.")
+    tip = (c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}).get("tip")
+    if commit != tip:
+        raise Rejected(f"{commit[:7]}은 지금 끝 커밋이 아닙니다.")
+    who = approve(f"{name}:{commit}")
+    allowed = st.get("signers")
+    if allowed is not None and who not in allowed:
+        raise Rejected(f"{who} 키는 이 스택에 허락되지 않은 서명자입니다.")
+    os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
+    expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + HISTORY_HOURS * 3600))
+    c.write_json(f"{c.STATE}/deploy/{name}.history", {"commit": commit, "by": who, "account": _who(req),
+                                                     "at": c.now(), "expires": expires})
+    c.emit("history_accept_requested", "info", f"{name} 이력 이어 받기 요청",
+           f"{_by(req)} {commit[:7]}부터 새 이력으로 받기로 했습니다. 서명한 키는 {who}입니다.",
+           stack=name, commit=commit, account=_who(req), signer=who)
