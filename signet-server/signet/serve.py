@@ -59,8 +59,6 @@ def require_otp():
 # OTP 필수인 서버에서 OTP 없이 로그인한 웹 세션이 쓸 수 있는 경로(OTP 를 켜는 데 필요한 것뿐)
 SETUP_GET = ("/web/me",)
 
-ADMIN_EVENTS = ("settings_", "account_", "login_failed", "otp_failed", "admin_rejected", "gh_token_", "owners_changed",
-                "ssh_ban", "token_revoked", "notify_")      # admin 에게만 내보내는 알림(종류의 앞머리)
 _otp_setup = {}        # 계정 → (만료 시각, 아직 저장하지 않은 OTP 키, 확인 시도 수). 메모리에만 둔다
 FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
@@ -913,7 +911,9 @@ class H(BaseHTTPRequestHandler):
         sc = self.scope(web[0] if web else self.token_account)
         who = web[0] if web else self.token_account
         # 계정을 적어 두기 전에 등록한 기기는 예전처럼 전부 받는다
-        self.full = who is None or accounts.role_of(accounts.load().get(who) or {"role": "viewer"}) == "admin"
+        self.role = None if who is None else accounts.role_of(accounts.load().get(who) or {"role": "viewer"})
+        self.me = who
+        self.full = self.role in (None, "admin")
         self.seen = None           # 보이는 스택 이름들. None 이면 전부
         if sc is not None:
             self.seen = {x.get("name") for x in (read_json("status.json") or {}).get("stacks", [])
@@ -969,15 +969,31 @@ class H(BaseHTTPRequestHandler):
         after = c.event_no(since)       # 사건 번호는 숫자로 비교한다
 
         seen, full = getattr(self, "seen", None), getattr(self, "full", True)
+        role, me = getattr(self, "role", None), getattr(self, "me", None)
 
         def mine(lst):
-            """범위를 정해 둔 계정에는 보이는 스택의 사건만. 계정·로그인·GitHub 같은 관리 알림과 요청한 주소는 admin 에게만."""
+            """역할이 받을 알림만 내보낸다(accounts.EVENT_ROLE). 범위를 정해 둔 계정에는 보이는 스택의 것만.
+
+            요청한 주소는 admin 에게만 간다. 배포 승인 대기는 승인할 수 있는 사람에게만 눈에 띄게 보낸다.
+            """
             if seen is not None:
                 lst = [e for e in lst if e.get("stack") in seen]
-            if not full:
-                lst = [{k: v for k, v in e.items() if k != "ip"} for e in lst
-                       if not str(e.get("type", "")).startswith(ADMIN_EVENTS)]
-            return lst
+            if full:
+                return lst
+            out, who_ok = [], None
+            for e in lst:
+                if not accounts.event_for(e, role, me):
+                    continue
+                e = {k: v for k, v in e.items() if k != "ip"}
+                if e.get("type") == "deploy_approval_pending":
+                    if who_ok is None:
+                        who_ok = {x.get("name"): (x.get("approval") or {}).get("approvers")
+                                  for x in (read_json("status.json") or {}).get("stacks", [])}
+                    ap = who_ok.get(e.get("stack"))
+                    if not (isinstance(ap, list) and me in ap):       # 승인자가 아니다: 알고만 있으면 된다
+                        e["severity"] = "info"
+                out.append(e)
+            return out
 
         def fresh():
             evs = read_lines("events.jsonl")

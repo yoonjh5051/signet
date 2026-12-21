@@ -61,6 +61,35 @@ def can(role, what):
 REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
 
 
+# 알림을 받을 가장 낮은 역할. "그 알림을 받고 할 수 있는 일이 있는 사람"에게만 보낸다.
+# 여기에 없는 종류는 admin 에게만 간다(새 알림을 더하다가 모두에게 새지 않게).
+EVENT_ROLE = {
+    # 배포와 배포 조작, 스택 구성, 서비스 상태: 보는 사람 모두
+    "commit_seen": "viewer", "deploy_started": "viewer", "deploy_retry": "viewer", "deploy_observed": "viewer",
+    "deploy_succeeded": "viewer", "deploy_failed": "viewer", "deploy_rejected": "viewer", "deploy_skipped": "viewer",
+    "deploy_rollback": "viewer", "signature_rejected": "viewer", "non_fast_forward": "viewer",
+    "stack_paused": "viewer", "stack_resumed": "viewer", "stack_rejected": "viewer", "rollback_rejected": "viewer",
+    "deploy_approval_pending": "viewer", "deploy_approved": "viewer", "deploy_approval_declined": "viewer",
+    "approval_rejected": "viewer", "stack_added": "viewer", "stack_removed": "viewer",
+    "container_unhealthy": "viewer", "container_recovered": "viewer",
+    # 서명 키가 늘거나 줄었다: 커밋에 서명하는 사람부터
+    "signer_added": "deployer", "signer_removed": "deployer",
+}
+# 자기 계정에 생긴 일은 역할과 무관하게 본인에게 간다(계정이 털린 것을 본인이 가장 먼저 알아챈다)
+EVENT_SELF = ("account_changed", "login_failed", "otp_failed")
+
+
+def event_for(e, role, me=None):
+    """이 알림이 그 역할의 계정에 가는가. role 이 None 이면 전부(계정을 적어 두기 전에 등록한 기기)."""
+    if role is None or role == "admin":
+        return True
+    kind = e.get("type")
+    if me and kind in EVENT_SELF and e.get("account") == me:
+        return True
+    need = EVENT_ROLE.get(kind) if isinstance(kind, str) else None
+    return need is not None and ROLES.index(role) >= ROLES.index(need)
+
+
 def scope_of(rec):
     """이 계정에 보이는 저장소. None 이면 전부다. admin 은 늘 전부 본다.
 

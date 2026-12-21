@@ -426,7 +426,7 @@ class AccountsTest(unittest.TestCase):
         with open(f"{self.d}/state/status.json", "w") as f:
             json.dump({"stacks": []}, f)
         with open(f"{self.d}/state/events.jsonl", "w") as f:
-            f.write("".join(json.dumps({"id": f"{i:06d}", "type": "t"}) + "\n" for i in range(1, 8)))
+            f.write("".join(json.dumps({"id": f"{i:06d}", "type": "deploy_started"}) + "\n" for i in range(1, 8)))
 
         cookie, r = self.web_login("dan")
         sc = r.headers["Set-Cookie"]
@@ -946,6 +946,70 @@ class AccountsTest(unittest.TestCase):
         self.assertNotIn("repos", a.load()["root1"])
         self.assertNotIn("repos", a.load()["dan"])
         self.assertEqual(names(dc), ["shop", "blog"])
+
+    def test_events_by_role(self):
+        """알림은 그것으로 할 일이 있는 역할에만 간다. 자기 계정의 일은 본인에게 간다. 모르는 종류는 admin 에게만."""
+        import hashlib
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("dan", PW, role="deployer")
+        admin.add_account("amy", PW, role="deployer")
+        admin.add_account("vera", PW, role="viewer")
+        open(c.EVENTS, "w").close()
+        c.write_json(f"{c.STATE}/status.json", {"stacks": [{"name": "shop", "repo": "octocat/shop", "approval": {"approvers": ["amy"]}},
+                                                          {"name": "blog", "repo": "octocat/blog", "approval": {"approvers": None}}]})
+        for kind, extra in (("deploy_started", {"stack": "shop"}), ("stack_added", {"stack": "shop"}), ("container_unhealthy", {"stack": "shop"}),
+                            ("signer_added", {}), ("signer_removed", {}), ("signer_pending", {"account": "dan"}), ("signer_declined", {}),
+                            ("signer_token_renewed", {}), ("cert_expiring", {}), ("reboot_required", {}), ("ups_on_battery", {}),
+                            ("backup_failed", {}), ("daily_summary", {}), ("account_added", {"account": "eve"}), ("ssh_ban", {}),
+                            ("gh_token_excess", {}), ("settings_changed", {"account": "root1"}), ("some_new_kind", {}),
+                            ("account_changed", {"account": "dan"}), ("account_changed", {"account": "vera"}),
+                            ("otp_failed", {"account": "dan", "ip": "1.2.3.4"}), ("login_failed", {"account": "amy", "ip": "1.2.3.4"}),
+                            ("deploy_approval_pending", {"stack": "shop"}), ("deploy_approval_pending", {"stack": "blog"})):
+            c.emit(kind, "warning", kind, "", **extra)
+        toks = {}
+        with open(serve.TOKENS, "w") as f:
+            for who in ("root1", "dan", "amy", "vera", ""):
+                toks[who] = "sgt_" + (who or "old").ljust(40, "x")
+                f.write(f"{hashlib.sha256(toks[who].encode()).hexdigest()} pc-{who or 'old'} {who}".rstrip() + "\n")
+        get = lambda who: self.web("GET", "/events?tail=1&limit=500", headers={"Authorization": "Bearer " + toks[who]}).json["events"]    # noqa: E731
+        kinds = lambda who: sorted({e["type"] for e in get(who)})    # noqa: E731
+        everyone = ["container_unhealthy", "deploy_approval_pending", "deploy_started", "stack_added"]
+        self.assertEqual(kinds("vera"), sorted(everyone + ["account_changed"]))
+        self.assertEqual(kinds("dan"), sorted(everyone + ["signer_added", "signer_removed", "account_changed", "otp_failed"]))
+        self.assertEqual(kinds("amy"), sorted(everyone + ["signer_added", "signer_removed", "login_failed"]))
+        self.assertEqual(len(get("root1")), 24)
+        self.assertEqual(len(get("")), 24)                               # 계정을 적어 두기 전에 등록한 기기는 예전처럼 전부
+        # 자기 계정의 일만 온다. 주소는 admin 에게만 간다
+        self.assertEqual([e["account"] for e in get("vera") if e["type"] == "account_changed"], ["vera"])
+        self.assertEqual([e["account"] for e in get("dan") if e["type"] in ("account_changed", "otp_failed")], ["dan", "dan"])
+        self.assertNotIn("ip", json.dumps(get("dan")))
+        self.assertIn("ip", json.dumps(get("root1")))
+        # 배포 승인 대기: 승인할 수 있는 사람에게만 눈에 띄게
+        sev = lambda who: {e["stack"]: e["severity"] for e in get(who) if e["type"] == "deploy_approval_pending"}    # noqa: E731
+        self.assertEqual(sev("amy"), {"shop": "warning", "blog": "info"})
+        self.assertEqual(sev("dan"), {"shop": "info", "blog": "info"})
+        self.assertEqual(sev("root1"), {"shop": "warning", "blog": "warning"})
+        # 웹 세션도 같은 규칙이다
+        serve.WEB.update(on=True, ttl=600, require_otp=False)
+        serve._web.clear()
+        self.addCleanup(lambda: serve.WEB.update(on=False))
+        ck = self.web_login("vera")[0]
+        self.assertEqual(sorted({e["type"] for e in self.web("GET", "/events?tail=1&limit=500", cookie=ck).json["events"]}),
+                         sorted(everyone + ["account_changed"]))
+
+    def test_every_event_kind_is_placed(self):
+        """코드가 내는 알림 종류는 전부 표에 있거나, admin 전용으로 적어 둔 것이어야 한다(새 알림을 넣고 잊지 않게)."""
+        import re
+        admin_only = {"signer_pending", "signer_declined", "signer_rejected", "signer_token_renewed", "token_revoked",
+                      "account_added", "account_changed", "account_removed", "account_rejected", "login_failed", "otp_failed",
+                      "admin_rejected", "settings_changed", "gh_token_changed", "gh_token_excess", "gh_token_ok", "gh_token_rejected",
+                      "gh_token_restored", "owners_changed", "ssh_ban", "notify_failed", "notify_ok", "cert_expiring", "reboot_required",
+                      "ups_on_battery", "ups_restored", "backup_failed", "backup_ok", "daily_summary", "disk_low", "disk_ok"}
+        src = "".join(open(fn, encoding="utf-8").read() for fn in glob.glob(os.path.join(os.path.dirname(serve.__file__), "*.py")))
+        found = set(re.findall(r'emit\(\s*"([a-z_]+)"', src)) | set(re.findall(r'"(deploy_(?:succeeded|failed|rejected|skipped))"', src))
+        self.assertGreater(len(found), 40)
+        self.assertEqual(sorted(found - set(a.EVENT_ROLE) - admin_only), [])
+        self.assertEqual(sorted(set(a.EVENT_ROLE) & admin_only), [])
 
     def test_registered_device_is_not_locked_out(self):
         """남이 틀린 비밀번호를 계속 보내 계정을 잠가도, 조회 토큰을 가진 기기는 로그인된다."""

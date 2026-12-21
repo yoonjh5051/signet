@@ -318,10 +318,15 @@ def main():
     if not first:
         # ── 달라진 것만 사건으로 ──
         pc, nc = prev.get("containers") or {}, st["containers"] or {}
+        names = sorted((x.get("name") for x in st.get("stacks", []) if x.get("name")), key=len, reverse=True)
+
+        def owner(n):
+            """컨테이너가 속한 스택(compose 가 붙인 이름 `<스택>-<서비스>-<번호>`). 저장소 범위를 정한 계정에도 알림이 가게 한다."""
+            return next((s for s in names if n.startswith(s + "-") or n.startswith(s + "_")), None)
         for n in sorted(set(nc.get("unhealthy", [])) - set(pc.get("unhealthy", []))):
-            c.emit("container_unhealthy", "warning", f"컨테이너 비정상: {n}", "", container=n)
+            c.emit("container_unhealthy", "warning", f"컨테이너 비정상: {n}", "", container=n, stack=owner(n))
         for n in sorted(set(pc.get("unhealthy", [])) - set(nc.get("unhealthy", []))):
-            c.emit("container_recovered", "info", f"컨테이너 정상화: {n}", "", container=n)
+            c.emit("container_recovered", "info", f"컨테이너 정상화: {n}", "", container=n, stack=owner(n))
 
         pu, nu = (prev.get("host") or {}).get("ups") or {}, st["host"]["ups"] or {}
         if nu.get("status") == "on_battery" and pu.get("status") != "on_battery":
