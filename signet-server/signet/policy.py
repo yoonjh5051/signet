@@ -134,7 +134,7 @@ def _local_path(v, base):
         return None
     if v.startswith("oci-layout://"):
         v = v[len("oci-layout://"):].split("@", 1)[0].split(":", 1)[0] or "/"
-    elif v.startswith(REMOTE_CONTEXT) or "://" in v:
+    elif v.startswith(REMOTE_CONTEXT):              # 모르는 "xx://" 는 원격으로 치지 않고 경로로 검사한다
         return None
     return v if v.startswith("/") else os.path.join(base, v)
 

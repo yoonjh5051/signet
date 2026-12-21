@@ -145,6 +145,7 @@ class PolicyTest(unittest.TestCase):
             "cache_to local": {"context": dd, "cache_to": ["type=local,dest=/etc/cron.d"]},
             "cache_from local": {"context": dd, "cache_from": ["type=local,src=/root"]},
             "모르는 캐시 종류": {"context": dd, "cache_to": ["type=s3,bucket=x"]},
+            "모르는 접두사": {"context": dd, "additional_contexts": {"a": "../../../etc://x"}},
         }
         for label, b in cases.items():
             self.assertEqual(len(self.check({"x": {"build": b}})), 1, label)
