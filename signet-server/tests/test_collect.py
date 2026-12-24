@@ -3,7 +3,9 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -26,6 +28,24 @@ class CollectTest(unittest.TestCase):
                 return [(e["type"], e.get("container")) for e in map(json.loads, f)]
         except OSError:
             return []
+
+    def test_expired_cert_is_not_negative_days(self):
+        now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+        for at, want in (("2027-01-20T00:00:00Z", None),
+                         ("2026-12-30T12:00:00Z", ("인증서 만료 임박", "6일 남았습니다.")),
+                         ("2026-12-24T20:00:00Z", ("인증서 만료 임박", "하루 안에 만료됩니다.")),
+                         ("2026-12-21T12:00:00Z", ("인증서 만료", "2026-12-21T12:00:00Z에 만료됐습니다."))):
+            self.assertEqual(collect.cert_warning(at, now), want)
+
+    def test_backup_limit_is_reported(self):
+        """앱이 경고에 적을 기한은 서버 설정의 값이다."""
+        with open(f"{self.d}/a.dump", "w"):
+            pass
+        os.utime(f"{self.d}/a.dump", (time.time() - 30 * 3600,) * 2)
+        got = collect.backups({"backups": {"day": {"dir": self.d, "pattern": "*.dump"},
+                                           "slow": {"dir": self.d, "pattern": "*.dump", "max_age_hours": 50}}})
+        self.assertEqual({k: (b["last_result"], b["max_age_hours"]) for k, b in got.items()},
+                         {"day": ("stale", 26), "slow": ("ok", 50)})
 
     def test_ci_answer_does_not_overwrite_a_new_commit(self):
         """GitHub 에 묻는 동안 검증 부품이 새 커밋을 적으면 그것을 남긴다. 되돌리면 새 커밋이 배포되지 않는다."""

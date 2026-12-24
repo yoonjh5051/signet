@@ -3,7 +3,7 @@
 use signet::api::UpsStatus;
 use signet::util::{fmt_local_str, fmt_relative_str, now_unix, parse_utc, short_hash};
 
-use crate::app::{Action, App, ScrollId, View};
+use crate::app::{cert_left, Action, App, ScrollId};
 use crate::gfx::{font, glyph, Btn, Rect, Tone, Ui};
 
 use super::{column, f, fmt_gb, group, meters, section_title, sig_label, stack_state, Meter};
@@ -79,9 +79,9 @@ pub(super) fn overview(ui: &mut Ui, app: &App, r: Rect) {
             };
             ui.icon(Rect::new(x + 14.0, y + 12.0, 24.0, 24.0), g, 15.0, fg);
             ui.text_wrap(x + 48.0, y + 13.0, w - 96.0, &issue.text, font(13.5), t.text);
-            if let Some(v) = issue.nav {
+            if let Some(go) = &issue.nav {
                 ui.icon(Rect::new(ir.right() - 36.0, y, 24.0, heights[i]), glyph::FORWARD, 12.0, t.text3);
-                ui.hit(ir, Action::Nav(v));
+                ui.hit(ir, go.clone());
             }
             y += heights[i];
             if i + 1 < issues.len() {
@@ -114,7 +114,7 @@ pub(super) fn overview(ui: &mut Ui, app: &App, r: Rect) {
             ui.pill(cx + 22.0 + pw, cy + 60.0, sl, stone);
             let tip = s.github_tip.as_deref().map(short_hash).unwrap_or("—");
             ui.text(Rect::new(cx + 16.0, cy + 86.0, cw - 32.0, 16.0), &format!("{tip}  {}", s.github_tip_seen_at.as_deref().map(fmt_relative_str).unwrap_or_default()), font(11.5).mono(), t.text3);
-            ui.hit(card, Action::Nav(View::Stacks));
+            ui.hit(card, Action::OpenStack(s.name.clone()));
         }
         let rows = st.stacks.len().div_ceil(cols).max(1);
         y += rows as f32 * (112.0 + gap) + 14.0;
@@ -193,9 +193,8 @@ pub(super) fn overview(ui: &mut Ui, app: &App, r: Rect) {
                 fields.push(f("업데이트", "재부팅 필요"));
             }
             if let Some(c) = &h.cert_expires_at {
-                let days = parse_utc(c).map(|t| (t - now_unix()) / 86400);
-                fields.push(f("인증서 만료", match days {
-                    Some(d) => format!("{} · {d}일 남음", fmt_local_str(c)),
+                fields.push(f("인증서 만료", match parse_utc(c) {
+                    Some(t) => format!("{} · {}", fmt_local_str(c), cert_left(t - now_unix())),
                     None => c.clone(),
                 }));
             }

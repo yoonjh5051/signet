@@ -3,7 +3,7 @@
 use signet::settings::ThemeMode;
 use signet::{deps, paths, settings};
 
-use crate::app::{Action, App, Conn, RegStatus, ScrollId, SigningState};
+use crate::app::{Action, App, AuthIssue, Conn, RegStatus, ScrollId, SigningState};
 use crate::gfx::{font, Btn, Rect, Tone, Ui};
 
 use super::{column, section_title, segmented, set_card, set_row, SET_ROW};
@@ -209,7 +209,11 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     set_card(ui, x, y, w, 2);
     let token = match &app.conn {
         Conn::NoToken => "토큰 없음 (서버 미등록)",
-        Conn::Unauthorized => "토큰이 폐기됐거나 맞지 않습니다",
+        Conn::Unauthorized => match app.auth_issue() {
+            Some(AuthIssue::Pending) => "관리자 승인을 기다리는 중입니다",
+            Some(AuthIssue::Declined) => "키 등록 요청이 거부되었습니다",
+            _ => "토큰이 폐기됐거나 맞지 않습니다",
+        },
         _ => "토큰은 Windows 자격 증명 관리자에 저장돼 있습니다",
     };
     let server = if app.settings.server_url.is_empty() { "서버 주소 없음" } else { app.settings.server_url.as_str() };

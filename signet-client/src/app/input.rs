@@ -189,7 +189,7 @@ impl App {
                 self.check_unknown_commits();
             }
             Msg::Status(Ok(s)) => {
-                self.status = Some(*s);
+                self.set_status(*s);
                 self.conn = Conn::Online;
                 self.check_unknown_commits();
             }

@@ -1,12 +1,12 @@
 //! 서버에서 받은 것: 읽지 않은 알림, 낯선 커밋, 경보, 새 사건의 처리.
 
-use signet::api::{event_after, Event, Severity, SigStatus};
+use signet::api::{event_after, Event, Severity, SigStatus, Status};
 use signet::util::{self, now_unix};
 
 use crate::tray::Level;
 use crate::win;
 
-use super::{Alert, App, Conn, EnrollPhase, View, WinKind};
+use super::{auth_issue, shifted_row, Alert, App, AuthIssue, Conn, EnrollPhase, ScrollId, View, WinKind};
 
 impl App {
     // ── 서버 ──
@@ -30,6 +30,40 @@ impl App {
             self.state.save();
             self.update_tray();
         }
+    }
+
+    /// 조회가 401 이면 그 까닭.
+    pub fn auth_issue(&self) -> Option<AuthIssue> {
+        let awaiting = self.net.awaiting_approval.load(std::sync::atomic::Ordering::SeqCst);
+        (self.conn == Conn::Unauthorized).then(|| auth_issue(self.declined, awaiting))
+    }
+
+    /// 알림·기록에 새 항목이 오기 직전에 부른다. 선택은 줄 번호라서, 그대로 두면 읽던 상세가 다른 항목으로 바뀐다.
+    pub(super) fn follow_new_rows(&mut self, v: View, old_len: usize, added: usize) {
+        let shown = self.view == v && self.onboard.is_none() && self.main_visible();
+        match shifted_row(self.selected.get(&v).copied(), old_len, added, shown) {
+            Some(i) => {
+                self.selected.insert(v, i);
+            }
+            None => {
+                self.selected.remove(&v);
+                if self.view == v {
+                    self.scroll.remove(&ScrollId::Detail);
+                }
+            }
+        }
+    }
+
+    /// 새 상태를 받는다. 스택이 늘거나 빠져 순서가 바뀌어도 고른 스택은 그대로 둔다.
+    pub(super) fn set_status(&mut self, s: Status) {
+        if let Some(old) = self.status.as_ref().filter(|o| !o.stacks.is_empty()) {
+            let i = self.selected.get(&View::Stacks).copied().unwrap_or(0).min(old.stacks.len() - 1);
+            match s.stacks.iter().position(|st| st.name == old.stacks[i].name) {
+                Some(n) => self.selected.insert(View::Stacks, n),
+                None => self.selected.remove(&View::Stacks),
+            };
+        }
+        self.status = Some(s);
     }
 
     /// 서버 정보가 오래됐는지 (`generated_at` 이 3분 넘게 지남). 지난 초를 돌려준다.
@@ -118,6 +152,7 @@ impl App {
             self.state.save();
             return;
         }
+        self.follow_new_rows(View::Events, self.state.events.len(), events.len());
         self.state.push_events(&events);
         self.state.save();
         // 이 PC 의 키 요청이 거부됐으면 승인 대기를 멈춘다 (서버 0.11).
@@ -174,5 +209,28 @@ impl App {
         // 사건이 왔으면 상태도 바뀌었을 가능성이 높다.
         self.net.request_refresh();
         self.invalidate(WinKind::Main);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 읽던 항목은 새 항목이 와도 그대로다.
+    #[test]
+    fn selection_follows_new_rows() {
+        assert_eq!(shifted_row(Some(2), 10, 3, true), Some(5));
+        assert_eq!(shifted_row(None, 10, 1, true), Some(1), "고르지 않았으면 맨 위 항목을 보고 있던 것이다");
+        assert_eq!(shifted_row(Some(99), 10, 1, true), Some(10), "목록보다 큰 번호는 마지막 줄로 본다");
+        assert_eq!(shifted_row(None, 0, 4, true), None, "비어 있던 목록이면 가장 최근 것");
+        assert_eq!(shifted_row(Some(2), 10, 1, false), None, "보고 있지 않았으면 다음에 가장 최근 것부터");
+    }
+
+    #[test]
+    fn auth_issue_reasons() {
+        assert_eq!(auth_issue(false, true), AuthIssue::Pending);
+        assert_eq!(auth_issue(true, false), AuthIssue::Declined);
+        assert_eq!(auth_issue(true, true), AuthIssue::Declined);
+        assert_eq!(auth_issue(false, false), AuthIssue::Revoked);
     }
 }

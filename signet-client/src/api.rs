@@ -378,6 +378,8 @@ pub struct Backup {
     pub last_ok_at: Option<String>,
     #[serde(deserialize_with = "nd")]
     pub last_result: BackupResult,
+    /// 이 시간 안에 새 백업이 있어야 한다 (서버 설정, 0.15.5 부터 준다).
+    pub max_age_hours: Option<f64>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -829,6 +831,7 @@ mod tests {
         assert_eq!(host.disk.len(), 3);
         assert_eq!(host.ups.unwrap().status, UpsStatus::Online);
         assert_eq!(s.backups["shop-db"].last_result, BackupResult::Ok);
+        assert_eq!(s.backups["shop-db"].max_age_hours, Some(26.0));
         assert!(s.stacks.iter().all(Stack::on_github));
         assert_eq!(s.stacks[0].repo_label(), "octocat/shop");
     }

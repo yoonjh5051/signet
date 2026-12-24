@@ -25,6 +25,8 @@ use signet::signlog::{self, SignRecord};
 use signet::sshkey::KeyInfo;
 use signet::util::{now_unix, Secret};
 
+pub use issues::cert_left;
+
 use crate::gfx::{Theme, Tone};
 use crate::manage::{ApproveJob, Manage};
 use crate::net::{self, EnrollResult};
@@ -96,6 +98,8 @@ pub enum ScrollId {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Action {
     Nav(View),
+    /// 배포 화면에서 그 스택을 연다 (스택 이름).
+    OpenStack(String),
     /// 관리 화면의 동작.
     Manage(crate::manage::MAct),
     Select(usize),
@@ -488,7 +492,33 @@ fn done_event(op: net::StackOp) -> Option<&'static str> {
 pub struct Issue {
     pub tone: Tone,
     pub text: String,
-    pub nav: Option<View>,
+    /// 누르면 할 일 (화면 옮기기, 그 스택 열기).
+    pub nav: Option<Action>,
+}
+
+/// 조회가 401 인 까닭 (`Conn::Unauthorized`). 화면마다 같은 까닭을 말하도록 여기서 정한다.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AuthIssue {
+    /// 이 PC 의 키가 관리자의 승인을 기다린다. 승인되면 저절로 풀린다.
+    Pending,
+    /// 등록 요청이 거부됐다.
+    Declined,
+    /// 토큰이 폐기됐거나 맞지 않는다.
+    Revoked,
+}
+
+fn auth_issue(declined: bool, awaiting: bool) -> AuthIssue {
+    match (declined, awaiting) {
+        (true, _) => AuthIssue::Declined,
+        (_, true) => AuthIssue::Pending,
+        _ => AuthIssue::Revoked,
+    }
+}
+
+/// 최근 것이 위에 오는 목록(알림·기록)에 `added` 개가 더 왔을 때 고른 줄. 보고 있던 항목을 그대로 둔다.
+/// 그 화면을 보고 있지 않았으면 선택을 풀어 다음에 가장 최근 것부터 보인다.
+fn shifted_row(sel: Option<usize>, old_len: usize, added: usize, shown: bool) -> Option<usize> {
+    (shown && old_len > 0).then(|| sel.unwrap_or(0).min(old_len - 1) + added)
 }
 
 /// 닫을 때까지 떠 있는 경보.

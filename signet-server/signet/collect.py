@@ -83,6 +83,19 @@ def cert_expiry(cfg):
     return v
 
 
+def cert_warning(expires_at, now=None):
+    """만료가 14일 안이거나 이미 지났으면 알림의 (제목, 내용). 만료된 뒤에도 마지막으로 본 만료 시각이 남아 있다."""
+    left = datetime.strptime(expires_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc) \
+        - (now or datetime.now(timezone.utc))
+    if left.total_seconds() <= 0:
+        return "인증서 만료", f"{expires_at}에 만료됐습니다."
+    if left.days < 1:
+        return "인증서 만료 임박", "하루 안에 만료됩니다."
+    if left.days < 14:
+        return "인증서 만료 임박", f"{left.days}일 남았습니다."
+    return None
+
+
 def updates():
     v, fresh = c.cache_get("updates", 3600)
     if fresh:
@@ -117,12 +130,13 @@ def backups(cfg):
                 newest = max(os.path.getmtime(f) for f in files)
         except OSError:
             pass
-        max_age = b.get("max_age_hours", 26) * 3600
-        ok = newest is not None and time.time() - newest < max_age
+        hours = b.get("max_age_hours", 26)
+        ok = newest is not None and time.time() - newest < hours * 3600
         res[name] = {
             "last_ok_at": datetime.fromtimestamp(newest, timezone.utc)
             .strftime("%Y-%m-%dT%H:%M:%SZ") if newest else None,
             "last_result": "ok" if ok else "stale",
+            "max_age_hours": hours,
         }
     return res
 
@@ -411,11 +425,10 @@ def main():
 
         ce = st["host"]["cert_expires_at"]
         if ce:
-            days = (datetime.strptime(ce, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                    - datetime.now(timezone.utc)).days
             v, fresh = c.cache_get("cert_warned", 86400)
-            if days < 14 and not fresh:
-                c.emit("cert_expiring", "warning", "인증서 만료 임박", f"{days}일 남았습니다.")
+            warn = cert_warning(ce)
+            if warn and not fresh:
+                c.emit("cert_expiring", "warning", *warn)
                 c.cache_put("cert_warned", True)
 
         # ── 하루 한 번 요약 (07:00 KST 이후 첫 실행) ──

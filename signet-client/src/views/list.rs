@@ -3,7 +3,7 @@
 use signet::api::event_after;
 use signet::util::fmt_relative_str;
 
-use crate::app::{Action, App, Conn, ScrollId, View};
+use crate::app::{Action, App, AuthIssue, Conn, ScrollId, View};
 use crate::gfx::{font, glyph, Align, Color, Rect, Tone, Ui};
 
 use super::{folder_name, outcome_tone, severity_look, sig_label};
@@ -113,7 +113,11 @@ pub(super) fn list_column(ui: &mut Ui, app: &App, r: Rect, rows: &[Row], sel: us
             "배포",
             match &app.conn {
                 Conn::NoToken => "서버에 등록하면 배포 상태가 표시됩니다.",
-                Conn::Unauthorized => "토큰 확인 필요. 서명 키 화면에서 다시 등록하세요.",
+                Conn::Unauthorized => match app.auth_issue() {
+                    Some(AuthIssue::Pending) => "이 PC의 키가 관리자 승인을 기다리고 있습니다.\n승인되면 배포 상태가 표시됩니다.",
+                    Some(AuthIssue::Declined) => "이 PC의 키 등록 요청이 거부되었습니다. 필요하면 서명 키 화면에서 다시 등록하세요.",
+                    _ => "토큰 확인 필요. 서명 키 화면에서 다시 등록하세요.",
+                },
                 Conn::Offline(_) => "서버에 연결하지 못했습니다.",
                 _ => "불러오는 중…",
             },
