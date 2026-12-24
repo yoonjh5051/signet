@@ -208,6 +208,30 @@ class DeployTest(unittest.TestCase):
                                    else (0, '{"services": {}}', ""))
         self.assertTrue(deploy.compose_config("s", self.st)[0][deploy.ENV_FILE_UNSEEN])   # 옛 compose: 못 봤다고 남긴다
 
+    def test_dollar_paths_are_checked_as_docker_uses_them(self):
+        """compose 는 $ 를 $$ 로 적어 낸다. 정책 검사는 docker 가 실제로 여는 경로를 봐야 한다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        dd = os.path.realpath(self.st["deploy_dir"])
+        os.symlink("/", dd + "/${L}")                   # 커밋에 넣을 수 있는 심볼릭 링크
+        svc = {"image": "x", "environment": {"A": "$$1", "N": None}, "build": {"context": dd + "/$${L}/srv"},
+               "env_file": [{"path": dd + "/$${L}/etc/x.env"}],
+               "volumes": [{"type": "bind", "source": dd + "/$${L}/etc", "target": "/h", "read_only": True}]}
+        out = json.dumps({"name": "s", "services": {"web": svc}})
+        c.run = lambda cmd, **kw: (0, out, "")
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertIsNone(err)
+        self.assertEqual(cfg.pop(deploy.RAW), out)      # 올리는 것은 출력 그대로여야 한다
+        self.assertEqual(cfg["services"]["web"]["environment"], {"A": "$1", "N": None})
+        bad = deploy.policy.violations(cfg, dd, deploy.policy.read_allow({}))
+        for word in ("→ /h", "env_file", "빌드 context"):
+            self.assertTrue(any(word in b for b in bad), (word, bad))
+        # $ 를 $$ 로 적지 않는 compose: 올릴 때 다르게 풀릴 수 있으므로 받지 않는다
+        for loose in ("/srv/${HOME}", "/srv/$$$HOME"):
+            out = json.dumps({"name": "s", "services": {"web": {"image": loose}}})
+            cfg, err = deploy.compose_config("s", self.st)
+            self.assertIsNone(cfg)
+            self.assertIn("$", err)
+
     def test_project_name_must_be_its_own(self):
         """compose 프로젝트 이름은 다른 스택의 것이나 signet 밖에서 쓰는 이름이면 받지 않는다."""
         self.addCleanup(setattr, c, "run", c.run)

@@ -4,7 +4,7 @@
 
 ## 0. 이 문서
 
-앱에서 정해 두고 지키는 것과 그 까닭, 서버와 맞출 때 앱이 지킬 것, 남은 일을 적는다. 지금 코드(서버 0.14 에 맞춘 앱) 기준이다.
+앱에서 정해 두고 지키는 것과 그 까닭, 서버와 맞출 때 앱이 지킬 것, 남은 일을 적는다. 지금 코드(서버 0.15 에 맞춘 앱) 기준이다.
 
 - 쓰는 법과 화면은 [README.md](README.md), 서버와 주고받는 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)와 실제 응답 [../docs/examples/](../docs/examples/)에만 둔다. 여기에 옮겨 적지 않는다.
 - 무엇이 언제 왜 바뀌었는지는 [../CHANGELOG.md](../CHANGELOG.md). 서버 쪽에서 정한 것은 [../signet-server/HANDOVER.md](../signet-server/HANDOVER.md).

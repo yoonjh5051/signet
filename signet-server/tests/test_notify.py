@@ -129,6 +129,26 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(len(titles), 12)
         self.assertEqual(titles[-1], "보통 29")
 
+    def test_lost_events_behind_a_kept_critical(self):
+        """따로 남긴 긴급 사건 뒤에서 밀려난 사건도 센다. 나눠 보낼 때 같은 것을 두 번 세지 않는다."""
+        c.emit("x", "info", "처음", "")
+        notify.main()                                                    # 커서는 1
+        rows = [2, 5] + list(range(10, 10 + notify.BATCH)) + [40]        # 빠진 것: 3·4, 6~9, 30~39
+        with open(c.EVENTS, "a", encoding="utf-8") as f:
+            for n in rows:
+                f.write(json.dumps({"id": f"{n:06d}", "at": c.now(), "severity": "critical", "type": "x",
+                                    "title": f"긴급 {n}"}) + "\n")
+        notify.main()
+        self.assertEqual(len(self.got), 1 + notify.BATCH)
+        self.assertIn("사건 6건", json.loads(self.got[0][1])["content"])
+        self.got.clear()
+        notify.main()
+        self.assertEqual(len(self.got), 1 + 3)                           # 28, 29, 40
+        self.assertIn("사건 10건", json.loads(self.got[0][1])["content"])
+        self.got.clear()
+        notify.main()
+        self.assertEqual(self.got, [])
+
     def test_health_values_are_cleaned(self):
         """알림 부품이 남긴 상태 값은 모양을 맞춰 쓴다(그 부품이 뚫려도 사건에 아무 글이나 넣지 못하게)."""
         from signet import collect
