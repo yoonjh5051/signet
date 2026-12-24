@@ -204,8 +204,13 @@ def stacks(cfg, prev):
         tip = s.get("tip")
         # CI 가 아직 도는 중이면 다시 물어본다
         if tip and (s.get("ci") or {}).get("state") in ("pending", "unknown"):
-            s["ci"] = c.ci_state(st, tip)
-            c.write_json(f"{c.STATE}/stacks/{name}.json", s)
+            ci = c.ci_state(st, tip)                  # GitHub 에 묻는 동안 검증 부품이 새 커밋을 적을 수 있다
+            with c.Lock("stacks"):
+                s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
+                if s.get("tip") == tip:
+                    s["ci"] = ci
+                    c.write_json(f"{c.STATE}/stacks/{name}.json", s)
+            tip = s.get("tip")
         # 배포 부품(enforce)이 남긴 기록이 있으면 그것이 기준이다
         dep = c.read_json(f"{c.STATE}/deploy/{name}.json", {}) or {}
         mode = c.stack_mode(cfg, st)
@@ -313,6 +318,33 @@ def notify_note():
     return {"ok": h["ok"], "last_sent_at": h.get("last_sent_at"), "since": h.get("since")}
 
 
+def container_changes(now, prev, names):
+    """건강하지 않은 컨테이너가 달라졌으면 사건을 낸다. now: containers() 의 결과. prev: 지난 status.json 의 것.
+
+    docker 가 한 번 답하지 못했으면(None) 아무것도 판단하지 않고, 마지막으로 본 목록과 다음에 견준다.
+    비어 있다고 보면 모두 "정상화"됐다고 알리고 다음 분에 다시 "비정상"이라고 알리게 된다.
+    """
+    if now is None:
+        return
+    seen = c.cache_get("unhealthy", 0)[0]
+    was = seen if isinstance(seen, list) else (prev or {}).get("unhealthy") or []     # 이 기록을 남기기 전의 서버
+
+    def owner(n):
+        """컨테이너가 속한 스택(compose 가 붙인 이름 `<스택>-<서비스>-<번호>`). 저장소 범위를 정한 계정에도 알림이 가게 한다."""
+        return next((s for s in names if n.startswith(s + "-") or n.startswith(s + "_")), None)
+    for n in sorted(set(now["unhealthy"]) - set(was)):
+        c.emit("container_unhealthy", "warning", f"컨테이너 비정상: {n}", "", container=n, stack=owner(n))
+    for n in sorted(set(was) - set(now["unhealthy"])):
+        c.emit("container_recovered", "info", f"컨테이너 정상화: {n}", "", container=n, stack=owner(n))
+    if seen != now["unhealthy"]:
+        c.cache_put("unhealthy", now["unhealthy"])
+
+
+def charge(u):
+    """UPS 사건에 적는 배터리 잔량. 장치가 알려 주지 않으면 모른다고 적는다."""
+    return f"배터리 잔량은 {u['charge_pct']}%입니다." if u.get("charge_pct") is not None else "배터리 잔량은 알 수 없습니다."
+
+
 def main():
     cfg = c.load_config()
     os.makedirs(c.STATE, mode=0o750, exist_ok=True)
@@ -351,24 +383,16 @@ def main():
 
     if not first:
         # ── 달라진 것만 사건으로 ──
-        pc, nc = prev.get("containers") or {}, st["containers"] or {}
         names = sorted((x.get("name") for x in st.get("stacks", []) if x.get("name")), key=len, reverse=True)
-
-        def owner(n):
-            """컨테이너가 속한 스택(compose 가 붙인 이름 `<스택>-<서비스>-<번호>`). 저장소 범위를 정한 계정에도 알림이 가게 한다."""
-            return next((s for s in names if n.startswith(s + "-") or n.startswith(s + "_")), None)
-        for n in sorted(set(nc.get("unhealthy", [])) - set(pc.get("unhealthy", []))):
-            c.emit("container_unhealthy", "warning", f"컨테이너 비정상: {n}", "", container=n, stack=owner(n))
-        for n in sorted(set(pc.get("unhealthy", [])) - set(nc.get("unhealthy", []))):
-            c.emit("container_recovered", "info", f"컨테이너 정상화: {n}", "", container=n, stack=owner(n))
+        container_changes(st["containers"], prev.get("containers"), names)
 
         pu, nu = (prev.get("host") or {}).get("ups") or {}, st["host"]["ups"] or {}
         if nu.get("status") == "on_battery" and pu.get("status") != "on_battery":
             c.emit("ups_on_battery", "critical", "UPS 배터리 전환",
-                   f"배터리 잔량은 {nu.get('charge_pct')}%입니다."
+                   charge(nu)
                    + (f" 약 {nu['runtime_s'] // 60}분 버틸 수 있습니다." if isinstance(nu.get("runtime_s"), int) else ""))
         if nu.get("status") == "online" and pu.get("status") == "on_battery":
-            c.emit("ups_restored", "info", "전원 복구", f"배터리 잔량은 {nu.get('charge_pct')}%입니다.")
+            c.emit("ups_restored", "info", "전원 복구", charge(nu))
 
         pb = set((prev.get("host") or {}).get("ssh_banned") or [])
         for ip in sorted(set(st["host"]["ssh_banned"]) - pb):
@@ -381,7 +405,7 @@ def main():
             ob = (prev.get("backups") or {}).get(name) or {}
             if b["last_result"] != "ok" and ob.get("last_result") == "ok":
                 c.emit("backup_failed", "warning", f"백업 지연: {name}",
-                       f"마지막으로 성공한 백업은 {b['last_ok_at']}입니다.", backup=name)
+                       f"마지막으로 성공한 백업은 {b['last_ok_at']}입니다." if b["last_ok_at"] else "백업 파일이 없습니다.", backup=name)
             if b["last_ok_at"] and b["last_ok_at"] != ob.get("last_ok_at") and ob:
                 c.emit("backup_ok", "info", f"백업 완료: {name}", f"{b['last_ok_at']}에 끝났습니다.", backup=name)
 
@@ -398,8 +422,8 @@ def main():
         today = datetime.now(KST).strftime("%Y-%m-%d")
         v, _ = c.cache_get("daily", 10 ** 9)
         if datetime.now(KST).hour >= 7 and v != today:
-            n = st["containers"] or {}
-            parts = [f"컨테이너 {n.get('total')}개 중 {n.get('running')}개가 실행 중입니다."]
+            n = st["containers"]
+            parts = [f"컨테이너 {n['total']}개 중 {n['running']}개가 실행 중입니다." if n else "컨테이너 상태를 확인하지 못했습니다."]
             parts += [f"{k} 백업은 {'정상입니다' if b['last_result'] == 'ok' else '확인이 필요합니다'}." for k, b in st["backups"].items()]
             u = st["host"]["updates"] or {}
             parts.append(f"보안 업데이트가 {u.get('security')}건 있습니다." if u.get("security") else "보안 업데이트는 없습니다.")

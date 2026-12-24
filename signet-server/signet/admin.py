@@ -142,8 +142,9 @@ def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
     _check_new(acc, name)
     if pw is None:
         pw = a.hash_password(password)
-    # 같은 이름의 지운 계정이 남긴 토큰이 있으면 먼저 없앤다. 두면 옛 기기가 새 계정의 범위로 조회한다.
+    # 같은 이름의 지운 계정이 남긴 토큰과 등록 요청이 있으면 먼저 없앤다. 두면 옛 기기가 새 계정의 범위로 조회한다.
     enroll.drop_account_tokens(name)
+    enroll.drop_account_pending(name)
     acc[name] = {"pw": pw, "otp": None, "role": role, "created_at": c.now()}
     _commit(acc, path)
     c.emit("account_added", "critical", f"새 계정: {name}", f"{c.actor(by)} 만들었습니다. 역할은 {role}입니다.",
@@ -207,9 +208,12 @@ def remove_account(name, path=None, by=CLI):
     _commit(acc, path)
     c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{c.actor(by)} 계정을 삭제했습니다.", account=name)
     gone = enroll.drop_account_tokens(name)
+    waiting = enroll.drop_account_pending(name)
     out = f"{name} 계정을 삭제했습니다."
     if gone:
         out += f"\n그 계정이 등록한 기기의 조회 토큰도 폐기했습니다: {', '.join(gone)}"
+    if waiting:
+        out += f"\n그 계정이 보낸 키 등록 요청도 버렸습니다: {', '.join(waiting)}"
     if not acc:
         out += "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다."
     return out

@@ -30,6 +30,7 @@
     }
     return el;
   }
+  function known(v, unit) { return v === null || v === undefined ? "알 수 없음" : v + unit; }
   function sha(s) { return s ? String(s).slice(0, 7) : "–"; }
   function ago(iso) {
     if (!iso) return "–";
@@ -285,12 +286,12 @@
     var cards = [];
     if (disks.length) cards.push(h("div", { class: "card" }, h("h3", { text: "디스크" }), disks.map(function (d) {
       var p = d.used_pct || 0;
-      return h("div", null, h("div", { class: "kv" }, h("span", { class: "mono", text: d.mount }), h("span", { text: p + "% · " + d.free_gb + "GB 남음" })),
+      return h("div", null, h("div", { class: "kv" }, h("span", { class: "mono", text: d.mount }), h("span", { text: known(d.used_pct, "%") + " · " + known(d.free_gb, "GB 남음") })),
         h("div", { class: "bar" + (p >= 90 ? " bad" : p >= 80 ? " warn" : "") }, h("i", { style: null, "data-w": String(p) })));
     })));
     var sys = [];
-    if (host.updates) sys.push(["업데이트", host.updates.pending + "건" + (host.updates.security ? " (보안 " + host.updates.security + ")" : "")]);
-    if (host.ups) sys.push(["UPS", (host.ups.status === "online" ? "전원" : host.ups.status === "on_battery" ? "배터리" : host.ups.status) + " · " + host.ups.charge_pct + "%"]);
+    if (host.updates) sys.push(["업데이트", known(host.updates.pending, "건") + (host.updates.security ? " (보안 " + host.updates.security + ")" : "")]);
+    if (host.ups) sys.push(["UPS", (host.ups.status === "online" ? "전원" : host.ups.status === "on_battery" ? "배터리" : "상태 모름") + (host.ups.charge_pct == null ? "" : " · " + host.ups.charge_pct + "%")]);
     if (host.ssh_banned) sys.push(["SSH 차단", host.ssh_banned.length + "건"]);
     if (s.github) sys.push(["GitHub 토큰", s.github.token === "ok" ? "정상" : "거부됨"]);
     if (s.notify) sys.push(["외부 알림", s.notify.ok ? "정상" + (s.notify.last_sent_at ? " · " + ago(s.notify.last_sent_at) : "") : "실패"]);

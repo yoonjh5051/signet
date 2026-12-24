@@ -1201,9 +1201,14 @@ class H(BaseHTTPRequestHandler):
                 return [], cursor, True
             if after is None or after > (c.event_no(cursor) or 0):
                 return mine(evs)[-limit:], cursor, True    # 번호가 아니거나 서버 기록이 초기화됨 → 처음부터 다시
-            new = [e for e in evs if (c.event_no(e.get("id")) or 0) > after][:limit]
-            # 걸러서 남은 것이 없어도 위치는 앞으로 간다(다음 조회가 같은 사건을 다시 읽지 않게)
-            return mine(new), (new[-1]["id"] if new else cursor), bool(mine(new))
+            new = [e for e in evs if (c.event_no(e.get("id")) or 0) > after]
+            # 걸러서 남은 것이 없으면 다음 묶음을 바로 본다. 볼 것이 뒤에 있는데 기다리게 하지 않는다.
+            # 끝까지 없어도 위치는 앞으로 간다(다음 조회가 같은 사건을 다시 읽지 않게)
+            for i in range(0, len(new), limit):
+                got = mine(new[i:i + limit])
+                if got:
+                    return got, new[i:i + limit][-1]["id"], True
+            return [], cursor, False
 
         evs, cursor, done = fresh()
         if not done and wait and _waiting.acquire(blocking=False):

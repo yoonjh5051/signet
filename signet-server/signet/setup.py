@@ -44,21 +44,34 @@ class Fail(ValueError):
 
 # ── 설정 파일 고치기 ─────────────────────────────────────────────
 
+def value_end(lines, i):
+    """i 번째 줄에서 시작한 `키 = 값` 이 끝나는 줄. 배열과 여러 줄 문자열은 여러 줄에 걸친다."""
+    for j in range(i, len(lines)):
+        try:
+            tomllib.loads("\n".join(lines[i:j + 1]))
+            return j
+        except tomllib.TOMLDecodeError:
+            pass
+    return i
+
+
 def set_key(text, table, key, literal):
     """TOML 글에서 [table] 의 key 를 literal 로 바꾼다(없으면 표 머리글 바로 아래에 넣는다, 표가 없으면 끝에 더한다).
 
-    주석과 나머지 줄은 그대로 둔다.
+    주석과 나머지 줄은 그대로 둔다. 여러 줄에 걸친 값은 통째로 바꾼다(그 안의 주석은 사라진다).
     """
     lines = text.split("\n")
-    head = next((i for i, ln in enumerate(lines) if ln.strip() == f"[{table}]"), None)
+    head = next((i for i, ln in enumerate(lines) if re.match(rf"^\s*\[\s*{re.escape(table)}\s*\]\s*(#.*)?$", ln)), None)
     if head is None:
         return text.rstrip("\n") + f"\n\n[{table}]\n{key} = {literal}\n"
-    end = next((i for i in range(head + 1, len(lines)) if re.match(r"^\s*\[", lines[i])), len(lines))
-    for i in range(head + 1, end):
+    i = head + 1
+    while i < len(lines) and not re.match(r"^\s*\[", lines[i]):
+        last = value_end(lines, i)
         if re.match(rf"^\s*{re.escape(key)}\s*=", lines[i]):
-            m = re.search(r"\s+#.*$", lines[i])           # 같은 줄의 주석은 남긴다
-            lines[i] = f"{key} = {literal}" + (m.group(0) if m and '"' not in m.group(0) else "")
+            m = re.search(r"\s+#.*$", lines[i]) if last == i else None      # 같은 줄의 주석은 남긴다
+            lines[i:last + 1] = [f"{key} = {literal}" + (m.group(0) if m and '"' not in m.group(0) else "")]
             return "\n".join(lines)
+        i = last + 1
     lines.insert(head + 1, f"{key} = {literal}")
     return "\n".join(lines)
 
@@ -140,6 +153,15 @@ def proxy_help(listen, domain):
   웹 화면은 HTTPS 로만 쓸 수 있습니다(세션 쿠키가 Secure 입니다)."""
 
 
+def valid_listen(v):
+    host, _, port = v.rpartition(":")
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return bool(re.fullmatch(r"[0-9]{1,5}", port)) and 0 < int(port) < 65536
+
+
 def init(argv):
     ap = argparse.ArgumentParser(prog="signet init")
     ap.add_argument("--proxy", choices=("host", "container", "none"))
@@ -162,9 +184,9 @@ def init(argv):
         if not a.proxy_ip and tty:
             a.proxy_ip = input("프록시 컨테이너의 고정 주소(예: 172.20.0.5): ").strip()
         try:
-            ipaddress.ip_address(a.proxy_ip or "")
+            ipaddress.IPv4Address(a.proxy_ip or "")        # 창구는 IPv4 로만 듣는다
         except ValueError:
-            raise Fail("--proxy-ip 에 프록시 컨테이너의 고정 주소를 적어 주세요. 주소가 재시작마다 바뀌면 "
+            raise Fail("--proxy-ip 에 프록시 컨테이너의 고정 IPv4 주소를 적어 주세요. 주소가 재시작마다 바뀌면 "
                        "compose 의 networks.<이름>.ipv4_address 로 고정합니다.") from None
         if not a.listen:
             gw = docker_gateway(a.proxy_ip)
@@ -173,8 +195,8 @@ def init(argv):
             a.listen = f"{gw}:3300"
     else:
         a.listen = a.listen or "127.0.0.1:3300"
-    if not re.match(r"^[0-9A-Fa-f:.\[\]]+:[0-9]{1,5}$", a.listen):
-        raise Fail("--listen 은 <주소>:<포트> 꼴입니다.")
+    if not valid_listen(a.listen):
+        raise Fail("--listen 은 <IPv4 주소>:<포트> 꼴입니다(예: 127.0.0.1:3300). 창구는 IPv6 로 듣지 않습니다.")
 
     if ensure_user():
         out.append(f"배포 전용 계정 {DEPLOY_USER} 을 만들었습니다(로그인할 수 없음).")

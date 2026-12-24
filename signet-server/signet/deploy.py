@@ -354,9 +354,59 @@ def stage_commit(repo_dir, name, tip, group, log):
     return dst
 
 
+# 배포 폴더에서 돌리는 삭제. 폴더로 바뀐 경로는 건드리지 않는다(지울 것은 추적하던 파일뿐이다).
+RM_FILES = 'for p; do { [ -d "$p" ] && [ ! -L "$p" ]; } || rm -f -- "$p" || exit 1; done'
+RM_DIRS = 'for p; do { [ ! -d "$p" ] || [ -L "$p" ]; } || rmdir -- "$p" || exit 1; done'
+
+
+def blocking_dirs(stage, gone):
+    """지운 파일이 있던 폴더 가운데 새 커밋에서 파일(또는 링크)이 된 것과 그 아래 폴더. 깊은 것부터.
+
+    rsync 는 비어 있지 않은 폴더를 파일로 바꾸지 못한다. --force 는 폴더에 남은 것을 모두 지우므로 쓰지 않는다.
+    """
+    out = set()
+    for p in gone:
+        up = [p[:i] for i, ch in enumerate(p) if ch == "/"]          # 얕은 것부터
+        top = next((i for i, d in enumerate(up) if os.path.lexists(f"{stage}/{d}")
+                    and (os.path.islink(f"{stage}/{d}") or not os.path.isdir(f"{stage}/{d}"))), None)
+        if top is not None:
+            out.update(up[top:])
+    return sorted(out, key=lambda d: (-d.count("/"), d))
+
+
+def remove_gone(repo_dir, user, dest, stage, old, tip, log):
+    """old 에 있고 tip 에 없는 파일을 배포 폴더에서 지운다.
+
+    rsync 보다 먼저 한다. 폴더가 링크로 바뀐 뒤에 옛 경로를 지우면 링크를 따라가 새 파일을 지운다.
+    이름을 바꾼 파일의 옛 이름도 지운다: git 은 기본으로 이름 바꾸기를 삭제로 세지 않는다(--no-renames).
+    """
+    rc, out, err = v.git(repo_dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=D", old, tip)
+    if rc != 0:
+        log.w("삭제 목록 생성 실패: " + err.strip()[:300])
+        return False
+    gone = [p for p in out.split("\0") if safe_rel(p) and not p.startswith(".github/")]
+    if not gone:
+        return True
+    log.w(f"삭제 {len(gone)}개")
+    for script, paths in ((RM_FILES, gone), (RM_DIRS, blocking_dirs(stage, gone))):
+        if not paths:
+            continue
+        rc, _, err = c.run(as_user(user) + ["xargs", "-0", "sh", "-c", script, "sh"],
+                           env={"PATH": c.GIT_ENV["PATH"], "LC_ALL": "C"}, cwd=dest,
+                           input="\0".join(paths), timeout=300)
+        if rc != 0:
+            log.w(err[-2000:])
+            if script is RM_DIRS:
+                log.w("새 커밋에서 파일로 바뀐 폴더에 저장소에 없는 파일이 남아 있음. 서버에서 옮긴 뒤 다시 배포")
+            return False
+    return True
+
+
 def sync_files(repo_dir, st, stage, old, tip, log):
     user = dir_owner(st)
     dest = st["deploy_dir"].rstrip("/")
+    if old and old != tip and not remove_gone(repo_dir, user, dest, stage, old, tip, log):
+        return False
     cmd = as_user(user) + ["rsync", "-rlE", "--checksum", "--itemize-changes",
                            "--exclude=/.git", "--exclude=/.github"]
     cmd += [f"--exclude=/{p}" for p in PROTECT]
@@ -369,21 +419,6 @@ def sync_files(repo_dir, st, stage, old, tip, log):
     if rc != 0:
         log.w(err[-2000:])
         return False
-    if not old or old == tip:
-        return True
-    rc, out, err = v.git(repo_dir, "diff", "--name-only", "-z", "--diff-filter=D", old, tip)
-    if rc != 0:
-        log.w("삭제 목록 생성 실패: " + err.strip()[:300])
-        return False
-    gone = [p for p in out.split("\0") if safe_rel(p) and not p.startswith(".github/")]
-    if gone:
-        log.w(f"삭제 {len(gone)}개")
-        rc, _, err = c.run(as_user(user) + ["xargs", "-0", "rm", "-f", "--"],
-                           env={"PATH": c.GIT_ENV["PATH"], "LC_ALL": "C"}, cwd=dest,
-                           input="\0".join(gone), timeout=300)
-        if rc != 0:
-            log.w(err[-2000:])
-            return False
     return True
 
 
