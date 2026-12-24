@@ -24,6 +24,7 @@ class EnrollTest(unittest.TestCase):
         open(enroll.ALLOWED, "w").write("# 머리말\n")
         open(enroll.TOKENS, "w").close()
         enroll.USED = f"{d}/state/.approvals.json"
+        enroll.DECLINED = f"{d}/state/.declined.json"
         open(f"{d}/server-id", "w").write("ab" * 16 + "\n")
         accounts.save({"boss": {"pw": {}, "role": "admin"}})
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/k"], check=True)
@@ -149,6 +150,47 @@ class EnrollTest(unittest.TestCase):
             enroll.approve(self.fp, by="x")
         self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
 
+    def test_declined_key_cannot_come_back_under_another_name(self):
+        """거부한 요청에 낸 승인이 살아 있는 동안, 같은 키를 다른 이름이나 계정으로 다시 올리지 못한다.
+
+        창구가 뚫리면 관리자가 서명한 승인(지문에만 서명한다)을 붙들어 두고, 거부를 꾸민 뒤 다른 이름으로 다시 올릴 수 있다.
+        """
+        accounts.save({"boss": {"pw": {}, "role": "admin"}, "bob": {"pw": {}, "role": "deployer"}, "eve": {"pw": {}, "role": "deployer"}})
+        self.first()
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        t2, k2 = open(f"{self.d}/k2.pub").read().split()[:2]
+        fp2 = enroll.fingerprint(t2, k2)
+        req = dict(self.req, principal="pc2", key_type=t2, key=k2, token_sha256="b" * 64, account="bob")
+        enroll.apply(req)
+        held = self.sign("signer_approve", fp2)         # 관리자가 "pc2, bob" 을 보고 서명했지만 창구가 보내지 않았다
+        enroll.reject(fp2, "boss")
+        self.assertEqual(os.stat(enroll.DECLINED).st_mode & 0o777, 0o600)
+        for bad in ({"principal": "alice"}, {"account": "eve"}):
+            with self.assertRaises(ValueError) as e:
+                enroll.apply(dict(req, **bad))
+            self.assertIn("방금", str(e.exception))
+        self.assertEqual(enroll.pending(), [])
+        enroll.apply(req)                               # 본 그대로의 이름과 계정이면 받는다
+        enroll.manage({"account": "boss", "otp": True, "op": "signer_approve", "fingerprint": fp2, "approval": held})
+        self.assertIn(f"pc2 namespaces", open(enroll.ALLOWED).read())
+        # 계정을 지워 요청이 버려진 것, 서버에서 이름으로 버린 것도 같다
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k3"], check=True)
+        t3, k3 = open(f"{self.d}/k3.pub").read().split()[:2]
+        req = dict(self.req, principal="pc3", key_type=t3, key=k3, token_sha256="c" * 64, account="eve")
+        enroll.apply(req)
+        enroll.drop_account_pending("eve")
+        with self.assertRaises(ValueError):
+            enroll.apply(dict(req, account="bob"))
+        # 승인이 더는 살아 있을 수 없는 때가 지나면 다시 받는다
+        data = c.read_json(enroll.DECLINED)
+        data[k3][2] = time.time() - 1
+        c.write_json(enroll.DECLINED, data)
+        enroll.apply(dict(req, account="bob", principal="other"))
+        self.assertEqual([(p["principal"], p["account"]) for p in enroll.pending()], [("other", "bob")])
+        # 기한을 멀리 적어 둔 기록은 믿지 않는다(파일이 깨졌거나 시계가 바뀌었다)
+        c.write_json(enroll.DECLINED, {k3: ["x", "y", time.time() + 10 ** 6], "bad": 1})
+        self.assertEqual(enroll._declined(), {})
+
     def test_same_name_warns_before_replacing_the_old_device(self):
         """같은 이름의 기기가 이미 있으면, 새 키의 요청·승인 사건과 승인 결과가 기존 기기의 조회가 끊긴다고 알린다."""
         open(enroll.TOKENS, "w").write("d" * 64 + " pc1\n")              # 기존 PC
@@ -188,13 +230,14 @@ class EnrollTest(unittest.TestCase):
             enroll.apply(dict(self.req, account=who, otp=False))
             self.assertEqual(len(enroll.pending()), 1)
             enroll.remove_signer("pc1")
+            os.unlink(enroll.DECLINED)                                    # 방금 버린 키를 다른 계정으로 올리는 것은 따로 본다
         enroll.apply(dict(self.req, account="dan", otp=False))            # 기다리는 키가 있으면 첫 키로 보지 않는다
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
         k2 = open(f"{self.d}/k2.pub").read().split()[1]
         enroll.apply(dict(self.req, principal="pc2", key=k2, account="boss", otp=False))
         self.assertEqual(len(enroll.pending()), 2)
         enroll.remove_signer("pc1"), enroll.remove_signer("pc2")
-        enroll.apply(dict(self.req, account="boss", otp=False))           # 첫 키
+        enroll.apply(dict(self.req, account="boss", otp=False))           # 첫 키. 방금 버린 키여도 된다(쓸 승인이 있을 수 없다)
         self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
         ev = [json.loads(l) for l in open(c.EVENTS)][-1]
         self.assertEqual(ev["type"], "signer_added")

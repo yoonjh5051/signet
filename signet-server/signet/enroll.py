@@ -100,6 +100,29 @@ def _save_pending(items):
     c.write_json(PENDING, {"pending": items}, 0o600)
 
 
+DECLINED = f"{c.STATE}/.declined.json"         # 방금 버린 요청의 키: {키: [이름, 계정, 언제까지]}. root 600
+
+
+def _declined():
+    data = c.read_json(DECLINED, {}) or {}
+    now = time.time()
+    return {k: v for k, v in data.items() if isinstance(v, list) and len(v) == 3
+            and isinstance(v[2], (int, float)) and now < v[2] <= now + APPROVE_TTL + 120} if isinstance(data, dict) else {}
+
+
+def _note_declined(gone):
+    """버린 요청의 키를, 그 요청에 낸 승인이 살아 있을 수 있는 동안 적어 둔다.
+
+    승인은 지문에만 서명한다. 창구가 뚫리면 관리자가 서명한 승인을 붙들어 두고, 거부를 꾸민 뒤(서명이 필요 없다)
+    같은 키를 다른 이름이나 계정으로 다시 올려 그 승인을 쓸 수 있다. 관리자가 보지 않은 이름이 허락된다.
+    """
+    cur = _declined()
+    for p in gone:
+        if isinstance(p.get("key"), str):
+            cur[p["key"]] = [p.get("principal"), p.get("account"), time.time() + APPROVE_TTL + 120]
+    c.write_json(DECLINED, cur, 0o600)
+
+
 def is_revoked(key):
     return any(key in l.split() for l in _active(_lines(REVOKED)))
 
@@ -149,6 +172,7 @@ def drop_account_pending(account):
     gone = [p for p in items if p.get("account") == account]
     if gone:
         _save_pending([p for p in items if p not in gone])
+        _note_declined(gone)
         publish(declined=gone)
         for p in gone:
             c.emit("signer_declined", "warning", f"서명 키 요청 취소: {p.get('principal')}",
@@ -254,6 +278,11 @@ def apply(req):
     # 다른 이름(어느 스택의 허용 서명자 등)으로 바뀌면 보지 않은 것을 허락하게 된다. 남의 요청의 토큰을 밀어내지도 못한다.
     if any(p.get("key") == key and (p.get("principal"), p.get("account")) != (name, who) for p in pending()):
         raise ValueError(f"이 키는 다른 이름이나 계정으로 이미 승인을 기다리고 있습니다. 그 요청을 거부한 뒤 다시 등록해 주세요. 지문은 {fp}입니다.")
+    # 방금 버린 요청도 같다. 그 요청에 낸 승인이 아직 쓰이지 않은 채 남아 있을 수 있다(_note_declined)
+    was = _declined().get(key)
+    if was and (was[0], was[1]) != (name, who):
+        raise ValueError(f"이 키는 방금 다른 이름이나 계정으로 요청했다가 거부됐습니다. {max(1, round((was[2] - time.time()) / 60))}분 뒤에 "
+                         f"다시 등록하거나 같은 이름으로 등록해 주세요. 지문은 {fp}입니다.")
     items = [p for p in pending() if p.get("key") != key]
     cap = c.limits()["pending_signers"]
     if len(items) >= cap:
@@ -282,6 +311,7 @@ def reject(fp, by, account=None):
     if not hit:
         raise ValueError("승인을 기다리는 키가 없습니다.")
     _save_pending([p for p in items if p not in hit])
+    _note_declined(hit)
     publish(declined=hit)
     c.emit("signer_declined", "warning", f"서명 키 요청 거부: {hit[0].get('principal')}", f"{c.actor(by)} 요청을 거부했습니다. 지문은 {fp}입니다.",
            principal=hit[0].get("principal"), fingerprint=fp, account=account)
@@ -369,6 +399,7 @@ def remove_signer(who, by="서버 명령", account=None, name=None):
             out.append(f"{k[0]} ({fp}) 키를 폐기했습니다.")
     if drop_p:
         _save_pending([p for p in items if p not in drop_p])
+        _note_declined(drop_p)
         for p in drop_p:
             c.emit("signer_declined", "warning", f"서명 키 요청 거부: {p.get('principal')}",
                    f"{c.actor(by)} 요청을 거부했습니다. 지문은 {p.get('fingerprint')}입니다.",

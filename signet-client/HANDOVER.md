@@ -79,7 +79,7 @@ Windows 트레이에 상주하는 **git 서명 키 관리 에이전트** (Rust).
 - 중계로 온 요청은 git 이 보내는 모양(`-Y sign -n git -f <키> [-U] <파일>`) 하나만 서명 요청으로 받고, `ssh-keygen` 에 넘길 인자는 읽어 낸 값으로 새로 만든다(`signlog::parse_sign_args`). `ssh-keygen` 은 같은 옵션이 여러 번 오면 마지막 값을 쓰므로, 느슨하게 읽으면 `-n git … -n signet-approve` 가 앱에는 커밋 서명으로 보이고 실제로는 승인 서명이 된다. 네임스페이스가 `git` 이 아니면 거절한다. 그 모양이 아닌 `-Y sign` 은 앱이 서명하지 않고 `Response::Passthrough` 로 답해, 중계가 받은 인자 그대로 `ssh-keygen` 에 넘긴다. 이때 앱은 암호를 넘기지 않으므로 잠금 해제를 빌려 서명할 수 없다.
 - 서명할 내용은 요청을 받을 때 읽어 둔 것을 앱의 임시 파일에 적어 서명하고, 서명만 git 의 `<파일>.sig` 로 옮긴다(`signing::sign_copy`). 서명 창에 보인 내용과 서명된 내용이 같아야 한다.
 - 파이프는 같은 Windows 사용자만 열 수 있다. 같은 사용자로 도는 다른 프로그램은 키가 풀려 있는 동안 서명을 요청할 수 있으므로, 창 없이 한 서명은 Windows 알림으로 알리고(`notify_silent_sign`, 기본 켜짐), 커밋·태그가 아닌 내용(`Kind::Other`)은 풀려 있어도 늘 묻는다.
-- 파이프는 한 번에 16개 연결(`ipc::MAX_CONNECTIONS`), 서명할 내용은 8 MiB(`signing::read_limited`)까지 받는다.
+- 파이프는 한 번에 연결 64개(`ipc::MAX_CONNECTIONS`), 그 가운데 서명 요청 16개(`ipc::MAX_SIGNS`), 서명할 내용은 8 MiB(`signing::read_limited`)까지 받는다.
 
 ## 6. 그 밖에 정한 것
 

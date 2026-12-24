@@ -272,8 +272,8 @@ def rollback(name, st, cfg, d, s, path):
     rc, _, _ = v.git(repo_dir, "cat-file", "-e", f"{target}^{{commit}}")
     if rc != 0:
         return refuse(f"커밋을 찾을 수 없음 ({target[:7]})")
-    sig = v.stack_signature(repo_dir, target, st, old)
-    if sig["status"] != "valid":            # 그 뒤에 키를 폐기했거나 서명자에서 뺐으면 되돌리지 못한다
+    sig = v.stack_signature(repo_dir, target, st, old, strict=True)
+    if sig["status"] != "valid":            # 그 뒤에 키를 폐기했거나 서명자에서 뺐으면 되돌리지 못한다(병합이 합친 커밋도)
         return refuse(f"{v.reject_reason(sig)} ({target[:7]})")
     rc, out, _ = v.git(repo_dir, "log", "-1", "--format=%s", target)
     subject = out.strip()[:200] if rc == 0 else None
@@ -342,12 +342,16 @@ class Log:
 
 
 def stage_commit(repo_dir, name, tip, group, log):
-    """커밋의 파일을 root 소유 임시 폴더에 푼다."""
+    """커밋의 파일을 root 소유 임시 폴더에 푼다.
+
+    커밋이 아니라 그 트리를 푼다. 커밋을 주면 git 이 export-subst 를 적은 파일에 커밋 제목·작성자를 채워 넣는데,
+    GitHub 병합 커밋의 그 값은 누구도 서명하지 않은 것이다(받는 것은 다시 계산한 트리뿐이다).
+    """
     dst = f"{STAGE}/{name}"
     shutil.rmtree(dst, ignore_errors=True)
     os.makedirs(dst, mode=0o750)
     ga = subprocess.Popen(["git", "-C", repo_dir, "-c", "tar.umask=0022", "archive",
-                           "--format=tar", tip], env=c.GIT_ENV, stdout=subprocess.PIPE,
+                           "--format=tar", f"{tip}^{{tree}}"], env=c.GIT_ENV, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE)
     tx = subprocess.run(["tar", "-x", "--no-same-owner", "-C", dst], stdin=ga.stdout,
                         stderr=subprocess.PIPE, timeout=900)

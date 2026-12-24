@@ -706,6 +706,14 @@ class DeployTest(unittest.TestCase):
         self.assertIn("시간 초과", d["reason"])
         self.assertNotEqual(d["deployed_commit"], tip3)
 
+    def test_checkout_does_not_fill_in_commit_text(self):
+        """export-subst 를 적은 파일에 커밋 제목을 채워 넣지 않는다. GitHub 병합 커밋의 제목은 누구도 서명하지 않았다."""
+        tip = self.commit({".gitattributes": "v.txt export-subst\n", "v.txt": "$Format:%s %an$\n", "a.txt": "1"})
+        stage = deploy.stage_commit(self.repo, "s", tip, None, types.SimpleNamespace(w=lambda *_: None))
+        self.addCleanup(shutil.rmtree, stage, True)
+        self.assertEqual(open(f"{stage}/v.txt").read(), "$Format:%s %an$\n")
+        self.assertEqual(open(f"{stage}/a.txt").read(), "1")
+
     def test_remote_rollback(self):
         from signet import stacks
         self.stack_file()

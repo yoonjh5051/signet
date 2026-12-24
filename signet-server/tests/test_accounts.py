@@ -32,6 +32,7 @@ class AccountsTest(unittest.TestCase):
         c.STATE, c.EVENTS = f"{d}/state", f"{d}/state/events.jsonl"
         # 쓴 승인의 기록은 import 할 때 c.STATE 로 정해진다. 시험의 폴더로 옮긴다.
         enroll.USED = f"{d}/state/.approvals.json"
+        enroll.DECLINED = f"{d}/state/.declined.json"
         a.FILE, serve.ENROLL, serve.STATE, serve.TOKENS = f"{d}/accounts.json", f"{d}/enroll", f"{d}/state", f"{d}/tok"
         c.ETC = d
         os.mkdir(f"{d}/run")
