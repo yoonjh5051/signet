@@ -20,6 +20,56 @@ def sh(*a, cwd=None):
     return subprocess.run(a, cwd=cwd, env=ENV, check=True, capture_output=True, text=True).stdout.strip()
 
 
+PRECHECK = deploy.precheck              # DeployTest 는 이 함수를 바꿔 끼운다
+
+
+class PrecheckTest(unittest.TestCase):
+    """배포하기 전의 확인: 배포 폴더, 필요한 파일, 배포 스크립트의 주인과 권한."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = self.d = tmp.name
+        os.makedirs(f"{d}/dest"), os.makedirs(f"{d}/scripts")
+        self.addCleanup(setattr, deploy, "SCRIPTS", deploy.SCRIPTS)
+        deploy.SCRIPTS = f"{d}/scripts"
+        self.script = f"{d}/scripts/s.sh"
+        with open(self.script, "w") as f:
+            f.write("true\n")
+        os.chmod(self.script, 0o700)
+        self.st = {"repo": "o/r", "branch": "main", "deploy_dir": f"{d}/dest", "trust_deploy_owner": True}
+
+    def check(self, first=False, **over):
+        return PRECHECK("s", dict(self.st, **over), first)
+
+    def test_deploy_dir(self):
+        for bad in ("", "dest", "/", "/etc", "/usr/", f"{self.d}/../x"):
+            self.assertEqual(self.check(deploy_dir=bad), "deploy_dir 미설정", bad)
+        self.assertEqual(self.check(deploy_dir=f"{self.d}/none"), "배포 폴더 없음")
+        self.assertEqual(self.check(first=True, managed=True, deploy_dir=f"{self.d}/none/app"), "배포 폴더의 상위 폴더 없음")
+
+    def test_require_and_script(self):
+        if os.geteuid() != 0:
+            self.skipTest("root 로 돌릴 때만")
+        self.assertIsNone(self.check())
+        self.assertEqual(self.check(require=[".env"]), "필요한 파일·폴더 없음: .env")
+        self.assertEqual(self.check(require=["../x"]), "require 형식 오류")
+        with open(f"{self.d}/dest/.env", "w") as f:
+            f.write("A=1\n")
+        os.chmod(f"{self.d}/dest/.env", 0o600)
+        self.assertIsNone(self.check(require=[".env"]))
+        # root 로 실행할 스크립트를 다른 계정이 바꿀 수 있으면 배포하지 않는다
+        os.chmod(self.script, 0o720)
+        self.assertIn("배포 스크립트 권한 오류", self.check())
+        os.chmod(self.script, 0o700)
+        os.chown(self.script, 1234, 0)
+        self.assertIn("배포 스크립트 권한 오류", self.check())
+        os.unlink(self.script)
+        self.assertIn("배포 스크립트 없음", self.check())
+        os.symlink("/bin/true", self.script)
+        self.assertIn("배포 스크립트 권한 오류", self.check())
+
+
 class DeployTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -514,6 +564,15 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(self.tick()["deployed_commit"], tip)
         self.cfg["ops"] = {}
         c.write_json(f"{c.STATE}/deploy/s.rollback", {"commit": b, "by": "x"})
+        self.assertEqual(self.tick()["deployed_commit"], tip)
+        # 관찰 모드 스택: 요청을 남겨 두면 나중에 enforce 로 바꾸는 순간 실행된다. 버리고 알린다
+        self.st["mode"] = "observe"
+        n = self.events().count("rollback_rejected")
+        c.write_json(f"{c.STATE}/deploy/s.rollback", {"commit": b, "by": "서버 명령", "local": True})
+        self.tick()
+        self.assertFalse(os.path.exists(f"{c.STATE}/deploy/s.rollback"))
+        self.assertEqual(self.events().count("rollback_rejected"), n + 1)
+        self.st["mode"] = "enforce"
         self.assertEqual(self.tick()["deployed_commit"], tip)
 
     def test_perm_problem(self):

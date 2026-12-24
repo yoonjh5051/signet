@@ -103,6 +103,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `stacks[].deploying` | bool | 지금 배포 중 |
 | `stacks[].waiting_ci` | 문자열/null | CI 를 기다리는 중이면 그 상태(`pending`/`none`/`unknown`) |
 | `stacks[].history_blocked` | 객체 또는 없음 | (v0.14) 끝 커밋이 배포본에서 이어지지 않아 거부된 상태(강제 푸시 등). `{"commit": 끝 커밋, "deployed": 배포본}`, 이어 받기 승인을 받았으면 `"accepted_by": 서명한 키의 이름` 이 붙는다. 그런 상태가 아니면 키가 없다. 6.15 |
+| `stacks[].watch_error` | 객체 또는 없음 | (0.15.6) 서버가 이 스택의 새 커밋을 10분 넘게 받지 못하고 있다. `{"since": 처음 실패한 시각, "reason": 까닭}`. 그동안 `github_tip`·`in_sync`·`state` 는 마지막으로 받은 때의 것이므로 "최신" 으로 보이지 않게 한다. 정상이면 키가 없다. 아직 한 번도 읽지 못한 원격 추가 스택에는 붙지 않는다(`state` 가 `waiting_repo`) |
 | `github` | 객체/null | 서버의 GitHub 토큰 상태 `{token, since}`. `token` 은 `ok` / `rejected`(만료·폐기) / `invalid`(파일 내용이 토큰이 아님). 토큰을 두지 않았거나 아직 써 본 적이 없으면 `null`. 없는 필드로 와도(옛 서버) `null` 로 본다 |
 | `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
 | `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
@@ -251,6 +252,8 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `deploy_skipped` | warning/info | `stack`, `commit`, `deploy_id` | CI 실패·시간 초과(warning), CI 대상 아닌 변경(info) |
 | `history_accept_requested` | info | `stack`, `commit`, `account`, `signer` | (v0.14) 이력 이어 받기 승인을 받음. 다음 배포 주기에 판정한다 (6.15) |
 | `history_accepted` | critical | `stack`, `commit`, `account`, `signer` | (v0.14) 배포본에서 이어지지 않는 끝 커밋을 서명한 승인으로 배포함. 뒤에 평소의 `deploy_started` 가 이어진다 |
+| `watch_failed` | warning | `stack` | (0.15.6) 새 커밋을 10분 넘게 받지 못함(배포 키 거부, 브랜치 없음, 검증 부품이 멈춤 등). `detail` 앞머리에 까닭 |
+| `watch_recovered` | info | `stack` | (0.15.6) 새 커밋을 다시 받음 |
 | `container_unhealthy` | warning | `container` | 컨테이너가 비정상·재시작 반복 |
 | `container_recovered` | info | `container` | 위 상태에서 회복 |
 | `ups_on_battery` | critical | — | 정전 |
@@ -261,9 +264,9 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `reboot_required` | info | — | 업데이트 후 재부팅 필요 |
 | `cert_expiring` | warning | — | 인증서 만료 14일 이내, 또는 이미 만료됨(제목이 `인증서 만료`) (하루 1번) |
 | `daily_summary` | info | — | 매일 07:00 KST 이후 첫 수집 때 |
-| `signer_added` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 등록됨(첫 키라 바로 허락됐거나, 앱의 서명한 승인 또는 서버 명령으로 승인함) |
+| `signer_added` | critical | `principal`, `fingerprint`, `ip`, `account`(0.15.6, 앱에서 승인했을 때 승인한 계정) | 새 서명 키가 등록됨(첫 키라 바로 허락됐거나, 앱의 서명한 승인 또는 서버 명령으로 승인함) |
 | `signer_pending` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 승인을 기다림. 앱에서 서명해 승인하거나(6.14 `POST /manage/signers/approve`) 서버에서 `signet approve-signer` 를 해야 효력이 생긴다 |
-| `signer_removed` | critical | `principal`, `fingerprint` | 서버에서 서명 키를 폐기함 |
+| `signer_removed` | critical | `principal`, `fingerprint`, `account`(0.15.6, 앱에서 뺐을 때) | 앱이나 서버에서 서명 키를 폐기함 |
 | `token_revoked` | warning | `principal` | 서버에서 조회 토큰을 폐기함 |
 | `login_failed` | warning | `account`, `ip` | 10분 안에 틀린 로그인이 3번째가 됨 (같은 대상은 10분에 한 번) |
 | `otp_failed` | critical | `account`, `ip` | 비밀번호는 맞았는데 OTP 가 3번 이어서 틀림, 또는 5번 이어서 틀려 그 계정의 OTP 확인이 잠김(제목에 `(잠금)`). 틀릴 때마다 나지는 않는다(같은 계정은 10분에 한 번, 잠금은 따로 한 번) |
@@ -323,6 +326,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
 | 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
+| 400 | `{"error": "key_name", "name": "dev-pc"}` (0.15.6) | 이 키는 서버에 다른 이름으로 허용돼 있다. `name` 이 그 이름이다. 그 이름으로 다시 보낸다. 토큰은 만들어지지 않았다 |
 | 400 | `{"error": "signature_required"}` (v0.13) | 이미 허용된 키인데 `approval` 이 없다. 그 키로 `token_renew` 에 서명해 다시 보낸다 |
 | 403 | `{"error": "forbidden"}` | `viewer` 계정. 서명 키는 `deployer` 이상만 등록한다 |
 | 403 | `{"error": "otp_setup_required"}` | OTP 를 확인하지 않은 요청인데 그 계정에 OTP 가 필요하다(`admin` 계정, 또는 OTP 필수인 서버). 앱에서 OTP 를 켠 뒤 코드를 넣어 다시 보낸다(6.14) |
@@ -346,11 +350,12 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 
 요청 `{"username", "password", "name", "public_key"?}`. 비밀번호만 본다. OTP 코드는 한 번만 쓸 수 있어서 여기서 받지 않는다(바로 이어지는 등록에 써야 한다). 틀린 시도는 로그인과 같이 센다.
 
-응답 `200 {"name", "in_use", "pending", "same_key", "server_id"}`
+응답 `200 {"name", "in_use", "pending", "same_key", "key_name"?, "server_id"}`
 
 - `in_use`: 그 이름의 기기(조회 토큰)나 서명 키가 이미 있다. 등록하면 기존 기기는 다시 등록해야 한다
 - `pending`: 그 이름으로 승인을 기다리는 키가 있다
 - `same_key`: 보낸 `public_key` 가 이미 허용된 키다(토큰만 다시 받는 등록이다. 덮어쓰기를 물을 필요가 없다). v0.13 부터 그때는 등록에 `token_renew` 승인을 붙인다(5절)
+- `key_name`(0.15.6): `same_key` 일 때 그 키가 허용된 이름. 보낸 `name` 과 다르면 이 이름으로 등록해야 한다. 옛 서버에는 없다
 - `server_id`(v0.13): 그 승인에 적을 서버 식별자. 로그인(`POST /session`)을 따로 하지 않아도 되게 여기서 준다
 
 오류: `401 invalid_credentials`, `403 forbidden`(viewer), `400 invalid_name`, `429 rate_limited`. 옛 서버는 `404` 다(그때는 묻지 않고 등록하고 응답의 `replaces` 를 본다).
@@ -756,6 +761,10 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 계정의 비밀번호나 OTP 가 바뀌면 그 전에 로그인한 세션(`sgs_`·`sgw_`)은 끝난다(0.15.2). 응답은 만료와 같다(`session_required`, 웹은 `unauthorized`). `/manage/password`·`/manage/otp` 로 자기 것을 바꾼 그 세션은 이어진다.
 - 사건 `admin_rejected`·`stack_rejected`·`approval_rejected` 에 요청한 계정 `account` 가 붙는다(0.15.3). 앱은 이것과 `stack` 으로 다른 사람의 요청이 거부된 것을 가려낸다. 없으면(옛 서버) 가려내지 않는다.
 - 계정을 지우면 그 계정이 보낸 승인 대기 중인 키 등록 요청도 버린다(0.15.4). 요청마다 `signer_declined` 사건이 나고, 그 토큰의 `401` 은 `signer_declined` 다.
+- 새 커밋을 받지 못하는 스택에 `/status` 의 `stacks[].watch_error` 가 붙고, 사건 `watch_failed`·`watch_recovered` 가 난다(0.15.6). 받는 역할은 배포 사건과 같다.
+- 이미 허용된 키를 다른 이름으로 등록하면 `POST /signers` 가 `400 key_name` 으로 답한다(0.15.6). 전에는 `202` 로 받고 뒤에서 버렸다. `POST /signers/check` 는 `key_name` 을 준다.
+- 사건 `signer_added`(승인)·`signer_removed`·`signer_declined` 에 앱에서 그 일을 한 계정 `account` 가 붙는다(0.15.6).
+- 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 저장소 범위를 정한 계정에도 온다(0.15.6). `admin` 이 아닌 계정에 가는 사건은 `ip` 필드뿐 아니라 `detail` 에도 요청한 주소가 없다.
 - `/status` 의 `backups.<이름>` 에 `max_age_hours` 가 붙는다(0.15.5). 계정의 `repos`(6.14)는 소문자로 저장되고 그대로 돌아오므로, `/repos` 의 `full_name` 과는 대소문자를 가리지 않고 견준다.
 
 v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.

@@ -267,7 +267,7 @@ DUP_WARN = " 같은 이름의 기기가 이미 있어서, 승인하면 그 기�
 DUP_DONE = " 같은 이름을 쓰던 기존 기기는 다시 등록해야 합니다."
 
 
-def reject(fp, by):
+def reject(fp, by, account=None):
     """대기 중인 키의 요청을 버린다. 허용 목록은 건드리지 않는다."""
     items = pending()
     hit = [p for p in items if p.get("fingerprint") == fp]
@@ -276,12 +276,12 @@ def reject(fp, by):
     _save_pending([p for p in items if p not in hit])
     publish(declined=hit)
     c.emit("signer_declined", "warning", f"서명 키 요청 거부: {hit[0].get('principal')}", f"{c.actor(by)} 요청을 거부했습니다. 지문은 {fp}입니다.",
-           principal=hit[0].get("principal"), fingerprint=fp)
+           principal=hit[0].get("principal"), fingerprint=fp, account=account)
     return "요청 거부"
 
 
-def approve(who, by="서버 명령", signed=None):
-    """대기 중인 키를 허락한다. who: 이름 또는 지문. by: 누가(서버 명령, 또는 웹 화면에서 승인한 계정)."""
+def approve(who, by="서버 명령", signed=None, account=None):
+    """대기 중인 키를 허락한다. who: 이름 또는 지문. by: 누가(서버 명령, 또는 승인한 계정). account: 그 계정의 이름."""
     items = pending()
     hit = [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
     if not hit:
@@ -304,13 +304,13 @@ def approve(who, by="서버 명령", signed=None):
     c.emit("signer_added", "critical", f"서명 키 등록: {p['principal']}",
            f"{c.actor(by)} 승인했습니다. " + (f"{signed} 키로 서명한 승인입니다. " if signed else "")
            + f"지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=p["principal"], fingerprint=fp,
-           replaced=dup or None, signed_by=signed)
+           replaced=dup or None, signed_by=signed, account=account)
     return (f"{p['principal']} ({fp}) 키를 허락했습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
             + (f"\n같은 이름({p['principal']})의 기존 기기는 조회 토큰이 바뀌어 다시 등록해야 합니다." if dup else ""))
 
 
-def remove_signer(who):
-    """키를 뺀다(root 가 서버에서). who: 이름 또는 지문. 허용 목록에 있던 키는 폐기 목록으로 옮긴다."""
+def remove_signer(who, by="서버 명령", account=None):
+    """키를 뺀다. who: 이름 또는 지문. 허용 목록에 있던 키는 폐기 목록으로 옮긴다. by, account: 누가 뺐는지(approve 와 같다)"""
     lines, keep, gone = _lines(ALLOWED), [], []
     for l in lines:
         k = _key_of(l) if l.strip() and not l.startswith("#") else None
@@ -340,8 +340,8 @@ def remove_signer(who):
             if not any((_key_of(l) or [None])[0] == k[0] for l in _active(keep)):
                 _set_token(k[0], None)        # 같은 이름의 다른 키가 남아 있지 않으면 조회 토큰도 뺀다
             c.emit("signer_removed", "critical", f"서명 키 폐기: {k[0]}",
-                   f"이 키로 서명한 커밋은 더 배포되지 않습니다. 지문은 {fp}입니다.",
-                   principal=k[0], fingerprint=fp)
+                   f"{c.actor(by)} 폐기했습니다. 이 키로 서명한 커밋은 더 배포되지 않습니다. 지문은 {fp}입니다.",
+                   principal=k[0], fingerprint=fp, account=account)
             out.append(f"{k[0]} ({fp}) 키를 폐기했습니다.")
     if drop_p:
         _save_pending([p for p in items if p not in drop_p])
@@ -565,7 +565,9 @@ def add_signer(name, pubkey):
 def in_scope(req):
     """그 계정에 보이는 저장소의 스택인가(admin 은 전부). 창구가 봤더라도 여기서 다시 본다."""
     st = c.load_config()["stacks"].get(req.get("name")) if isinstance(req.get("name"), str) else None
-    if st and not accts.sees(accts.load().get(req.get("account")), st.get("repo")):
+    rec = accts.load().get(req.get("account")) if isinstance(req.get("account"), str) else None
+    # 없는 계정은 범위가 정해지지 않은 계정(전부 보임)과 다르다. 앞에서 authorize 가 막지만 여기서도 받지 않는다
+    if st and (rec is None or not accts.sees(rec, st.get("repo"))):
         raise ValueError("이 계정에 허용되지 않은 저장소입니다.")
 
 
@@ -650,10 +652,10 @@ def manage(req):
         if not (isinstance(fp, str) and FP_RE.match(fp)):
             raise ValueError("지문 형식이 올바르지 않습니다.")
         if op == "signer_reject":
-            return reject(fp, by)
+            return reject(fp, by, account=who)
         # 서명 키를 늘리는 일이다. 이미 허용된 키로 서명한 승인이 있어야 한다.
         signed = check_approval(req, "signer_approve", fp)
-        return approve(fp, by=by, signed=signed)
+        return approve(fp, by=by, signed=signed, account=who)
     if op == "repos":
         if accts.role_of(acc.get(name)) == "admin" and req.get("repos") is not None:
             raise ValueError("admin 계정은 늘 전체 저장소를 봅니다.")
@@ -661,8 +663,7 @@ def manage(req):
     if op == "signer_remove":
         if not (isinstance(name, str) and c.SIGNER_NAME_RE.match(name)):
             raise ValueError("키 이름 형식이 올바르지 않습니다.")
-        out = remove_signer(name)
-        return out
+        return remove_signer(name, by=by, account=who)
     if op == "gh_token":
         tok = req.get("token")
         if not (isinstance(tok, str) and re.fullmatch(r"(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}", tok)):

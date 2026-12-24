@@ -880,19 +880,22 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web_post("/manage/signers/remove", {"name": "alice"}, rc).status, 202)
         run()
         self.assertNotIn("alice", open(enroll.ALLOWED).read())
+        gone = [e for e in map(json.loads, open(c.EVENTS)) if e["type"] == "signer_removed"][-1]
+        self.assertEqual((gone["principal"], gone["account"]), ("alice", "root1"))     # 누가 폐기했는지 남는다
+        self.assertIn("root1 계정이 폐기했습니다", gone["detail"])
 
         self.dropped()
 
         # 꺼 둔 서버: 창구가 내려놓은 관리 요청이라도 root 부품이 반영하지 않는다(창구가 뚫린 경우)
         rejected = lambda: sum(json.loads(line)["type"] == "admin_rejected" for line in open(c.EVENTS))   # noqa: E731
-        mallory = {"op": "add", "name": "mallory", "role": "admin", "pw": a.hash_password(PW), "account": "root1"}
         n = rejected()
         for off in ("remote_admin", "web_admin"):                       # 예전 이름(web_admin)도 읽는다
             open(f"{self.d}/projects.toml", "w").write(f"[ops]\n{off} = false\n")
-            raw(mallory)
+            # 서명한 승인이 필요 없는 일이라야 이 설정만으로 막힌 것을 안다
+            raw({"op": "role", "name": "dan", "role": "viewer", "account": "root1"})
+            self.assertEqual(a.role_of(run()["dan"]), "deployer", off)
         raw({"op": "passwd", "name": "dan", "pw": a.hash_password(PW + "4"), "account": "dan"})
         acc = run()
-        self.assertNotIn("mallory", acc)
         self.assertTrue(a.check_password(acc, "dan", PW + "4"))        # 자기 비밀번호는 원격 관리를 꺼도 된다
         self.assertEqual(rejected(), n + 2)
         serve.ADMIN["on"] = False
@@ -1123,6 +1126,14 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(ask("pc9")[1], {"name": "pc9", "in_use": False, "pending": True, "same_key": False,
                                          "server_id": c.server_id()})
         self.assertEqual(ask("new-pc")[1]["in_use"], False)
+        # 이미 등록된 키: 토큰은 그 키의 이름으로만 다시 받는다. 이름을 알려 주고, 다른 이름이면 토큰을 내주지 않는다
+        with open(f"{self.d}/allowed_signers", "w") as f:
+            f.write('old-pc namespaces="git" ' + " ".join(KEY.split()[:2]) + "\n")
+        body = {"username": "alice", "password": PW, "name": "new-pc", "public_key": KEY}
+        got = self.post("/signers/check", body)[1]
+        self.assertEqual((got["same_key"], got["key_name"], got["in_use"]), (True, "old-pc", False))
+        self.assertEqual(self.post("/signers", dict(body, otp=self.code(sec))), (400, {"error": "key_name", "name": "old-pc"}))
+        self.assertEqual(self.dropped(), [])
         self.assertEqual(ask("pc1", pw="wrong")[0], 401)
         self.assertEqual(ask("pc1", user="vic")[0], 403)
         self.assertEqual(ask("bad name")[0], 400)
@@ -1275,13 +1286,21 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web("GET", "/status", cookie=dc).json["containers"]["unhealthy"], [])
         self.assertEqual([d["id"] for d in self.web("GET", "/deploys", cookie=dc).json["deploys"]], ["d1"])
         self.assertEqual(self.web("GET", "/deploys/d2", cookie=dc).status, 404)
+        # 자기 계정의 일(방금 범위가 바뀐 것)은 저장소와 상관없이 본인에게 온다
         ev = self.web("GET", "/events?tail=1", cookie=dc).json
-        self.assertEqual([e.get("stack") for e in ev["events"]], ["shop"])
+        self.assertEqual([(e["type"], e.get("stack")) for e in ev["events"]], [("deploy_started", "shop"), ("account_changed", None)])
         ev = self.web("GET", "/events?since=000000&wait=0", cookie=dc).json     # 걸러져도 위치는 끝까지 간다
-        self.assertEqual(([e.get("stack") for e in ev["events"]], ev["cursor"]), (["shop"], json.loads(open(c.EVENTS).readlines()[-1])["id"]))
+        self.assertEqual(([e.get("stack") for e in ev["events"]], ev["cursor"]), (["shop", None], json.loads(open(c.EVENTS).readlines()[-1])["id"]))
         # 그 밖의 스택에는 요청하지 못한다(창구와 root 부품 둘 다)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "blog"}, auth=dt)[0], 403)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "shop"}, auth=dt)[0], 202)
+        with open(f"{self.d}/projects.toml", "a") as f:
+            f.write("".join(f'[stacks.{n}]\nrepo = "octocat/{n}"\nbranch = "main"\ndeploy_dir = "/srv/{n}"\n' for n in ("shop", "blog")))
+        enroll.in_scope({"name": "shop", "account": "dan"})
+        for who in ("dan", "nobody", None):
+            with self.assertRaises(ValueError, msg=who):
+                enroll.in_scope({"name": "blog", "account": who})
+        enroll.in_scope({"name": "blog", "account": "root1"})
         # 그 계정으로 등록한 기기의 조회 토큰도 같은 범위다
         tok = "sgt_" + "s" * 40
         with open(serve.TOKENS, "w") as f:
@@ -1292,7 +1311,7 @@ class AccountsTest(unittest.TestCase):
         kinds = lambda ck: {e["type"] for e in self.web("GET", "/events?tail=1&limit=500", cookie=ck).json["events"]}    # noqa: E731
         self.assertIn("account_changed", kinds(rc))
         self.assertIn("ssh_ban", kinds(rc))
-        self.assertEqual(kinds(dc), {"deploy_started", "deploy_retry"} & kinds(dc))
+        self.assertEqual(kinds(dc) - {"deploy_retry"}, {"deploy_started", "account_changed"})
         self.assertNotIn("ip", json.dumps(self.web("GET", "/events?tail=1&limit=500", cookie=dc).json))
         # admin 에는 범위를 걸지 못한다. 전체로 되돌린다
         self.post("/manage/accounts", {"op": "repos", "name": "root1", "repos": []}, auth=rt)
@@ -1323,7 +1342,7 @@ class AccountsTest(unittest.TestCase):
                             ("account_changed", {"account": "dan"}), ("account_changed", {"account": "vera"}),
                             ("otp_failed", {"account": "dan", "ip": "1.2.3.4"}), ("login_failed", {"account": "amy", "ip": "1.2.3.4"}),
                             ("deploy_approval_pending", {"stack": "shop"}), ("deploy_approval_pending", {"stack": "blog"})):
-            c.emit(kind, "warning", kind, "", **extra)
+            c.emit(kind, "warning", kind, f"{extra['ip']}에서 3번 틀렸습니다." if "ip" in extra else "", **extra)
         toks = {}
         with open(serve.TOKENS, "w") as f:
             for who in ("root1", "dan", "amy", "vera", ""):
@@ -1342,6 +1361,8 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual([e["account"] for e in get("dan") if e["type"] in ("account_changed", "otp_failed")], ["dan", "dan"])
         self.assertNotIn("ip", json.dumps(get("dan")))
         self.assertIn("ip", json.dumps(get("root1")))
+        self.assertEqual([e["detail"] for e in get("dan") if e["type"] == "otp_failed"], ["3번 틀렸습니다."])
+        self.assertIn("1.2.3.4에서 3번", json.dumps(get("root1"), ensure_ascii=False))
         # 배포 승인 대기: 승인할 수 있는 사람에게만 눈에 띄게
         sev = lambda who: {e["stack"]: e["severity"] for e in get(who) if e["type"] == "deploy_approval_pending"}    # noqa: E731
         self.assertEqual(sev("amy"), {"shop": "warning", "blog": "info"})

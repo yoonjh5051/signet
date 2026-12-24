@@ -328,6 +328,7 @@ def main():
                 err = process(name, st, cfg)
             except Exception as e:  # 한 스택의 실패가 다른 스택을 막지 않게
                 err = f"{type(e).__name__}: {e}"
+            c.note_failure(c.verify_failures(), name, err, cfg["stacks"])
             if err:
                 rc_all = 1
                 print(f"[{name}] {err}", file=sys.stderr)

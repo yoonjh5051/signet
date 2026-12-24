@@ -183,6 +183,16 @@ pub struct Stack {
     /// 끝 커밋이 배포본에서 이어지지 않아 거부된 상태 (v0.14). 서명한 승인으로 이어 받을 수 있다.
     /// 이어 받지 못하는 서버이거나 그런 상태가 아니면 없다.
     pub history_blocked: Option<HistoryBlocked>,
+    /// 서버가 새 커밋을 받지 못하고 있으면 언제부터, 왜 그런지 (0.15.6). 그동안 마지막 커밋과 상태는 그전에 받은 것이다.
+    pub watch_error: Option<WatchError>,
+}
+
+/// `stacks[].watch_error` (0.15.6).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct WatchError {
+    pub since: Option<String>,
+    pub reason: Option<String>,
 }
 
 /// `stacks[].history_blocked` (v0.14, 명세 6.15).
@@ -680,6 +690,8 @@ pub struct NameCheck {
     pub pending: Option<bool>,
     /// 보낸 공개 키가 이미 허용된 키다 (토큰만 다시 받는 등록).
     pub same_key: Option<bool>,
+    /// 그 키가 등록된 이름. 이 이름으로만 토큰을 다시 받는다 (0.15.6).
+    pub key_name: Option<String>,
     /// 토큰을 다시 받을 때 승인에 적을 서버 식별자 (v0.13).
     pub server_id: Option<String>,
 }
@@ -1136,12 +1148,28 @@ mod tests {
         let h = shop.history_blocked.as_ref().unwrap();
         assert_eq!(h.commit.as_deref(), Some("1111111111111111111111111111111111111111"));
         assert_eq!(h.accepted_by, None);
+        assert!(shop.watch_error.is_none());
         assert!(shop.signature.is_merge());
         assert_eq!(shop.signature.merge.as_ref().unwrap().head.as_deref(), Some("4444444444444444444444444444444444444444"));
         // 옛 서버: 키가 없으면 전과 같다.
         let blog = &st.stacks[1];
         assert!(blog.history_blocked.is_none());
         assert!(!blog.signature.is_merge());
+    }
+
+    #[test]
+    fn v0156_watch_error_and_key_name() {
+        let st: Status = serde_json::from_str(
+            r#"{"stacks":[{"name":"shop","in_sync":true,"state":"idle","watch_error":{"since":"2026-12-24T01:00:00Z","reason":"조회 실패: 배포 키가 거부됨"}},
+                          {"name":"blog","watch_error":null}]}"#,
+        )
+        .unwrap();
+        let w = st.stacks[0].watch_error.as_ref().unwrap();
+        assert_eq!((w.since.as_deref(), w.reason.as_deref()), (Some("2026-12-24T01:00:00Z"), Some("조회 실패: 배포 키가 거부됨")));
+        assert!(st.stacks[1].watch_error.is_none());
+        let c: NameCheck = serde_json::from_str(r#"{"name":"pc2","in_use":false,"pending":false,"same_key":true,"key_name":"pc1","server_id":"ab"}"#).unwrap();
+        assert_eq!(c.key_name.as_deref(), Some("pc1"));
+        assert!(!c.would_replace());
     }
 
     #[test]

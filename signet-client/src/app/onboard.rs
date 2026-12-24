@@ -289,10 +289,12 @@ impl App {
         ob.renew_server = None;
         ob.renew_approval = None;
         match result {
-            net::NameCheckResult::Renew { server_id } => {
+            net::NameCheckResult::Renew { server_id, key_name } => {
                 // 이 키는 이미 허용돼 있다. 서버는 그 키가 허용된 이름으로만 토큰을 다시 준다.
+                // 그 이름은 서버가 알려 준다. 옛 서버면 전에 받아 둔 목록에서 찾는다.
                 let fp = self.key.as_ref().map(|k| k.fingerprint.clone());
-                let owner = self.signers.as_ref().and_then(|l| l.iter().find(|s| Some(&s.fingerprint) == fp.as_ref())).map(|s| s.principal.clone());
+                let listed = || self.signers.as_ref().and_then(|l| l.iter().find(|s| Some(&s.fingerprint) == fp.as_ref())).map(|s| s.principal.clone());
+                let owner = key_name.filter(|n| !n.is_empty()).or_else(listed);
                 if let Some(owner) = owner.filter(|o| *o != name) {
                     self.ob_set_error(format!("이 키는 '{owner}' 이름으로 등록돼 있습니다. 기기 이름을 '{owner}'(으)로 바꿔 등록하세요."));
                 } else if let Some(ob) = self.onboard.as_mut() {

@@ -946,9 +946,14 @@ def tick(name, st, cfg):
     run = d.pop("running", None)
     if run:                 # 관찰 모드 스택도 손으로 배포하다 꺼졌을 수 있으니 mode 보다 먼저 본다
         interrupted(name, st, d, s, run)
-    if c.stack_mode(cfg, st) != "enforce":
-        return
     rb = f"{c.STATE}/deploy/{name}.rollback"
+    if c.stack_mode(cfg, st) != "enforce":
+        if os.path.exists(rb):          # 남겨 두면 나중에 enforce 로 바꾸는 순간 옛 요청이 실행된다
+            who = str((c.read_json(rb, {}) or {}).get("by") or "?")[:80]
+            os.unlink(rb)
+            c.emit("rollback_rejected", "warning", f"{name} 되돌리기 거부",
+                   f"{c.actor(who)} 요청했지만 되돌리지 않았습니다. 관찰 모드 스택입니다.", stack=name)
+        return
     if os.path.exists(rb):  # 일시정지보다 먼저 본다(멈춰 둔 스택도 되돌릴 수 있어야 한다)
         return rollback(name, st, cfg, d, s, rb)
     if c.paused(name):      # 일시정지: 감시와 서명 판정은 계속 돌고, 배포만 멈춘다. 재개하면 그때의 끝 커밋을 판정한다

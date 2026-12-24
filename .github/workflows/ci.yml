@@ -39,8 +39,9 @@ jobs:
         run: sudo env "PATH=$PATH" python -W ignore -I -m unittest discover -s tests
       - name: 웹 화면에 금지한 것이 없는지
         run: |
-          ! grep -nE 'innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(' web/app.js
-          ! grep -nE '(src|href)=["'"'"']https?://' web/index.html
+          # "! 명령" 은 실패해도 bash -e 가 멈추지 않는다. 줄마다 직접 끝낸다
+          if grep -nE 'innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(' web/app.js; then exit 1; fi
+          if grep -nE '(src|href)=["'"'"']https?://' web/index.html; then exit 1; fi
 
   # 명령줄 도구(Python 파일 하나). 명세대로 답하는 가짜 창구에 붙여 돌린다.
   cli:

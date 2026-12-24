@@ -100,24 +100,27 @@ def add(req):
 
     stacks = cfg["stacks"]
     cur = stacks.get(name)
-    if cur:
-        same = cur["repo"].lower() == repo.lower() and cur["branch"] == branch
-        if cur.get("removed") and same:
-            os.unlink(f"{c.STACKS_D}/{name}.removed")      # 제외했던 것을 되살린다
-            c.emit("stack_added", "critical", f"{name} 스택 복구",
-                   f"{_by(req)} {repo}의 {branch} 브랜치를 다시 추가했습니다.", stack=name, repo=repo, ip=_ip(req), account=_who(req))
-            return
+    if cur and not cur.get("removed"):
         raise Rejected(f"{name} 스택이 이미 있습니다.")
+    if cur and (cur["repo"].lower() != repo.lower() or cur["branch"] != branch):
+        # 폴더와 컨테이너가 남아 있어서 다른 저장소가 그 이름을 이어 쓰지 못한다
+        raise Rejected(f"{name} 이름은 제외한 스택({cur['repo']}의 {cur['branch']} 브랜치)이 쓰던 것입니다. 다른 이름으로 추가하세요.")
     for n, st in stacks.items():
         if st["repo"].lower() == repo.lower() and st["branch"] == branch and not st.get("removed"):
             raise Rejected(f"같은 저장소와 브랜치가 {n} 스택으로 이미 등록돼 있습니다.")
+    cap = c.limits()["remote_stacks"]           # 제외한 스택은 세지 않는다. 되살릴 때도 자리가 있어야 한다
+    if not (cur and not cur.get("managed")) and \
+            sum(1 for st in stacks.values() if st.get("managed") and not st.get("removed")) >= cap:
+        raise Rejected(f"원격으로 추가한 스택이 이미 {cap}개라서 더 추가할 수 없습니다.")
+    if cur:
+        os.unlink(f"{c.STACKS_D}/{name}.removed")      # 제외했던 것을 되살린다
+        c.emit("stack_added", "critical", f"{name} 스택 복구",
+               f"{_by(req)} {repo}의 {branch} 브랜치를 다시 추가했습니다.", stack=name, repo=repo, ip=_ip(req), account=_who(req))
+        return
     dd = f"{root.rstrip('/')}/{name}"
     for n, st in stacks.items():
         if (st.get("deploy_dir") or "").rstrip("/") == dd:
             raise Rejected(f"배포 폴더가 {n} 스택과 겹칩니다.")
-    cap = c.limits()["remote_stacks"]
-    if sum(1 for st in stacks.values() if st.get("managed")) >= cap:
-        raise Rejected(f"원격으로 추가한 스택이 이미 {cap}개라서 더 추가할 수 없습니다.")
 
     pub = ensure_watch_key(repo)
     os.makedirs(c.STACKS_D, mode=0o755, exist_ok=True)
@@ -224,6 +227,8 @@ def rollback(req, by=None):
         raise Rejected(f"{str(name)[:40]} 스택이 없습니다.")
     if not by and not c.rollback_opts(cfg)[0]:
         raise Rejected("이 서버는 원격 되돌리기가 꺼져 있습니다.")
+    if c.stack_mode(cfg, cfg["stacks"][name]) != "enforce":
+        raise Rejected(f"{name} 스택은 관찰 모드라서 signet이 배포본을 바꾸지 않습니다.")
     if not (isinstance(commit, str) and c.SHA_RE.match(commit)):
         raise Rejected("커밋 형식이 올바르지 않습니다.")
     if commit not in [x["commit"] for x in c.rollback_candidates(name, c.rollback_opts(cfg)[1])]:

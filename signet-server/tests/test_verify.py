@@ -1,0 +1,99 @@
+"""검증 시험(실제 git 으로): 감시가 넘긴 묶음을 받는 부분. 넘겨받은 파일은 믿지 않는다."""
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from signet import common as c, verify  # noqa: E402
+
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+
+
+class VerifyTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = self.d = tmp.name
+        for p in ("pending", "pub", "intake", "state"):
+            os.makedirs(f"{d}/{p}")
+        self.cfg = {"stacks": {"web": {"repo": "me/app", "branch": "main", "deploy_dir": f"{d}/web"}}}
+        for name, value in (("PENDING", f"{d}/pending"), ("PUB", f"{d}/pub"), ("INTAKE", f"{d}/intake"), ("STATE", f"{d}/state"),
+                            ("EVENTS", f"{d}/state/events.jsonl"), ("load_config", lambda: self.cfg)):
+            self.addCleanup(setattr, c, name, getattr(c, name))
+            setattr(c, name, value)
+        self.src = f"{d}/src"
+        subprocess.run(GIT + ["init", "-q", "-b", "main", self.src], check=True)
+
+    def git(self, *args):
+        return subprocess.run(GIT + ["-C", self.src, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def hand(self, spec="main"):
+        """감시가 하는 것처럼 묶음을 넘긴다."""
+        if spec:
+            self.git("bundle", "create", "-q", f"{c.PENDING}/web.bundle", spec)
+        c.write_json(f"{c.PENDING}/web.json", {"stack": "web", "tip": "f" * 40})
+
+    def run_verify(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = verify.main()
+        self.assertEqual(os.listdir(c.PENDING), [])                   # 성공이든 실패든 넘겨받은 것은 치운다
+        self.assertFalse(os.path.exists(f"{c.INTAKE}/.incoming-web.bundle"))
+        return rc, err.getvalue()
+
+    def tip(self):
+        return (c.read_json(f"{c.STATE}/stacks/web.json", {}) or {}).get("tip")
+
+    def test_tip_comes_from_git(self):
+        """끝 커밋은 넘겨받은 json 이 아니라 묶음에서 git 이 읽은 값이다."""
+        a = self.commit()
+        self.hand()
+        self.assertEqual(self.run_verify(), (0, ""))
+        self.assertEqual(self.tip(), a)
+        with open(f"{c.PUB}/web.tip") as f:
+            self.assertEqual(f.read().strip(), a)
+        self.assertEqual(c.read_json(c.verify_failures(), {}), {})
+
+    def test_broken_bundle_is_noted_and_asked_again(self):
+        """앞선 커밋이 보관소에 없는 묶음: 실패를 적고, 다음에 전체를 받도록 받은 표시를 지운다."""
+        a = self.commit()
+        b = self.commit()
+        with open(f"{c.PUB}/web.tip", "w") as f:
+            f.write(a + "\n")
+        self.hand(f"{a}..main")
+        rc, err = self.run_verify()
+        self.assertEqual(rc, 1)
+        self.assertIn("[web] 묶음 확인 실패", err)
+        self.assertFalse(os.path.exists(f"{c.PUB}/web.tip"))
+        self.assertIsNone(self.tip())
+        self.assertIn("묶음 확인 실패", c.read_json(c.verify_failures())["web"]["error"])
+        self.hand()
+        self.assertEqual(self.run_verify()[0], 0)
+        self.assertEqual(self.tip(), b)
+        self.assertEqual(c.read_json(c.verify_failures()), {})
+
+    def test_only_plain_files_are_taken(self):
+        """root 로 읽으므로 링크를 따라가지 않고, FIFO 에서 멈추지 않는다."""
+        if os.name == "nt":
+            self.skipTest("Linux 에서만")
+        self.commit()
+        self.git("bundle", "create", "-q", f"{self.d}/real.bundle", "main")
+        os.symlink(f"{self.d}/real.bundle", f"{c.PENDING}/web.bundle")
+        self.hand(spec=None)
+        self.assertIn("묶음을 읽지 못함", self.run_verify()[1])
+        os.mkfifo(f"{c.PENDING}/web.bundle")
+        self.hand(spec=None)
+        self.assertIn("묶음을 읽지 못함", self.run_verify()[1])
+        self.assertIsNone(self.tip())
+
+
+if __name__ == "__main__":
+    unittest.main()

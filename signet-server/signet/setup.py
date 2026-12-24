@@ -144,12 +144,16 @@ def proxy_help(listen, domain):
 
   프록시는 X-Forwarded-For 를 받은 값에 덧붙이지 말고 접속한 주소로 덮어써야 합니다(Caddy 는 기본이 그렇습니다).
 
-  프록시에서 경로를 골라서만 넘긴다면, 쓰는 기능에 맞춰 아래도 넘겨야 합니다.
+  프록시에서 경로를 골라서만 넘긴다면, 조회(GET /ops/v1/*) 말고도 쓰는 기능에 맞춰 아래를 넘겨야 합니다.
+    앱의 서명 키 등록   POST /ops/v1/signers, /ops/v1/signers/check
+    앱의 로그인         POST /ops/v1/session, /ops/v1/session/end   (아래 요청은 모두 이것이 먼저입니다)
+    스택 추가·제외      POST /ops/v1/stacks, /ops/v1/stacks/remove
+    재배포             POST /ops/v1/stacks/redeploy
     일시정지·재개      POST /ops/v1/stacks/pause, /ops/v1/stacks/resume
     웹 화면([ops] web)  GET /ops/ui/*,  POST /ops/v1/web/login, /ops/v1/web/logout
     승인·되돌리기      POST /ops/v1/deploys/approve, /ops/v1/stacks/rollback
     이력 이어 받기      POST /ops/v1/stacks/accept-history
-    앱의 관리          GET·POST /ops/v1/manage/*,  POST /ops/v1/signers/check
+    앱의 관리          GET·POST /ops/v1/manage/*
   웹 화면은 HTTPS 로만 쓸 수 있습니다(세션 쿠키가 Secure 입니다)."""
 
 
@@ -265,7 +269,7 @@ def init(argv):
 # ── add-stack / remove-stack ─────────────────────────────────────
 
 def add_stack(argv):
-    from . import stacks
+    from . import collect, stacks
     ap = argparse.ArgumentParser(prog="signet add-stack")
     ap.add_argument("name")
     ap.add_argument("repo")
@@ -282,8 +286,8 @@ def add_stack(argv):
         raise Fail("저장소는 <소유자>/<저장소> 꼴입니다.")
     if not stacks.BRANCH_RE.match(a.branch) or ".." in a.branch:
         raise Fail("브랜치 이름이 올바르지 않습니다.")
-    if a.url and not re.match(r"^https?://[^\s\"\\]{1,200}$", a.url):
-        raise Fail("--url 은 http(s):// 로 시작하는 주소입니다.")
+    if a.url and not collect.URL_RE.match(a.url):        # 수집 부품이 이 꼴만 앱과 웹 화면에 내보낸다
+        raise Fail("--url 은 https:// 로 시작하는 주소입니다.")
     if a.ci and not re.match(r"^[A-Za-z0-9._-]{1,100}$", a.ci):
         raise Fail("--ci 는 워크플로 파일 이름입니다(예: ci.yml).")
     if a.host == c.GIT_HOST:

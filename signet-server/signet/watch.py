@@ -6,6 +6,7 @@
 import os
 import subprocess
 import sys
+import time
 
 from . import common as c
 
@@ -21,6 +22,22 @@ def git_env(cfg, repo):
     return env
 
 
+WHY = (("Permission denied", "배포 키가 거부됨"),
+       ("Repository not found", "저장소가 없거나 배포 키가 등록되지 않음"),
+       ("IDENTIFICATION HAS CHANGED", "저장소 서버의 호스트 키가 바뀜"),
+       ("Host key verification failed", "저장소 서버의 호스트 키를 확인하지 못함"),
+       ("Could not resolve", "저장소 서버의 주소를 찾지 못함"),
+       ("timed out", "연결 시간 초과"), ("Connection refused", "연결이 거부됨"))
+STUCK = 600                             # 넘긴 커밋을 검증 부품이 이만큼 가져가지 않으면 실패로 본다
+
+
+def why(err):
+    """git 과 ssh 의 오류를 한 줄로. 흔한 것은 까닭을 앞에 적는다(이 글이 앱과 웹 화면에 보인다)."""
+    text = " ".join(w for w in err.split() if set(w) != {"@"})
+    hit = next((ko for mark, ko in WHY if mark in text), None)
+    return f"{hit} ({text[:120]})" if hit else text[:180]
+
+
 def check(name, st, cfg, fetched):
     """스택 하나를 확인하고 새 커밋이 있으면 넘긴다. 반환: 실패한 까닭, 없으면 None."""
     repo, branch = st["repo"], st["branch"]
@@ -31,7 +48,7 @@ def check(name, st, cfg, fetched):
 
     rc, out, err = c.run(["git", "ls-remote", url, ref], env=env, timeout=40)
     if rc != 0:
-        return f"조회 실패: {err.strip()[:200]}"
+        return f"조회 실패: {why(err)}"
     if not out.strip():
         return f"조회 실패: {branch} 브랜치가 저장소에 없음"
     tip = out.split()[0]
@@ -45,8 +62,11 @@ def check(name, st, cfg, fetched):
         processed = ""
     if tip == processed:
         return None
-    if os.path.exists(f"{c.PENDING}/{name}.json"):
-        return None  # 앞의 것이 아직 처리되지 않았다
+    try:                 # 앞의 것이 아직 처리되지 않았다
+        waited = time.time() - os.stat(f"{c.PENDING}/{name}.json").st_mtime
+        return "앞서 넘긴 커밋을 검증 부품이 가져가지 않음" if waited > STUCK else None
+    except FileNotFoundError:
+        pass
 
     if not os.path.isdir(mirror):
         c.run(["git", "init", "-q", "--bare", mirror], env=env)
@@ -56,7 +76,7 @@ def check(name, st, cfg, fetched):
         rc, out, err = c.run(["git", "-C", mirror, "fetch", "-q", "--no-tags", "--prune", url, f"+{ref}:{ref}"],
                              env=env, timeout=600)
         if rc != 0:
-            return f"가져오기 실패: {err.strip()[:200]}"
+            return f"가져오기 실패: {why(err)}"
         fetched.add((repo, branch))
 
     # 지난번에 넘긴 커밋 이후만 묶는다. 이어지지 않으면(강제 push 등) 전체를 묶는다.
@@ -71,7 +91,7 @@ def check(name, st, cfg, fetched):
     rc, out, err = c.run(["git", "-C", mirror, "bundle", "create", "-q", tmp] + spec,
                          env=env, timeout=600)
     if rc != 0:
-        return f"묶음 생성 실패: {err.strip()[:200]}"
+        return f"묶음 생성 실패: {why(err)}"
     os.chmod(tmp, 0o640)
     os.replace(tmp, bundle)
     c.write_json(f"{c.PENDING}/{name}.json",
@@ -91,6 +111,7 @@ def main():
             err = f"시간 초과: {e.timeout:.0f}초 안에 끝나지 않음"
         except Exception as e:  # 한 스택의 실패가 다른 스택을 막지 않게
             err = f"{type(e).__name__}: {e}"
+        c.note_failure(c.watch_failures(), name, err, cfg["stacks"])     # 스택마다 바로(도중에 끊겨도 남게)
         if err:
             rc_all = 1
             print(f"[{name}] {err}", file=sys.stderr)

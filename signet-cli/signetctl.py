@@ -18,10 +18,12 @@ import base64
 import calendar
 import getpass
 import hashlib
+import http.client
 import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -56,6 +58,8 @@ ERRORS = {
     "not_found": "서버에 없는 경로입니다. 주소가 …/ops/v1 로 끝나는지, 서버에 계정이 있는지 확인해 주세요.",
     "not_ready": "서버가 아직 첫 수집 전입니다. 잠시 뒤에 다시 해 주세요.",
     "invalid_key": "서버가 받지 않는 키입니다. ssh-ed25519 나 sk-ssh-ed25519 공개 키만 됩니다.",
+    "key_name": "이 키는 다른 이름으로 등록돼 있습니다. 처음 등록할 때 쓴 이름을 --name 에 적어 주세요.",
+    "signature_required": "이미 등록된 키라서 그 키로 서명해야 합니다. 다시 해 주세요.",
     "invalid_name": "이름 형식이 올바르지 않습니다.",
     "invalid_commit": "커밋 값이 올바르지 않습니다.",
     "bad_request": "서버가 요청을 받지 않았습니다(형식).",
@@ -114,7 +118,7 @@ def load_config():
 
 def save_config(cfg):
     """토큰이 든 파일이다. 처음부터 주인만 읽게 만들고, 다 쓴 뒤에 바꿔 놓는다."""
-    path = config_path()
+    path = os.path.abspath(config_path())       # 폴더 없이 이름만 적은 SIGNETCTL_CONFIG 도 받는다
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -139,7 +143,11 @@ def save_config(cfg):
 def check_base(url):
     """기준 주소는 https://…/ops/v1 이다. 평문 http 는 이 PC 자신(시험용 가짜 창구)일 때만 받는다."""
     url = url.strip().rstrip("/")
-    u = urlsplit(url)
+    try:
+        u = urlsplit(url)
+        u.port                  # 포트가 숫자가 아니면 여기서 ValueError 다
+    except ValueError:
+        raise Fail("서버 주소를 읽을 수 없습니다. https://<도메인>/ops/v1 꼴로 적어 주세요.") from None
     if u.scheme not in ("https", "http") or not u.hostname or u.username or u.password or u.query or u.fragment:
         raise Fail("서버 주소는 https://<도메인>/ops/v1 꼴입니다.")
     if u.scheme == "http" and u.hostname not in LOOPBACK:
@@ -153,7 +161,9 @@ def settings():
     """서버 주소와 조회 토큰. 환경 변수(SIGNET_SERVER, SIGNET_TOKEN)가 설정 파일보다 먼저다."""
     cfg = load_config()
     server = os.environ.get("SIGNET_SERVER") or cfg.get("server")
-    token = os.environ.get("SIGNET_TOKEN") or cfg.get("token")
+    token = os.environ.get("SIGNET_TOKEN")
+    if not token and isinstance(server, str) and server.strip().rstrip("/") == cfg.get("server"):
+        token = cfg.get("token")        # 저장한 토큰은 그것을 준 서버에만 보낸다
     if not isinstance(server, str) or not server:
         raise Fail("등록한 서버가 없습니다. 먼저  signetctl enroll <https://example.com/ops/v1> --name <기기 이름>")
     if not isinstance(token, str) or not TOKEN_RE.match(token):
@@ -202,7 +212,7 @@ def call(base, method, path, body=None, bearer=None, timeout=30):
         if 300 <= e.code < 400:
             raise Fail("서버가 다른 주소로 넘겼습니다. 따라가지 않습니다. 서버 주소를 확인해 주세요.") from None
         raise Api(e.code, err, retry) from None
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise Fail(f"서버에 닿지 못했습니다: {clean(str(getattr(e, 'reason', e)))}") from None
     try:
         got = json.loads(raw.decode("utf-8"))
@@ -300,7 +310,22 @@ def short(sha):
 
 
 def dump(obj):
-    print(json.dumps(obj, ensure_ascii=False, indent=2))
+    text = json.dumps(obj, ensure_ascii=False, indent=2)
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except UnicodeEncodeError:          # 파이프로 받는 옛 코드 페이지: 글자를 잃지 않게 \\u 표기로 낸다
+        text = json.dumps(obj, indent=2)
+    print(text)
+
+
+def signature_text(sig):
+    """서명 판정 한 줄. GitHub 에서 병합한 커밋은 직접 서명한 커밋과 구별해 적는다."""
+    text = SIGNATURE.get(sig.get("status"), sig.get("status") or "-")
+    if sig.get("principal"):
+        text += f" ({sig['principal']})"
+    if sig.get("status") == "valid" and sig.get("via") == "merge":
+        text += " · GitHub 병합"
+    return text
 
 
 # ── 조회 ─────────────────────────────────────────────────────────
@@ -314,10 +339,7 @@ def cmd_status(a):
         print("정보가 오래됐습니다. 서버의 수집이 멈춘 것 같습니다.")
     rows = []
     for s in st.get("stacks") or []:
-        sig = s.get("signature") or {}
-        sig_text = SIGNATURE.get(sig.get("status"), sig.get("status") or "-")
-        if sig.get("status") == "valid" and sig.get("principal"):
-            sig_text += f" ({sig['principal']})"
+        sig_text = signature_text(s.get("signature") or {})
         state = STATE.get(s.get("state"), s.get("state") or "?")
         if s.get("state") == "paused" and isinstance(s.get("paused"), dict) and s["paused"].get("reason"):
             state += f" ({s['paused']['reason']})"
@@ -332,6 +354,9 @@ def cmd_status(a):
         print("스택이 없습니다.")
     notes = []
     for s in st.get("stacks") or []:
+        we = s.get("watch_error")
+        if isinstance(we, dict):
+            notes.append(f"{clean(s.get('name'))}: {when(we.get('since'))} 부터 새 커밋을 받지 못하고 있습니다. {clean(we.get('reason') or '')}")
         ap = s.get("approval") or {}
         if s.get("state") == "waiting_approval" and ap.get("commit"):
             notes.append(f"{clean(s.get('name'))}: {short(ap['commit'])} 이 승인을 기다립니다 →  signetctl approve {clean(s.get('name'))}")
@@ -447,13 +472,13 @@ def read_public_key(path):
     if not path.endswith(".pub"):
         raise Fail("공개 키 파일(.pub)을 적어 주세요. 비밀 키는 읽지 않습니다.")
     try:
-        with open(path, encoding="ascii") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:     # 뒤의 설명에는 아무 글자나 올 수 있다
             line = f.read(4096).strip()
-    except (OSError, ValueError):
+    except OSError:
         raise Fail(f"공개 키를 읽지 못했습니다: {path}\n없다면  ssh-keygen -t ed25519  로 만듭니다.") from None
     if "\n" in line or not KEY_RE.match(line):
         raise Fail("ssh-ed25519 나 sk-ssh-ed25519@openssh.com 공개 키만 됩니다.")
-    return path, " ".join(line.split(" ")[:2])
+    return os.path.abspath(path), " ".join(line.split(" ")[:2])
 
 
 def sign_renew(key_path, key, server_id):
@@ -485,7 +510,11 @@ def cmd_enroll(a):
     key_path, key = read_public_key(a.key)
     old = load_config()
 
-    extra = {}
+    extra, renew = {}, {}
+
+    def approve():
+        extra["approval"] = sign_renew(key_path, key, renew["server"])
+        renew["at"] = time.monotonic()
 
     def send(cred):
         if "otp" not in cred:
@@ -498,10 +527,16 @@ def cmd_enroll(a):
                     raise
                 chk = {}
             if chk.get("same_key"):
-                extra["approval"] = sign_renew(key_path, key, chk.get("server_id"))
+                owner = chk.get("key_name")
+                if isinstance(owner, str) and owner != a.name:
+                    raise Fail(f"이 키는 '{clean(owner)}' 이름으로 등록돼 있습니다.  --name {clean(owner)}  로 다시 해 주세요.")
+                renew["server"] = chk.get("server_id")
+                approve()
             elif chk.get("in_use") and not a.replace:
                 if ask(f"'{a.name}' 이름의 기기가 이미 있습니다. 등록하면 그 기기는 다시 등록해야 합니다. 계속할까요? [y/N] ").lower() != "y":
                     raise Fail("그만두었습니다. 다른 --name 으로 등록할 수 있습니다.")
+        elif renew and time.monotonic() - renew["at"] > 200:
+            approve()                           # OTP 를 오래 묻는 사이에 승인의 기한(5분)이 다 됐다
         return call(base, "POST", "/signers", dict(cred, name=a.name, public_key=key, **extra))[1]
 
     user = a.user or ask("아이디: ")
@@ -510,12 +545,17 @@ def cmd_enroll(a):
     if not isinstance(token, str) or not TOKEN_RE.match(token):
         raise Fail("서버가 조회 토큰을 주지 않았습니다.")
     cfg = {"server": base, "token": token, "name": a.name, "account": user, "key": key_path}
-    save_config(cfg)
+
+    def keep():
+        save_config(cfg)
+        where = "이 사용자만 읽는 폴더" if os.name == "nt" else "권한 600"
+        print(f"조회 토큰을 {config_path()} 에 적었습니다(읽기만 되는 값, {where}).")
+        if old.get("server") and old.get("server") != base:
+            print(f"(전에 등록한 서버 {clean(old['server'])} 의 설정은 덮어썼습니다.)")
+
     print(f"등록 요청을 보냈습니다: {a.name} · {clean(got.get('fingerprint') or '')}")
-    where = "이 사용자만 읽는 폴더" if os.name == "nt" else "권한 600"
-    print(f"조회 토큰을 {config_path()} 에 적었습니다(읽기만 되는 값, {where}).")
-    if old.get("server") and old.get("server") != base:
-        print(f"(전에 등록한 서버 {clean(old['server'])} 의 설정은 덮어썼습니다.)")
+    if not renew:                               # 토큰만 다시 받을 때는 통하는 것을 본 뒤에 바꾼다
+        keep()
     if got.get("approval") == "pending":
         print("이 키는 관리자의 승인을 기다립니다. 승인된 뒤에 조회와 서명 커밋의 배포가 됩니다.")
     else:
@@ -527,15 +567,21 @@ def cmd_enroll(a):
                 continue
             if any(isinstance(s, dict) and s.get("fingerprint") == got.get("fingerprint") for s in seen):
                 print("서버에 반영됐습니다.")
+                if renew:
+                    keep()
                 break
         else:
+            if renew:
+                raise Fail("서버가 요청을 반영하지 않았습니다. 전에 쓰던 조회 토큰은 그대로 두었습니다.\n"
+                           "--name 이 이 키를 처음 등록한 이름인지, 이 PC 의 시계가 맞는지 확인해 주세요.")
             print("아직 반영되지 않았습니다. 잠시 뒤  signetctl signers  로 확인해 주세요.")
     print("\n커밋에 서명하게 하려면:  signetctl git-config")
 
 
 def cmd_git_config(a):
     cfg = load_config()
-    key = cfg.get("key") if isinstance(cfg.get("key"), str) else "~/.ssh/id_ed25519.pub"
+    key = os.path.abspath(os.path.expanduser(cfg.get("key") if isinstance(cfg.get("key"), str) else "~/.ssh/id_ed25519.pub"))
+    key = shlex.quote(key) if os.name != "nt" else f'"{key}"' if " " in key else key
     print("git 이 이 키로 커밋에 서명하게 하는 설정입니다. 직접 실행해 주세요.\n")
     print("git config --global gpg.format ssh")
     print(f"git config --global user.signingkey {key}")
@@ -609,7 +655,10 @@ def decide(a, action):
     verb = "승인" if action == "approve" else "거부"
     sig = st.get("signature") or {}
     print(f"{name}: {commit[:12]} {clean(st.get('github_tip_subject') or '')}")
-    print(f"서명: {SIGNATURE.get(sig.get('status'), '-')}" + (f" ({clean(sig['principal'])})" if sig.get("principal") else ""))
+    print(f"서명: {clean(signature_text(sig))}")
+    if sig.get("via") == "merge":
+        head = (sig.get("merge") or {}).get("head")
+        print(f"      직접 서명해 올린 커밋이 아니라, 서명된 커밋 {short(head)} 을 GitHub 에서 합친 것입니다. 의도한 병합인지 확인해 주세요.")
     if not a.yes and ask(f"이 커밋의 배포를 {verb}할까요? [y/N] ").lower() != "y":
         raise Fail("그만두었습니다.")
     # 본 커밋을 그대로 보낸다. 그 사이에 끝 커밋이 바뀌었으면 서버가 받지 않는다
@@ -693,6 +742,9 @@ def main(argv=None):
         return 130
     except BrokenPipeError:
         return 0
+    except OSError as e:
+        print(f"signetctl: 파일을 다루지 못했습니다: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -21,8 +21,10 @@ def fetch():
         allowed = [o.lower() for o in c.owners(c.load_config())]
     except Exception:
         allowed = [o.lower() for o in [c.trusted_gh_owner()] if o]
-    # 조직 저장소를 허락한 서버는 조직의 것도 받아 와 허락된 소유자의 것만 남긴다
-    aff = "owner,organization_member" if len(allowed) > 1 else "owner"
+    # 토큰 주인 말고 다른 소유자(조직)를 허락한 서버는 조직의 것도 받아 와 허락된 소유자의 것만 남긴다.
+    # 주인을 믿는 소유자로 보지 않는 토큰이면 허락된 소유자가 조직 하나뿐일 수 있다.
+    me = (c.gh_owner() or "").lower()
+    aff = "owner,organization_member" if any(o != me for o in allowed) else "owner"
     repos, page = [], 1
     while len(repos) < MAX_REPOS:
         got = c.gh_get(f"user/repos?per_page=100&affiliation={aff}&sort=pushed&page={page}")

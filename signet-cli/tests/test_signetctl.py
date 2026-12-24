@@ -159,12 +159,14 @@ class Fake(BaseHTTPRequestHandler):
                 return self.reply(401, {"error": "invalid_credentials"})
             return self.reply(200, {"name": b.get("name"), "in_use": b.get("name") in s.get("devices", ()),
                                     "pending": False, "same_key": b.get("public_key") in s.get("allowed", ()),
-                                    "server_id": "ab" * 16})
+                                    "server_id": "ab" * 16, **({"key_name": s["key_name"]} if s.get("key_name") else {})})
         if path == "/signers":
             if not self.login(b):
                 return
             if not cli.KEY_RE.match(b.get("public_key") or ""):
                 return self.reply(400, {"error": "invalid_key"})
+            if s.get("refuse"):                     # 받았다고 답하지만 root 부품이 거부하는 요청(이름이나 승인의 기한이 틀렸다)
+                return self.reply(202, {"status": "accepted", "principal": b["name"], "fingerprint": "SHA256:abc", "token": "sgt_" + "n" * 43})
             s["signers"] = {"signers": [{"principal": b["name"], "key_type": "ssh-ed25519", "fingerprint": "SHA256:abc", "comment": ""}]}
             res = {"status": "accepted", "principal": b["name"], "fingerprint": "SHA256:abc", "token": TOKEN}
             if s.get("approval"):
@@ -245,6 +247,10 @@ class CliTest(unittest.TestCase):
         self.state["status"]["stacks"][1]["host"] = "git.example.com:2222"
         self.assertIn("git.example.com:2222/", self.run_cli("status")[1])  # GitHub 밖의 저장소는 호스트를 붙인다
         self.state["status"]["stacks"][1]["host"] = None
+        self.assertNotIn("받지 못하고", out)
+        self.state["status"]["stacks"][1]["watch_error"] = {"since": "2026-12-24T00:00:00Z", "reason": "조회 실패: 배포 키가 거부됨"}
+        self.assertIn("새 커밋을 받지 못하고 있습니다. 조회 실패: 배포 키가 거부됨", self.run_cli("status")[1])
+        del self.state["status"]["stacks"][1]["watch_error"]
         self.assertIn("오래됐습니다", out)                            # 예시의 generated_at 은 지난 시각이다
         self.state["status"]["generated_at"] = cli.time.strftime("%Y-%m-%dT%H:%M:%SZ", cli.time.gmtime())
         self.assertNotIn("오래됐습니다", self.run_cli("status")[1])
@@ -340,11 +346,41 @@ class CliTest(unittest.TestCase):
     def test_only_https_except_this_pc(self):
         self.assertEqual(cli.check_base("https://example.com/ops/v1/"), "https://example.com/ops/v1")
         self.assertEqual(cli.check_base("http://127.0.0.1:8787/ops/v1"), "http://127.0.0.1:8787/ops/v1")
-        for bad in ("http://example.com/ops/v1", "https://example.com", "https://user:pw@example.com/ops/v1",
+        for bad in ("https://[::1/ops/v1", "https://example.com:abc/ops/v1", "https://example.com:99999/ops/v1", "http://example.com/ops/v1", "https://example.com", "https://user:pw@example.com/ops/v1",
                     "ftp://example.com/ops/v1", "https://example.com/ops/v1?x=1", "example.com/ops/v1",
                     "http://127.0.0.1.example.com/ops/v1"):
             with self.assertRaises(cli.Fail, msg=bad):
                 cli.check_base(bad)
+
+    def test_saved_token_goes_only_to_its_server(self):
+        """SIGNET_SERVER 로 다른 서버를 가리키면, 저장해 둔 토큰은 보내지 않는다."""
+        cli.save_config({"server": "https://a.example.com/ops/v1", "token": TOKEN})
+        self.assertEqual(cli.settings()[:2], ("https://a.example.com/ops/v1", TOKEN))
+        os.environ["SIGNET_SERVER"] = self.base
+        self.assertEqual(cli.settings()[:2], (self.base, None))
+        self.assertEqual(self.run_cli("status")[0], 1)
+        self.assertEqual(self.state["seen"], [])
+        os.environ["SIGNET_TOKEN"] = TOKEN
+        self.assertEqual(self.run_cli("status")[0], 0)
+        os.environ.pop("SIGNET_TOKEN")
+        os.environ["SIGNET_SERVER"] = "https://a.example.com/ops/v1/"    # 같은 서버면 쓴다
+        self.assertEqual(cli.settings()[1], TOKEN)
+
+    def test_files(self):
+        """폴더 없이 적은 설정 파일, 한글이 든 공개 키 설명, 쓸 수 없는 곳."""
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(self.tmp.name)
+        os.environ["SIGNETCTL_CONFIG"] = "config.json"
+        cli.save_config({"server": self.base, "token": TOKEN})
+        self.assertEqual(cli.load_config()["token"], TOKEN)
+        write(self.pub, KEY + " 윤의 노트북\n")
+        self.assertEqual(cli.read_public_key("id_ed25519.pub"), (os.path.abspath("id_ed25519.pub"), KEY))
+        os.environ["SIGNETCTL_CONFIG"] = os.path.join(self.pub, "config.json")       # 파일 밑에는 만들 수 없다
+        self.secrets = [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
+        self.assertEqual(code, 1)
+        self.assertIn("파일을 다루지 못했습니다", err)
 
     def test_redirects_are_not_followed(self):
         """다른 주소로 넘기는 응답을 따라가면 토큰이 그쪽으로 간다."""
@@ -420,6 +456,31 @@ class CliTest(unittest.TestCase):
                                 "-s", sig], stdin=f, capture_output=True, text=True)
         self.assertEqual(v.returncode, 0, v.stderr)
         self.assertNotIn("OPENSSH PRIVATE KEY", json.dumps(self.state["seen"]))   # 비밀 키는 보내지 않는다
+        # 다른 이름으로는 토큰을 다시 받지 못한다. 서버가 알려 준 이름을 보이고, 등록은 보내지 않는다
+        before = read(self.cfg)
+        self.state["key_name"] = "dev-pc"
+        self.secrets, n = [PW], len(self.posts("/signers"))
+        code, _, err = self.run_cli("enroll", self.base, "--name", "new-pc", "--key", pub, "--user", "alice")
+        self.assertEqual((code, len(self.posts("/signers"))), (1, n))
+        self.assertIn("--name dev-pc", err)
+        # 받았다고 해 놓고 반영하지 않으면(이름을 알려 주지 않는 옛 서버) 쓰던 토큰을 덮어쓰지 않는다
+        self.state.update(key_name=None, refuse=True)
+        self.secrets = [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "new-pc", "--key", pub, "--user", "alice")
+        self.assertEqual(code, 1)
+        self.assertIn("그대로 두었습니다", err)
+        self.assertEqual(read(self.cfg), before)
+        # OTP 를 오래 묻는 사이에 기한이 지나면 다시 서명한다
+        self.state.update(refuse=False, otp="123456")
+        now = [cli.time.monotonic()]
+        orig, ask = cli.time.monotonic, cli.ask
+        self.addCleanup(setattr, cli.time, "monotonic", orig)
+        cli.time.monotonic = lambda: now[0]
+        cli.ask = lambda prompt: (now.__setitem__(0, now[0] + 280), ask(prompt))[1]
+        self.answers, self.secrets, n = ["123456"], [PW], len(self.posts("/signers"))
+        self.assertEqual(self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", pub, "--user", "alice")[0], 0)
+        first, second = [x["body"]["approval"]["payload"] for x in self.posts("/signers")[n:]]
+        self.assertNotEqual(first, second)
 
     def test_enroll_pending_and_refusals(self):
         self.state["approval"] = True
@@ -498,7 +559,14 @@ class CliTest(unittest.TestCase):
         code, out, err = self.run_cli("approve", "shop")
         self.assertEqual((code, err), (0, ""))
         self.assertIn(SHA[:12], out)
-        self.assertIn("서명: 확인됨 (alice)", out)
+        self.assertIn("서명: 확인됨 (alice)\n", out)
+        # GitHub 에서 병합한 커밋은 직접 서명한 커밋과 다르게 보인다
+        st["signature"] = {"status": "valid", "principal": "alice", "via": "merge", "merge": {"base": "a" * 40, "head": "b" * 40}}
+        self.answers = ["n"]
+        code, out, _ = self.run_cli("approve", "shop")
+        self.assertIn("서명: 확인됨 (alice) · GitHub 병합", out)
+        self.assertIn("서명된 커밋 bbbbbbb 을 GitHub 에서 합친 것", out)
+        self.assertIn("확인됨 (alice) · GitHub 병합", self.run_cli("status")[1])
         self.assertEqual(self.posts("/deploys/approve")[0]["body"], {"name": "shop", "commit": SHA, "action": "approve"})
         self.secrets = [PW]
         self.assertEqual(self.run_cli("reject", "shop", "-y")[0], 0)
@@ -531,6 +599,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("gpg.format ssh", out)
         self.assertIn(self.pub, out)
+        cli.save_config({"server": self.base, "token": TOKEN, "key": os.path.join(self.tmp.name, "my keys", "k.pub")})
+        out = self.run_cli("git-config")[1]
+        self.assertRegex(out, r"signingkey (['\"]).*my keys.*k\.pub\1\n")      # 빈칸이 든 경로는 따옴표로 묶는다
 
 
 if __name__ == "__main__":

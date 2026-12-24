@@ -103,6 +103,22 @@ class StacksTest(unittest.TestCase):
         stacks.add(dict(self.req, name="a2"))
         with self.assertRaises(stacks.Rejected):                                  # 한도 2
             stacks.add(dict(self.req, name="a3", repo="me/third"))
+        # 제외한 스택은 한도에 세지 않는다. 되살릴 때도 자리가 있어야 한다
+        stacks.remove({"name": "a2"})
+        stacks.add(dict(self.req, name="a3", repo="me/third"))
+        with self.assertRaises(stacks.Rejected) as e:
+            stacks.add(dict(self.req, name="a2"))
+        self.assertIn("2개", str(e.exception))
+        stacks.remove({"name": "a3"})
+        with self.assertRaises(stacks.Rejected) as e:                              # 제외한 이름을 다른 저장소가 잇지 못한다
+            stacks.add(dict(self.req, name="a2", repo="me/other"))
+        self.assertIn("제외한 스택(me/app", str(e.exception))
+        stacks.add(dict(self.req, name="a4"))                                      # 같은 저장소를 새 이름으로
+        with self.assertRaises(stacks.Rejected) as e:                              # 그러면 옛 이름은 되살리지 못한다(두 번 배포된다)
+            stacks.add(dict(self.req, name="a2"))
+        self.assertIn("a4 스택으로 이미", str(e.exception))
+        stacks.remove({"name": "a4"})
+        stacks.add(dict(self.req, name="a2"))
         # 요청이 스스로 정할 수 없는 항목은 읽을 때 버린다
         p = f"{c.STACKS_D}/a2.json"
         st = json.load(open(p)); st.update(signers=["mallory"], group="prod", allow={"privileged": ["x"]})

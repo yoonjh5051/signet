@@ -74,6 +74,11 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         }
         y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, &text);
     }
+    // 서버가 저장소를 읽지 못하는 동안 아래의 마지막 커밋과 상태는 옛것이다 (0.15.6).
+    if let Some(e) = &s.watch_error {
+        let since = e.since.as_deref().map(|t| format!("{}부터 ", fmt_relative_str(t))).unwrap_or_default();
+        y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, &format!("서버가 {since}새 커밋을 받지 못하고 있습니다. 그동안 올린 커밋은 배포되지 않습니다. {}", e.reason.as_deref().unwrap_or("")));
+    }
     // 이력을 다시 써서 거부된 끝 커밋 (v0.14). 서명한 승인으로 그 커밋을 새 기준으로 받는다.
     if let Some(h) = &s.history_blocked {
         let deployed = short_hash(h.deployed.as_deref().unwrap_or(""));

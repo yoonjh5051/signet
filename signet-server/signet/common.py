@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import time
 import tomllib
 from datetime import datetime, timezone
@@ -417,6 +418,35 @@ def write_json(path, obj, mode=0o640):
         f.write("\n")
     os.chmod(tmp, mode)
     os.replace(tmp, path)
+
+
+def note_failure(path, name, err, names):
+    """스택마다 마지막 실패를 적어 둔다: {이름: {"error", "since"(처음 실패한 때), "at"(마지막 실패)}}. err 가 없으면 지운다.
+
+    감시와 검증 부품은 사건을 낼 형편이 아니다(감시는 권한이 없고, 한 번의 끊김은 흔하다). 수집 부품이 이것을 보고
+    계속되는 실패만 알린다. names: 지금 설정에 있는 스택(없는 것은 지운다)
+    """
+    old = read_json(path, {})
+    old = old if isinstance(old, dict) else {}
+    cur = {k: v for k, v in old.items() if k in names and k != name}
+    if err:
+        was = old.get(name) if isinstance(old.get(name), dict) else {}
+        since = was.get("since")
+        cur[name] = {"error": " ".join(str(err).split())[:200], "at": now(),
+                     "since": since if isinstance(since, str) and TS_RE.match(since) else now()}
+    if cur != old:
+        try:
+            write_json(path, cur)
+        except OSError as e:                    # 적지 못해도 하던 일은 마친다
+            print(f"실패 기록을 쓰지 못함: {e}", file=sys.stderr)
+
+
+def watch_failures():
+    return f"{MIRROR}/.failures.json"           # 감시(signet 계정)가 쓴다. 믿지 않는 입력이다
+
+
+def verify_failures():
+    return f"{STATE}/.verify-failures.json"     # 검증(root)이 쓴다
 
 
 class Lock:
