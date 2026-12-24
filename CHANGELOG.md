@@ -8,6 +8,10 @@
 - 창구의 요청·응답 형식이 바뀐 것: [docs/ops-api-spec.md 9절](docs/ops-api-spec.md#9-달라진-점)
 - 지금 정해 둔 것과 남은 일: [signet-server/HANDOVER.md](signet-server/HANDOVER.md), [signet-client/HANDOVER.md](signet-client/HANDOVER.md)
 
+## 0.15.12
+
+- **`.env`의 `COMPOSE_FILE`이 하위 폴더의 compose 파일을 가리키면, 배포 폴더 밖의 파일을 읽는 것을 놓칠 수 있었습니다.** compose는 상대 경로를 맨 처음 파일이 있는 폴더에서 찾는데, 정책 검사는 늘 배포 폴더에서 찾았습니다. 그 하위 폴더에 밖을 가리키는 링크가 있고 배포 폴더에 같은 이름의 평범한 파일이 있으면, 검사한 파일과 compose가 읽는 파일이 달랐습니다. 이제 compose와 같은 폴더에서 찾습니다. `COMPOSE_FILE`을 쓰지 않는 스택은 해당하지 않습니다.
+
 ## 0.15.11
 
 설계대로 동작하는데도 뚫리는 길이 있는지 다시 점검했습니다. 대부분은 이미 정해 두었거나 문서에 적어 둔 동작이었고, 남은 세 가지를 고치고 실제와 다르게 적힌 문서 세 곳을 바로잡았습니다.

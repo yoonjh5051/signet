@@ -266,13 +266,14 @@ def outside_reads(deploy_dir, files, binds, parse):
 
     files: compose 가 여는 파일의 절대 경로들. 서버에만 있는 파일(override, .env 의 COMPOSE_FILE 이 가리키는 것)도
     똑같이 본다. 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있어 관리자가 쓴 것인지 알 수 없다.
-    parse(글): wrap_yaml 로 담은 것을 compose 로 읽어 (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: include 는 project_directory(없으면 첫 파일의 폴더),
-    extends 는 그 파일의 폴더.
+    parse(글): wrap_yaml 로 담은 것을 compose 로 읽어 (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: files 는 모두
+    맨 처음 파일의 폴더(배포 폴더가 아닐 수 있다), include 는 project_directory(없으면 첫 파일의 폴더), extends 는 그 파일의 폴더.
     """
     dd = deploy_dir.rstrip("/")
     roots = [dd] + [b for b in binds if b.startswith("/")]
     out, seen = [], set()
-    todo = [(os.path.normpath(f), dd) for f in files]
+    top = os.path.dirname(os.path.normpath(files[0])) if files else dd
+    todo = [(os.path.normpath(f), top) for f in files]
     while todo:
         path, base = todo.pop()
         if (path, base) in seen:

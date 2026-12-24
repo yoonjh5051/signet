@@ -486,7 +486,18 @@ class DeployTest(unittest.TestCase):
             put(f"{dd}/.env", env + "COMPOSE_PATH_SEPARATOR=:\n")
             cfg, err = deploy.compose_config("s", self.st)
             self.assertNotIn("db", (cfg or {}).get("services", {}), env)
-        os.unlink(f"{dd}/.env")
+        # COMPOSE_FILE 이 하위 폴더를 가리키면 상대 경로는 그 폴더에서 시작한다
+        put(f"{dd}/c.yaml", s)
+        os.symlink(f"{out}/c.yaml", f"{dd}/sub/c.yaml")
+        put(f"{dd}/sub/m.yaml", "include: [c.yaml]\nservices: {m: {image: m}}\n")
+        put(f"{dd}/.env", "COMPOSE_FILE=sub/m.yaml\n")
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertIsNone(cfg)
+        self.assertIn("밖의 파일", err)
+        put(f"{dd}/sub/m.yaml", "include: [../c.yaml]\nservices: {m: {image: m}}\n")
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertEqual((err, sorted((cfg or {}).get("services", {}))), (None, ["m", "w"]))
+        os.unlink(f"{dd}/.env"), os.unlink(f"{dd}/sub/c.yaml")
         # 기본으로 고르는 파일과 순서가 compose 와 같다
         for fn in deploy.DEFAULT_FILES + deploy.DEFAULT_OVERRIDES:
             put(f"{dd}/{fn}", f"services: {{w: {{image: w, environment: [\"{'O' if 'override' in fn else 'F'}={fn}\"]}}}}\n")
