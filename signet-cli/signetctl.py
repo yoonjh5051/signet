@@ -59,6 +59,7 @@ ERRORS = {
     "not_ready": "서버가 아직 첫 수집 전입니다. 잠시 뒤에 다시 해 주세요.",
     "invalid_key": "서버가 받지 않는 키입니다. ssh-ed25519 나 sk-ssh-ed25519 공개 키만 됩니다.",
     "key_name": "이 키는 다른 이름으로 등록돼 있습니다. 처음 등록할 때 쓴 이름을 --name 에 적어 주세요.",
+    "key_revoked": "서버에서 폐기한 키라 다시 등록할 수 없습니다. 새 키를 만들어(ssh-keygen -t ed25519) 등록해 주세요.",
     "signature_required": "이미 등록된 키라서 그 키로 서명해야 합니다. 다시 해 주세요.",
     "invalid_name": "이름 형식이 올바르지 않습니다.",
     "invalid_commit": "커밋 값이 올바르지 않습니다.",
@@ -224,10 +225,28 @@ def call(base, method, path, body=None, bearer=None, timeout=30):
 
 
 def view(path, timeout=30):
-    base, token, _ = settings()
-    if not token:
+    base, token, cfg = settings()
+    # 토큰을 다시 받다가 확인하지 못하고 끝났으면(cmd_enroll) 새 토큰이 따로 적혀 있다. 쓰던 것이 통하지 않을 때 그것을 써 본다
+    new = cfg.get("next")
+    if os.environ.get("SIGNET_TOKEN") or not isinstance(new, dict) or new.get("server") != base \
+            or not TOKEN_RE.match(str(new.get("token"))):
+        new = None
+    if not token and not new:
         raise Fail("조회 토큰이 없습니다. 먼저  signetctl enroll …  로 이 기기를 등록해 주세요.")
-    return call(base, "GET", path, bearer=token, timeout=timeout)[1]
+    refused = None
+    if token:
+        try:
+            return call(base, "GET", path, bearer=token, timeout=timeout)[1]
+        except Api as e:
+            if e.status != 401 or not new:
+                raise
+            refused = e
+    try:
+        got = call(base, "GET", path, bearer=new["token"], timeout=timeout)[1]
+    except Api as e:
+        raise (refused or e) from None
+    save_config(new)
+    return got
 
 
 def ask(prompt):
@@ -341,6 +360,8 @@ def cmd_status(a):
     for s in st.get("stacks") or []:
         sig_text = signature_text(s.get("signature") or {})
         state = STATE.get(s.get("state"), s.get("state") or "?")
+        if s.get("state") == "idle" and s.get("watch_error"):       # 새 커밋을 받지 못하면 최신인지 알 수 없다
+            state = "확인 불가"
         if s.get("state") == "paused" and isinstance(s.get("paused"), dict) and s["paused"].get("reason"):
             state += f" ({s['paused']['reason']})"
         repo = (f"{s['host']}/" if isinstance(s.get("host"), str) and s["host"] else "") + f"{s.get('repo')}@{s.get('branch')}"
@@ -554,26 +575,49 @@ def cmd_enroll(a):
             print(f"(전에 등록한 서버 {clean(old['server'])} 의 설정은 덮어썼습니다.)")
 
     print(f"등록 요청을 보냈습니다: {a.name} · {clean(got.get('fingerprint') or '')}")
-    if not renew:                               # 토큰만 다시 받을 때는 통하는 것을 본 뒤에 바꾼다
+    if renew:                                   # 확인하기 전에 끊겨도 잃지 않게 옆에 적어 둔다(view 가 본다)
+        save_config(dict({"server": base}, **{**old, "next": cfg}))
+    else:                                       # 토큰만 다시 받을 때는 통하는 것을 본 뒤에 바꾼다
         keep()
     if got.get("approval") == "pending":
         print("이 키는 관리자의 승인을 기다립니다. 승인된 뒤에 조회와 서명 커밋의 배포가 됩니다.")
     else:
+        state = "wait"
         for _ in range(15):                     # 등록은 몇 초 안에 반영된다
             time.sleep(2)
             try:
                 seen = call(base, "GET", "/signers", bearer=token)[1].get("signers") or []
-            except (Api, Fail):
+            except Api as e:
+                if e.error == "signer_declined":
+                    state = "refused"
+                    break
+                state = "wait" if e.status == 401 else "lost"
                 continue
+            except Fail:                        # 서버에 닿지 못했다
+                state = "lost"
+                continue
+            state = "wait"
             if any(isinstance(s, dict) and s.get("fingerprint") == got.get("fingerprint") for s in seen):
-                print("서버에 반영됐습니다.")
-                if renew:
-                    keep()
+                state = "ok"
                 break
-        else:
+        if state == "ok":
+            print("서버에 반영됐습니다.")
             if renew:
-                raise Fail("서버가 요청을 반영하지 않았습니다. 전에 쓰던 조회 토큰은 그대로 두었습니다.\n"
-                           "--name 이 이 키를 처음 등록한 이름인지, 이 PC 의 시계가 맞는지 확인해 주세요.")
+                keep()
+        elif renew and state != "refused":      # 서버가 늦게 반영할 수도 있다. 그러면 전의 토큰은 끊긴다
+            raise Fail(("서버에 닿지 못해" if state == "lost" else "서버가 아직 반영하지 않아") + " 새 조회 토큰이 통하는지 확인하지 못했습니다.\n"
+                       "전에 쓰던 토큰은 그대로 두었습니다. 새 토큰도 따로 적어 두었으니, 잠시 뒤  signetctl status  를 실행하면 통하는 쪽을 씁니다.\n"
+                       "계속 이러면 --name 이 이 키를 처음 등록한 이름인지, 이 PC 의 시계가 맞는지 확인해 주세요.")
+        elif renew:
+            if old:                             # 통하지 않는 토큰은 남기지 않는다
+                save_config(old)
+            else:
+                os.unlink(config_path())
+            raise Fail("서버가 요청을 거부했습니다. 전에 쓰던 조회 토큰은 그대로 두었습니다.\n"
+                       "--name 이 이 키를 처음 등록한 이름인지, 이 PC 의 시계가 맞는지 확인해 주세요.")
+        elif state == "refused":
+            raise Fail("서버가 등록을 거부했습니다. 까닭은 관리자가 서버의 알림에서 볼 수 있습니다.")
+        else:
             print("아직 반영되지 않았습니다. 잠시 뒤  signetctl signers  로 확인해 주세요.")
     print("\n커밋에 서명하게 하려면:  signetctl git-config")
 

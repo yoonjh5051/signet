@@ -52,7 +52,8 @@ pub enum Op {
     OtpConfirm,
     SignerApprove { fp: String, name: String, replaces: bool },
     SignerReject { fp: String, name: String },
-    SignerRemove(String),
+    /// 같은 이름의 키가 둘일 수 있어 지문으로 고른다 (서버 0.15.7).
+    SignerRemove { fp: String, name: String },
     /// `op` 는 `add`·`role`·`passwd`·`clear_otp`·`remove`·`repos`. `role` 은 `add`·`role` 에만.
     Account { op: &'static str, name: String, role: Option<String> },
     GhToken,
@@ -76,7 +77,7 @@ impl Op {
             Op::OtpBegin | Op::OtpConfirm => "OTP 켜기".into(),
             Op::SignerApprove { name, .. } => format!("서명 키 승인: {name}"),
             Op::SignerReject { name, .. } => format!("서명 키 거부: {name}"),
-            Op::SignerRemove(n) => format!("서명 키 제거: {n}"),
+            Op::SignerRemove { name, .. } => format!("서명 키 제거: {name}"),
             Op::Account { op, name, role } => match *op {
                 "add" => format!("계정 추가: {name}"),
                 "role" => format!("역할 변경: {name} → {}", role_label(role.as_deref().unwrap_or(""))),
@@ -98,7 +99,7 @@ impl Op {
             Op::Password => "/manage/password",
             Op::OtpBegin | Op::OtpConfirm => "/manage/otp",
             Op::SignerApprove { .. } | Op::SignerReject { .. } => "/manage/signers/approve",
-            Op::SignerRemove(_) => "/manage/signers/remove",
+            Op::SignerRemove { .. } => "/manage/signers/remove",
             Op::Account { .. } => "/manage/accounts",
             Op::GhToken | Op::OwnerAdd(_) | Op::OwnerRemove(_) => "/manage/github",
             Op::Setting { .. } => "/manage/settings",
@@ -111,7 +112,7 @@ impl Op {
             Op::Password | Op::OtpBegin | Op::OtpConfirm => return None,
             Op::SignerApprove { .. } => "signer_added",
             Op::SignerReject { .. } => "signer_declined",
-            Op::SignerRemove(_) => "signer_removed",
+            Op::SignerRemove { .. } => "signer_removed",
             Op::Account { op: "add", .. } => "account_added",
             Op::Account { op: "remove", .. } => "account_removed",
             Op::Account { .. } => "account_changed",
@@ -135,7 +136,7 @@ impl Op {
         let mine = match self {
             Op::Account { name, .. } => e.is_about("account", name),
             Op::SignerApprove { fp, .. } | Op::SignerReject { fp, .. } => e.is_about("fingerprint", fp),
-            Op::SignerRemove(name) => e.is_about("principal", name),
+            Op::SignerRemove { fp, name } => e.is_about("principal", name) && e.is_about("fingerprint", fp),
             _ => by_me(e),
         };
         mine.then_some(true)
@@ -167,7 +168,7 @@ impl Op {
     pub fn needs_confirm(&self) -> bool {
         matches!(
             self,
-            Op::SignerReject { .. } | Op::SignerRemove(_) | Op::OwnerRemove(_) | Op::Account { op: "remove" | "clear_otp" | "role", .. }
+            Op::SignerReject { .. } | Op::SignerRemove { .. } | Op::OwnerRemove(_) | Op::Account { op: "remove" | "clear_otp" | "role", .. }
         ) || matches!(self, Op::SignerApprove { replaces: true, .. })
     }
 
@@ -178,7 +179,7 @@ impl Op {
                 format!("같은 이름({name})의 기존 기기가 있습니다. 승인하면 그 기기는 조회가 끊기고 다시 등록해야 합니다. 승인할까요?")
             }
             Op::SignerReject { name, .. } => format!("{name}의 등록 요청을 거부합니다. 그 PC는 다시 등록해야 합니다."),
-            Op::SignerRemove(n) => format!("서명 키 {n}을(를) 허용 목록에서 뺍니다. 그 키로 서명한 커밋은 더 배포되지 않고, 그 PC의 조회 토큰도 끊깁니다."),
+            Op::SignerRemove { fp, name } => format!("서명 키 {name}({})을(를) 허용 목록에서 뺍니다. 그 키로 서명한 커밋은 더 배포되지 않고, 그 PC의 조회 토큰도 끊깁니다. 뺀 키는 다시 등록할 수 없습니다.", crate::dialogs::short_fp(fp)),
             Op::OwnerRemove(o) => format!("저장소 소유자 {o}을(를) 뺍니다. 그 소유자의 저장소는 새로 추가할 수 없습니다."),
             Op::Account { op: "remove", name, .. } => format!("계정 {name}을(를) 지웁니다. 그 계정으로 등록한 서명 키는 그대로 남습니다."),
             Op::Account { op: "clear_otp", name, .. } => format!("{name}의 OTP를 해제합니다. 그 계정은 비밀번호만으로 로그인하게 됩니다."),
@@ -227,7 +228,8 @@ pub enum NoticeKind {
 /// 승인에 서명한 뒤 할 일.
 pub enum ApproveFor {
     /// 관리 요청에 붙여 보낸다.
-    Manage { op: Op, body: Value },
+    /// 관리 요청은 서명하는 사이에 로그인이 끝났거나 바뀌었으면 보내지 않는다 (`Manage::login`).
+    Manage { login: u64, op: Op, body: Value },
     /// 이미 허용된 이 키로 조회 토큰을 다시 받는다 (등록 화면, `token_renew`).
     Renew,
     /// 스택 요청 창의 이력 이어 받기 (`history_accept`). 창이 대상과 세션을 들고 있다.
@@ -285,12 +287,14 @@ pub struct Manage {
     pub error: Option<String>,
     session: Option<Secret>,
     session_until: i64,
+    /// 로그인 번호. 세션을 끝낼 때마다 는다. 앞 로그인의 뒤늦은 답을 가려낸다.
+    login: u64,
     pub tab: Tab,
     pub me: Option<ManageMe>,
     pub accounts: Option<AccountList>,
     pub settings: Option<ManageSettings>,
-    /// admin 자료를 읽지 못한 까닭.
-    pub load_error: Option<String>,
+    /// 자료마다 읽지 못한 까닭. 그 자료를 다시 읽으면 지운다.
+    pub load_errors: Vec<(ManageGet, String)>,
     /// OTP 켜기의 첫 단계 응답 (QR 과 비밀값).
     pub otp_setup: Option<OtpBegin>,
     /// 서버로 가는 중인 요청.
@@ -348,6 +352,23 @@ impl Manage {
         names
     }
 
+    /// 자료 하나를 읽은 결과를 적는다. 다른 자료의 오류는 그대로 둔다.
+    fn set_load(&mut self, what: ManageGet, error: Option<String>) {
+        self.load_errors.retain(|(w, _)| *w != what);
+        self.load_errors.extend(error.map(|e| (what, e)));
+    }
+
+    /// 화면에 보일 오류. 같은 말은 한 번만.
+    pub fn load_error_texts(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for (_, e) in &self.load_errors {
+            if !out.contains(&e.as_str()) {
+                out.push(e);
+            }
+        }
+        out
+    }
+
     pub fn is_admin(&self) -> bool {
         // OTP 를 켜는 세션이면 관리자라도 다른 탭을 열지 않는다 (서버가 막는다).
         self.me.as_ref().is_some_and(|m| m.is_admin() && !m.setup_only())
@@ -366,8 +387,8 @@ impl App {
         if let Some(s) = m.session.take() {
             net::end_session(self.net.clone(), s);
         }
-        let (tab, notice) = (m.tab, m.notice.take());
-        *m = Manage { tab, notice, error: why, ..Manage::default() };
+        let (tab, notice, login) = (m.tab, m.notice.take(), m.login + 1);
+        *m = Manage { tab, notice, login, error: why, ..Manage::default() };
         for id in MANAGE_SECRETS {
             self.set_edit(WinKind::Main, *id, "");
         }
@@ -387,7 +408,7 @@ impl App {
 
     fn manage_reload(&mut self) {
         let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) else { return };
-        net::manage_get(self.net.clone(), s, ManageGet::Me);
+        net::manage_get(self.net.clone(), s, self.manage.login, ManageGet::Me);
         self.net.request_refresh();
     }
 
@@ -458,9 +479,12 @@ impl App {
         self.invalidate(m);
     }
 
-    pub fn on_manage_data(&mut self, what: ManageGet, result: Result<ManageData, String>) {
-        if !self.manage.logged_in() {
+    pub fn on_manage_data(&mut self, login: u64, what: ManageGet, result: Result<ManageData, String>) {
+        if !self.manage.logged_in() || login != self.manage.login {
             return;
+        }
+        if result.is_ok() {
+            self.manage.set_load(what, None);
         }
         match result {
             Ok(ManageData::Me(me)) => {
@@ -468,10 +492,10 @@ impl App {
                 self.manage.me = Some(*me);
                 if admin {
                     if let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) {
-                        net::manage_get(self.net.clone(), s, ManageGet::Accounts);
+                        net::manage_get(self.net.clone(), s, login, ManageGet::Accounts);
                     }
                     if let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) {
-                        net::manage_get(self.net.clone(), s, ManageGet::Settings);
+                        net::manage_get(self.net.clone(), s, login, ManageGet::Settings);
                     }
                     // 로그인할 때와 "새로 고침" 때마다 새로 받는다.
                     self.manage_fetch_repos();
@@ -479,14 +503,8 @@ impl App {
                     self.manage.tab = Tab::Me;
                 }
             }
-            Ok(ManageData::Accounts(a)) => {
-                self.manage.accounts = Some(a);
-                self.manage.load_error = None;
-            }
-            Ok(ManageData::Settings(s)) => {
-                self.manage.settings = Some(s);
-                self.manage.load_error = None;
-            }
+            Ok(ManageData::Accounts(a)) => self.manage.accounts = Some(a),
+            Ok(ManageData::Settings(s)) => self.manage.settings = Some(s),
             Err(code) if code == "session_required" => {
                 self.manage_logout(Some(net::stack_error_text("session_required")));
             }
@@ -496,7 +514,7 @@ impl App {
                     _ if what == ManageGet::Me => format!("계정 정보를 읽지 못했습니다. {}", net::manage_error_text(&code)),
                     _ => net::manage_error_text(&code),
                 };
-                self.manage.load_error = Some(text);
+                self.manage.set_load(what, Some(text));
             }
         }
         self.invalidate(WinKind::Main);
@@ -615,7 +633,7 @@ impl App {
             }
             Op::SignerApprove { fp, .. } => json!({ "action": "approve", "fingerprint": fp }),
             Op::SignerReject { fp, .. } => json!({ "action": "reject", "fingerprint": fp }),
-            Op::SignerRemove(name) => json!({ "name": name }),
+            Op::SignerRemove { fp, name } => json!({ "name": name, "fingerprint": fp }),
             Op::Account { op: "add", .. } => {
                 let name = text(EditId::MAddName).trim().to_string();
                 let pw = text(EditId::MAddPass);
@@ -692,10 +710,11 @@ impl App {
             let password = Secret::new(self.edit_text(WinKind::Main, id));
             self.manage.sending = Some(op.clone());
             self.invalidate(WinKind::Main);
+            let login = self.manage.login;
             std::thread::spawn(move || {
                 let result = pwhash::hash_password(password.expose());
                 drop(password);
-                crate::app::post(crate::app::Msg::ManageHashed { op, body, result });
+                crate::app::post(crate::app::Msg::ManageHashed { login, op, body, result });
             });
             return;
         }
@@ -703,8 +722,8 @@ impl App {
     }
 
     /// 비밀번호의 scrypt 기록을 다 계산했다. 본문에 넣고 승인으로 이어 간다.
-    pub fn on_manage_hashed(&mut self, op: Op, mut body: Value, result: Result<PwRecord, String>) {
-        if self.manage.sending.as_ref() != Some(&op) {
+    pub fn on_manage_hashed(&mut self, login: u64, op: Op, mut body: Value, result: Result<PwRecord, String>) {
+        if login != self.manage.login || self.manage.sending.as_ref() != Some(&op) {
             return;
         }
         self.manage.sending = None;
@@ -721,7 +740,7 @@ impl App {
     /// 승인이 필요하면 서명 창을 띄우고, 아니면 바로 보낸다.
     fn manage_continue(&mut self, op: Op, body: Value, protected: bool, pw: Option<String>) {
         let Some((action, target)) = op.approval(protected, pw.as_deref()) else {
-            return self.manage_send(op, body);
+            return self.manage_send(self.manage.login, op, body);
         };
         if let Err(why) = self.approve_blocker() {
             return self.mg_notice(NoticeKind::Error, why);
@@ -739,7 +758,7 @@ impl App {
             _ => ("승인".into(), target.clone()),
         };
         let server = self.server_label();
-        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { op, body }, payload, what, target: shown, server });
+        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { login: self.manage.login, op, body }, payload, what, target: shown, server });
     }
 
     /// 서명 창에 적는 서버 이름.
@@ -793,9 +812,9 @@ impl App {
         let ApproveJob { purpose, payload, .. } = job;
         let approval = json!({ "payload": payload, "signature": signature });
         match purpose {
-            ApproveFor::Manage { op, mut body } => {
+            ApproveFor::Manage { login, op, mut body } => {
                 body["approval"] = approval;
-                self.manage_send(op, body);
+                self.manage_send(login, op, body);
             }
             ApproveFor::Renew => self.ob_renew_signed(approval),
             ApproveFor::Stack => self.stack_history_signed(approval),
@@ -810,8 +829,13 @@ impl App {
         }
     }
 
-    fn manage_send(&mut self, op: Op, body: Value) {
-        let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) else { return };
+    fn manage_send(&mut self, login: u64, op: Op, body: Value) {
+        let session = self.manage.session.as_ref().filter(|_| login == self.manage.login).map(Secret::duplicate);
+        let Some(s) = session else {
+            // 서명 창을 띄워 둔 사이에 로그인이 끝났다. 다른 화면에 있어도 보이게 알린다.
+            self.toast("로그인이 끝나 요청을 보내지 않았습니다");
+            return self.mg_notice(NoticeKind::Error, format!("{}: 서명하는 사이에 로그인이 끝나 보내지 않았습니다. 다시 로그인해서 하세요.", op.label()));
+        };
         let bytes = match serde_json::to_vec(&body) {
             Ok(b) => b,
             Err(e) => return self.mg_notice(NoticeKind::Error, e.to_string()),
@@ -820,13 +844,13 @@ impl App {
         // 보낸 비밀번호·OTP 코드·토큰은 결과를 기다리지 않고 칸에서 지운다. 거절되면 다시 입력한다.
         self.manage_clear_inputs(&op, true);
         self.manage.sending = Some(op.clone());
-        net::manage_post(self.net.clone(), s, op.path(), bytes, op);
+        net::manage_post(self.net.clone(), s, login, op.path(), bytes, op);
         self.invalidate(WinKind::Main);
     }
 
-    pub fn on_manage_posted(&mut self, op: Op, result: ManagePost) {
+    pub fn on_manage_posted(&mut self, login: u64, op: Op, result: ManagePost) {
         let m = WinKind::Main;
-        if self.manage.sending.as_ref() != Some(&op) {
+        if login != self.manage.login || self.manage.sending.as_ref() != Some(&op) {
             return;
         }
         self.manage.sending = None;
@@ -1017,9 +1041,27 @@ mod tests {
         let approve = Op::SignerApprove { fp: "SHA256:a".into(), name: "pc1".into(), replaces: false };
         assert_eq!(approve.outcome(&ev("signer_added", json!({ "fingerprint": "SHA256:a" })), me), Some(true));
         assert_eq!(approve.outcome(&ev("signer_added", json!({ "fingerprint": "SHA256:b" })), me), None);
-        assert_eq!(Op::SignerRemove("pc1".into()).outcome(&ev("signer_removed", json!({ "principal": "pc2" })), me), None);
+        let remove = Op::SignerRemove { fp: "SHA256:a".into(), name: "pc1".into() };
+        assert_eq!(remove.outcome(&ev("signer_removed", json!({ "principal": "pc2" })), me), None);
+        assert_eq!(remove.outcome(&ev("signer_removed", json!({ "principal": "pc1", "fingerprint": "SHA256:b" })), me), None, "이름이 같은 다른 키");
+        assert_eq!(remove.outcome(&ev("signer_removed", json!({ "principal": "pc1", "fingerprint": "SHA256:a" })), me), Some(true));
         assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "root1" })), me), None);
         assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "boss" })), me), Some(true));
+    }
+
+    /// 자료 하나를 읽었다고 다른 자료의 오류까지 지우지 않고, 읽힌 자료의 오류는 남기지 않는다.
+    #[test]
+    fn load_errors_are_kept_per_item() {
+        let mut m = Manage::default();
+        m.set_load(ManageGet::Me, Some("끊김".into()));
+        m.set_load(ManageGet::Accounts, Some("끊김".into()));
+        m.set_load(ManageGet::Settings, Some("거부".into()));
+        assert_eq!(m.load_error_texts(), ["끊김", "거부"]);
+        m.set_load(ManageGet::Settings, None);
+        assert_eq!(m.load_error_texts(), ["끊김"]);
+        m.set_load(ManageGet::Accounts, None);
+        m.set_load(ManageGet::Me, None);
+        assert!(m.load_error_texts().is_empty());
     }
 
     /// 서버는 저장소 이름을 소문자로 저장한다. GitHub 의 표기와 달라도 켜져 보이고, 끄면 빠진다.

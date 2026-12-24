@@ -7,6 +7,7 @@ import re
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone, timedelta
@@ -16,9 +17,17 @@ from . import common as c
 KST = timezone(timedelta(hours=9))
 
 
+def ask(cmd, timeout):
+    """바깥 명령의 (종료 코드, 출력). 제때 답하지 않으면 실패로 친다. 하나가 멈췄다고 수집 전체가 죽으면 안 된다."""
+    try:
+        rc, out, _ = c.run(cmd, env={"PATH": c.GIT_ENV["PATH"]}, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    return rc, out
+
+
 def containers():
-    rc, out, _ = c.run(["docker", "ps", "-a", "--format", "{{json .}}"],
-                       env={"PATH": c.GIT_ENV["PATH"]}, timeout=30)
+    rc, out = ask(["docker", "ps", "-a", "--format", "{{json .}}"], 30)
     if rc != 0:
         return None
     total = running = 0
@@ -53,7 +62,7 @@ def ups(cfg):
     name = cfg.get("host", {}).get("ups")
     if not name:
         return None
-    rc, out, _ = c.run(["upsc", name], env={"PATH": c.GIT_ENV["PATH"]}, timeout=10)
+    rc, out = ask(["upsc", name], 10)
     if rc != 0:
         return {"status": "unknown", "charge_pct": None, "runtime_s": None}
     kv = dict(l.split(": ", 1) for l in out.splitlines() if ": " in l)
@@ -114,11 +123,13 @@ def updates():
     return v
 
 
-def banned():
-    rc, out, _ = c.run(["fail2ban-client", "status", "sshd"],
-                       env={"PATH": c.GIT_ENV["PATH"]}, timeout=10)
-    m = re.search(r"Banned IP list:\s*(.*)", out) if rc == 0 else None
-    return sorted(m.group(1).split()) if m else []
+def banned(last=()):
+    """막은 주소들. 묻지 못했으면(fail2ban 이 다시 시작하는 중 등) last 를 그대로: 비우면 다음에 전부 새로 막은 것이 된다."""
+    rc, out = ask(["fail2ban-client", "status", "sshd"], 10)
+    if rc == 127:                       # 쓰지 않는 서버
+        return []
+    m = re.search(r"Banned IP list:[ \t]*(.*)", out) if rc == 0 else None
+    return sorted(m.group(1).split()) if m else sorted(last)
 
 
 def backups(cfg):
@@ -216,7 +227,7 @@ RECEIVE_GRACE = 600                     # 이만큼 이어진 실패만 알린�
 
 
 def receive_errors():
-    """새 커밋을 받지 못하고 있는 스택. {이름: {"since", "reason"}}
+    """새 커밋을 받지 못하고 있는 스택. {이름: {"since", "reason"}}. 이름이 "*" 면 모든 스택(감시가 설정을 읽지 못함)
 
     감시가 저장소를 조회하지 못하거나 검증이 넘겨받은 커밋을 꺼내지 못하면 화면에는 마지막 상태가 그대로 남아
     "최신"처럼 보인다. 그 부품들이 적어 둔 실패(common.note_failure)를 읽어, 이어지고 있는 것만 돌려준다.
@@ -293,7 +304,7 @@ def stacks(cfg, prev):
                    f"배포본이 바뀌었습니다({old['deployed_commit'][:7]} → {deployed[:7]}).", stack=name, commit=deployed)
         in_sync = bool(tip and deployed and tip == deployed)
         # 아직 한 번도 읽지 못한 원격 추가 스택은 "저장소 대기"(배포 키 등록 전)로 따로 보인다
-        we = stuck.get(name) if tip or not st.get("managed") else None
+        we = (stuck.get("*") or stuck.get(name)) if tip or not st.get("managed") else None
         if we and not old.get("watch_error"):
             c.emit("watch_failed", "warning", f"{name} 새 커밋을 받지 못함",
                    f"{we['reason']}. 고칠 때까지 새로 올린 커밋은 배포되지 않습니다.", stack=name)
@@ -436,7 +447,7 @@ def main():
             "updates": updates(),
             "cert_expires_at": cert_expiry(cfg),
             "ups": ups(cfg),
-            "ssh_banned": banned(),
+            "ssh_banned": banned((prev.get("host") or {}).get("ssh_banned") or []),
         },
         "backups": backups(cfg),
     }

@@ -5,7 +5,6 @@ use signet::sshkey;
 use signet::util::now_unix;
 
 use crate::net;
-use crate::tray::Level;
 use crate::win;
 
 use super::{Action, App, Conn, EditId, EnrollPhase, LogState, Msg, ObStep, Onboard, StackPhase, View, WinKind, ROLLBACK_RESULT_WAIT_SECS, STACK_RESULT_WAIT_SECS};
@@ -191,16 +190,14 @@ impl App {
             Msg::Status(Ok(s)) => {
                 self.set_status(*s);
                 self.conn = Conn::Online;
+                self.declined = false;
                 self.check_unknown_commits();
             }
             Msg::Status(Err(e)) | Msg::EventsFailed(e) => {
                 if matches!(e, ApiError::SignerDeclined) && !self.declined {
                     // 기다리던 이 PC 의 키가 거부됐다 (앱이 꺼져 있던 동안이어도 조회의 401 이 알려 준다).
                     self.declined = true;
-                    if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Pending) {
-                        ob.error = Some("요청이 거부되었습니다. 필요하면 다시 등록하세요.".into());
-                    }
-                    self.tray.notify("요청이 거부되었습니다", "이 PC의 서명 키 등록 요청을 관리자가 거부했습니다.", Level::Warning);
+                    self.enroll_declined();
                 }
                 self.conn = match e {
                     ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined => Conn::Unauthorized,
@@ -211,9 +208,9 @@ impl App {
             Msg::Signers(s) => self.signers = Some(s),
             Msg::PendingSigners(p) => self.pending_signers = p,
             Msg::ManageSession(r) => self.on_manage_session(r),
-            Msg::ManageData { what, result } => self.on_manage_data(what, result),
-            Msg::ManagePosted { op, result } => self.on_manage_posted(op, result),
-            Msg::ManageHashed { op, body, result } => self.on_manage_hashed(op, body, result),
+            Msg::ManageData { login, what, result } => self.on_manage_data(login, what, result),
+            Msg::ManagePosted { login, op, result } => self.on_manage_posted(login, op, result),
+            Msg::ManageHashed { login, op, body, result } => self.on_manage_hashed(login, op, body, result),
             Msg::ManageRepos(r) => self.on_manage_repos(r),
             Msg::ApproveSigned { result, wrong_pass, secret } => self.on_approve_signed(result, wrong_pass, secret),
             Msg::Deploys(d) => self.deploys = d,
@@ -230,14 +227,15 @@ impl App {
             Msg::NameCheck { name, result } => self.on_name_check(name, result),
             Msg::Enroll(r) => self.on_enroll(r),
             Msg::EnrollVisible(visible) => {
-                if let Some(ob) = &mut self.onboard {
+                // 그사이 창을 닫고 새로 열었으면 그 창의 일이 아니다.
+                if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Waiting) {
                     ob.phase = EnrollPhase::Done { visible };
                     ob.busy = false;
                 }
                 self.net.request_refresh();
             }
             Msg::EnrollPending => {
-                if let Some(ob) = &mut self.onboard {
+                if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Waiting) {
                     ob.phase = EnrollPhase::Pending;
                     ob.busy = false;
                 }

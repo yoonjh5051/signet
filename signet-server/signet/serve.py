@@ -222,6 +222,15 @@ def key_owner(key):
         return None
 
 
+def key_revoked(key):
+    """폐기한 키인가. root 부품은 이런 키를 받지 않는다."""
+    try:
+        with open(f"{c.ETC}/revoked_signers", encoding="utf-8") as f:
+            return any(key in ln.split() for ln in f if not ln.startswith("#"))
+    except OSError:
+        return False
+
+
 def addr(text):
     """주소 문자열을 읽는다. IPv4 를 감싼 IPv6(::ffff:1.2.3.4)는 IPv4 로 본다. 주소가 아니면 None."""
     try:
@@ -309,7 +318,7 @@ def web_store_load():
 
 
 def tokens():
-    """줄마다 '<sha256 hex> <기기 이름> [등록한 계정]'. 반환: {해시: (기기, 계정 또는 None)}"""
+    """줄마다 '<sha256 hex> <기기 이름> [등록한 계정 [키의 지문]]'. 반환: {해시: (기기, 계정 또는 None)}"""
     res = {}
     try:
         with open(TOKENS, encoding="utf-8") as f:
@@ -798,6 +807,8 @@ class H(BaseHTTPRequestHandler):
             # 이미 허용된 키로 토큰을 다시 받으려면 그 키로 서명한 승인(token_renew)을 붙인다(키를 가졌다는 증명)
             ap = b.get("approval")
             renew = None
+            if key_revoked(m.group(2)):
+                return self.send(400, {"error": "key_revoked"})
             owner = key_owner(m.group(2))
             if owner is not None:
                 if owner != text("name"):       # root 부품이 받지 않을 요청이다. 쓰지 못할 토큰을 내주지 않는다
@@ -1033,6 +1044,10 @@ class H(BaseHTTPRequestHandler):
             if not SIGNER_RE.match(text("name")):
                 return self.send(400, {"error": "invalid_name"})
             req.update(op="signer_remove", name=text("name"))
+            if b.get("fingerprint") is not None:   # 이름이 같은 키가 둘일 수 있다. 앱은 고른 키의 지문을 보낸다
+                if not FP_RE.match(text("fingerprint")):
+                    return self.send(400, {"error": "bad_request"})
+                req["fingerprint"] = text("fingerprint")
         try:
             drop(req)
         except OSError:
@@ -1098,7 +1113,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(401, {"error": self.token_wait() or "unauthorized"})
 
         # 저장소 범위를 정해 둔 계정에는 그 저장소의 스택과 그 스택의 배포·알림만 내보낸다.
-        sc = self.scope(web[0] if web else self.token_account)
+        sc = self.repos = self.scope(web[0] if web else self.token_account)
         who = web[0] if web else self.token_account
         # 계정을 적어 두기 전에 등록한 기기는 예전처럼 전부 받는다
         self.role = None if who is None else accounts.role_of(accounts.load().get(who) or {"role": "viewer"})
@@ -1173,6 +1188,7 @@ class H(BaseHTTPRequestHandler):
 
         seen, full = getattr(self, "seen", None), getattr(self, "full", True)
         role, me = getattr(self, "role", None), getattr(self, "me", None)
+        repos = getattr(self, "repos", None) or ()
 
         def mine(lst):
             """역할이 받을 알림만 내보낸다(accounts.EVENT_ROLE). 범위를 정해 둔 계정에는 보이는 스택의 것만.
@@ -1180,7 +1196,9 @@ class H(BaseHTTPRequestHandler):
             요청한 주소는 admin 에게만 간다(설명 글에 든 것도 뺀다). 배포 승인 대기는 승인할 수 있는 사람에게만 눈에 띄게 보낸다.
             """
             if seen is not None:
-                lst = [e for e in lst if e.get("stack") in seen or accounts.event_self(e, me)]
+                # 방금 추가했거나 뺀 스택은 status.json 에 없다. 그 사건에는 저장소가 적혀 있다
+                lst = [e for e in lst if e.get("stack") in seen or accounts.event_self(e, me)
+                       or isinstance(e.get("repo"), str) and e["repo"].lower() in repos]
             if full:
                 return lst
             out, who_ok = [], None

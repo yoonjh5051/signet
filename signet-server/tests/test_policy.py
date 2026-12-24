@@ -124,6 +124,30 @@ class PolicyTest(unittest.TestCase):
         r2 = dict(r, source=f"{dd}/data2")
         self.assertEqual(self.check({"a": {"image": "x", "volumes": [w]}, "b": {"image": "x", "volumes": [r2]}}), [])
 
+        # 이름 붙은 볼륨으로 물어도 같다
+        opts = {"type": "none", "o": "bind", "device": f"{dd}/data"}
+        svc = {"a": {"image": "x", "volumes": [{"type": "volume", "source": "v", "target": "/d"}]}, "b": {"image": "x", "volumes": [r]}}
+        got = self.check(svc, volumes={"v": {"driver_opts": opts}})
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("volumes.v 이 쓰기로 물고", got[0])
+        self.assertEqual(self.check(svc, volumes={"v": {"driver_opts": dict(opts, o="bind,ro")}}), [])
+
+    def test_ways_around_the_allow_list(self):
+        """허락한 폴더를 .. 로 벗어나는 장치, network_mode 에 적은 바깥 네트워크, 따옴표로 감춘 캐시 경로."""
+        dev = lambda s: {"x": {"image": "x", "devices": [{"source": s, "target": "/dev/x"}]}}     # noqa: E731
+        allow = {"devices": ["/dev/dri", "/dev/snd/../loop0"]}
+        self.assertEqual(self.check(dev("/dev/dri/card0"), allow), [])
+        self.assertEqual(self.check(dev("/dev/snd/../loop0"), allow), [])                         # 그대로 적어 허락한 것
+        self.assertEqual(len(self.check(dev("/dev/dri/../sda"), allow)), 1)
+        net = lambda m: {"x": {"image": "x", "network_mode": m}}                                   # noqa: E731
+        for ok in ("none", "bridge", "service:db", ""):
+            self.assertEqual(self.check(net(ok)), [], ok)
+        got = self.check(net("socket-proxy"))
+        self.assertEqual(policy.suggest(got), {"networks": ["socket-proxy"]})
+        self.assertEqual(self.check(net("socket-proxy"), {"networks": ["socket-proxy"]}), [])
+        got = self.check({"x": {"build": {"context": self.dd, "cache_to": ['"type=local",dest=/etc/x']}}})
+        self.assertEqual(len(got), 1, got)
+
     def test_allow_list(self):
         svc = {"x": {"privileged": True, "pid": "host", "cap_add": ["NET_ADMIN", "CAP_NET_RAW"],
                      "devices": [{"source": "/dev/dri/card0"}], "security_opt": ["apparmor:unconfined"],

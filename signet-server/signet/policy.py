@@ -18,7 +18,9 @@
      env_file·label_file, build.ssh 의 키 파일,
      build.cache_from·cache_to 의 type=local)
   cap_add                                   cap_add = ["NET_ADMIN", …]
-  devices                                   devices = ["/dev/dri", …]
+  devices                                   devices = ["/dev/dri", …]   (그 아래도. 경로에 .. 이 있으면 안 됨)
+  바깥 네트워크 (external,                  networks = ["proxy", …]
+    network_mode 에 적은 이름)
   security_opt (no-new-privileges 말고 전부) security_opt = ["seccomp:unconfined", …]
   privileged, use_api_socket,               privileged = ["서비스", …]
     훅(post_start·pre_stop)의 privileged,
@@ -165,7 +167,7 @@ def _local_path(v, base):
 
 def _cache_attrs(entry):
     """cache_from·cache_to 의 한 값. "type=local,src=/x" → {"type": "local", "src": "/x"}. 이미지 이름만 적은 것은 registry."""
-    if not isinstance(entry, str):
+    if not isinstance(entry, str) or '"' in entry:      # 따옴표로 묶은 CSV 는 buildx 와 다르게 읽을 수 있다
         return None
     if "=" not in entry:
         return {"type": "registry", "ref": entry}
@@ -268,6 +270,10 @@ def violations(cfg, deploy_dir, allow):
         for n in sorted((set(sn) if isinstance(sn, (dict, list)) else {"default"}) & host_nets):
             if name not in allow["host"]:
                 out.append(f"{name}: 네트워크 {n} 은 호스트의 네트워크 — 허락하려면 allow.host")
+        nm = svc.get("network_mode")            # 이름을 적으면 서버에 있는 그 네트워크에 붙는다(external 과 같다)
+        if not _empty(nm) and nm not in ("none", "bridge", "default", "host") \
+                and not str(nm).startswith(("service:", "container:")) and nm not in allow["networks"]:
+            out.append(f"{name}: 바깥 네트워크 {nm} — 허락하려면 allow.networks")
         for k in HOST_KEYS:
             v = svc.get(k)
             if isinstance(v, str) and (v == "host" or v.startswith("container:")) and name not in allow["host"]:
@@ -279,7 +285,8 @@ def violations(cfg, deploy_dir, allow):
                 out.append(f"{name}: cap_add {cap} — 허락하려면 allow.cap_add")
         for dev in svc.get("devices") or []:
             src = dev.get("source") if isinstance(dev, dict) else str(dev).split(":")[0]
-            if not any(src == d or str(src).startswith(d.rstrip("/") + "/") for d in allow["devices"]):
+            up = ".." in str(src).split("/")        # /dev/dri/../sda 처럼 허락한 폴더를 벗어나는 표기
+            if not any(src == d or not up and str(src).startswith(d.rstrip("/") + "/") for d in allow["devices"]):
                 out.append(f"{name}: device {src} — 허락하려면 allow.devices")
         if svc.get("device_cgroup_rules") and name not in allow["privileged"]:
             out.append(f"{name}: device_cgroup_rules — 허락하려면 allow.privileged")
@@ -351,14 +358,6 @@ def violations(cfg, deploy_dir, allow):
             out += _unknown(f"{kind}.{key}", item, FILE_KEYS)
             if isinstance(item, dict) and item.get("file"):
                 host_path(f"{kind}.{key}", "file", item["file"])
-    # 쓰기로 물린 폴더 아래의 경로: 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면, 다음에 docker 가 그 경로를
-    # 읽을 때(재시작, 다음 배포의 빌드) 호스트의 다른 곳을 읽는다. 검사는 지금의 경로만 보므로 미리 막는다.
-    for who, src in rw:
-        top = os.path.realpath(src).rstrip("/") + "/"
-        for svc, what, p in used:
-            rp = os.path.realpath(p)
-            if rp.startswith(top):
-                out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 물고 있는 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
     for nname, net in nets.items():
         if not isinstance(net, dict) or net.get("external"):
             continue                                 # 바깥 네트워크는 서버에서 만든 것이다(host 는 위에서 봤다)
@@ -382,8 +381,18 @@ def violations(cfg, deploy_dir, allow):
                 continue                             # 옵션만 준 볼륨, 메모리에 두는 볼륨
             if isinstance(dev, str) and dev.startswith("/") and typ in (None, "", "none"):
                 host_path(f"volumes.{vname}", "driver_opts.device", dev)
+                if "ro" not in str(opts.get("o") or "").split(",") and _inside(dev, [dd]):
+                    rw.append((f"volumes.{vname}", dev))
             else:
                 out.append(f"volumes.{vname}: driver_opts ({typ}) — 서버에서 직접 만든 볼륨을 external 로 쓸 것")
+    # 쓰기로 물린 폴더 아래의 경로: 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면, 다음에 docker 가 그 경로를
+    # 읽을 때(재시작, 다음 배포의 빌드) 호스트의 다른 곳을 읽는다. 검사는 지금의 경로만 보므로 미리 막는다.
+    for who, src in rw:
+        top = os.path.realpath(src).rstrip("/") + "/"
+        for svc, what, p in used:
+            rp = os.path.realpath(p)
+            if rp.startswith(top):
+                out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 물고 있는 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
     return out
 
 

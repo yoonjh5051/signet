@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -439,6 +440,17 @@ def note_failure(path, name, err, names):
             write_json(path, cur)
         except OSError as e:                    # 적지 못해도 하던 일은 마친다
             print(f"실패 기록을 쓰지 못함: {e}", file=sys.stderr)
+
+
+def discard(path):
+    """처리한 요청이나 표시를 치운다. 폴더여도 지운다: 남으면 systemd 의 .path 유닛이 부품을 끝없이 다시 깨운다."""
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def watch_failures():

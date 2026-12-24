@@ -292,16 +292,20 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
                 if let Some(fp) = a.fingerprint {
                     for _ in 0..15 {
                         std::thread::sleep(Duration::from_secs(2));
-                        if let Ok(list) = http::get_json::<SignerList>(&base, "/signers", &token, 15_000) {
-                            if list.signers.iter().any(|s| s.fingerprint == fp) {
+                        match http::get_json::<SignerList>(&base, "/signers", &token, 15_000) {
+                            Ok(list) if list.signers.iter().any(|s| s.fingerprint == fp) => {
                                 post(Msg::Signers(list.signers));
                                 visible = true;
                                 break;
                             }
+                            Err(ApiError::SignerDeclined) => break,
+                            _ => {}
                         }
                     }
                 }
                 signet::util::wipe_string(&mut token);
+                // 반영되기 전에 조회한 스레드는 401 을 받고 토큰이 바뀔 때까지 쉰다. 깨워서 지금 다시 묻게 한다.
+                shared.generation.fetch_add(1, Ordering::SeqCst);
                 post(Msg::EnrollVisible(visible));
             }
             Ok(EnrollOutcome::Rejected(_, code)) if code == "otp_required" => post(Msg::Enroll(EnrollResult::OtpRequired)),
@@ -325,6 +329,7 @@ pub fn enroll_error_text(code: &str) -> String {
         "otp_setup_required" => OTP_SETUP_TEXT.into(),
         "forbidden" => "이 계정은 서명 키를 등록할 권한이 없습니다.".into(),
         "invalid_key" => "등록할 수 없는 키입니다. ed25519 키만 등록할 수 있습니다.".into(),
+        "key_revoked" => "서버에서 폐기한 키입니다. 새 서명 키를 만들어 등록하세요.".into(),
         "invalid_name" => "기기 이름은 영문, 숫자, . _ - 만 쓸 수 있습니다 (32자 이내).".into(),
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
         "rate_limited" => "시도 횟수를 넘었습니다. 10분 후 다시 시도하세요.".into(),
@@ -567,7 +572,7 @@ pub enum ManageData {
 }
 
 /// `GET /manage/*` (별도 스레드). 오류는 서버의 오류 코드(`session_required`, `forbidden` …)나 문장이다.
-pub fn manage_get(shared: Arc<Shared>, session: Secret, what: ManageGet) {
+pub fn manage_get(shared: Arc<Shared>, session: Secret, login: u64, what: ManageGet) {
     std::thread::spawn(move || {
         let base = shared.base.lock().unwrap().clone();
         let s = session.expose();
@@ -582,7 +587,7 @@ pub fn manage_get(shared: Arc<Shared>, session: Secret, what: ManageGet) {
             ManageGet::Settings => http::get_json::<ManageSettings>(&base, "/manage/settings", s, 20_000).map(ManageData::Settings),
         };
         drop(session);
-        post(Msg::ManageData { what, result: result.map_err(code) });
+        post(Msg::ManageData { login, what, result: result.map_err(code) });
     });
 }
 
@@ -595,7 +600,7 @@ pub enum ManagePost {
 }
 
 /// `POST /manage/*` (별도 스레드). `body` 에 비밀번호가 들어 있을 수 있어 보낸 뒤 지운다.
-pub fn manage_post(shared: Arc<Shared>, session: Secret, path: &'static str, mut body: Vec<u8>, op: crate::manage::Op) {
+pub fn manage_post(shared: Arc<Shared>, session: Secret, login: u64, path: &'static str, mut body: Vec<u8>, op: crate::manage::Op) {
     std::thread::spawn(move || {
         let base = shared.base.lock().unwrap().clone();
         let outcome = http::post_manage(&base, path, session.expose(), &body);
@@ -606,7 +611,7 @@ pub fn manage_post(shared: Arc<Shared>, session: Secret, path: &'static str, mut
             Ok(ManageOutcome::Rejected(_, code)) => ManagePost::Rejected(code),
             Err(e) => ManagePost::Failed(e.message()),
         };
-        post(Msg::ManagePosted { op, result });
+        post(Msg::ManagePosted { login, op, result });
     });
 }
 

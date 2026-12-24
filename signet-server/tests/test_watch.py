@@ -63,6 +63,22 @@ class WatchTest(unittest.TestCase):
             os.unlink(f"{c.PENDING}/{fn}")
         return out
 
+    def test_unreadable_config_is_noted(self):
+        """감시가 설정을 읽지 못하면 어느 스택도 받지 못한다. 수집이 모든 스택의 실패로 알리게 적어 둔다."""
+        def denied():
+            raise PermissionError(13, "Permission denied", "/etc/signet/stacks.d/web.toml")
+        ok, c.load_config = c.load_config, denied
+        c.write_json(c.watch_failures(), {"dev": {"error": "x", "since": c.now(), "at": c.now()}})
+        with self.assertRaises(PermissionError):
+            self.watch()
+        got = c.read_json(c.watch_failures())
+        self.assertEqual(set(got), {"dev", "*"})
+        self.assertIn("web.toml: Permission denied", got["*"]["error"])
+        self.assertNotIn("/etc", got["*"]["error"])
+        c.load_config = ok
+        self.assertEqual(self.watch(), (0, ""))
+        self.assertEqual(c.read_json(c.watch_failures()), {})
+
     def test_deleted_branch_does_not_stop_the_others(self):
         """한 저장소의 브랜치 하나가 지워져도 다른 브랜치를 보는 스택은 계속 받는다."""
         self.assertEqual(self.watch(), (0, ""))

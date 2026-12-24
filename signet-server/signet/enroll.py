@@ -117,14 +117,15 @@ def token_devices():
     return {l.split()[1] for l in _lines(TOKENS) if len(l.split()) >= 2 and not l.startswith("#")}
 
 
-def _set_token(name, tok, account=None):
+def _set_token(name, tok, account=None, fp=None):
     """조회 토큰: 같은 기기 이름의 예전 것은 바꾼다. tok 가 None 이면 지우기만 한다.
 
     셋째 칸은 등록한 계정이다. 창구가 그 계정에 보이는 저장소만 내보내는 데 쓴다(없으면 전부 보인다).
+    넷째 칸은 그 토큰을 받은 키의 지문이다. 이름이 같은 키가 둘일 때 어느 키를 빼면 토큰도 없앨지 정한다.
     """
     tl = [l for l in _lines(TOKENS) if not (len(l.split()) >= 2 and l.split()[1] == name)]
     if tok:
-        tl.append(f"{tok} {name} {account}\n" if account else f"{tok} {name}\n")
+        tl.append(" ".join([tok, name] + ([account] + ([fp] if fp else []) if account else [])) + "\n")
     rewrite(TOKENS, tl, 0o640, os.stat(TOKENS).st_gid if os.path.exists(TOKENS) else None)
 
 
@@ -219,7 +220,7 @@ def apply(req):
         if name != owner:
             raise ValueError(f"이 키는 {owner} 이름으로 허용돼 있습니다. 같은 이름으로 등록해 주세요.")
         check_approval(req, "token_renew", fp, only_key=(ktype, key))
-        _set_token(name, tok, who)
+        _set_token(name, tok, who, fp)
         publish()
         c.emit("signer_token_renewed", "warning", f"조회 토큰 재발급: {name}",
                f"{asked} 조회 토큰을 다시 받았습니다. 지문은 {fp}입니다.", principal=name, fingerprint=fp, ip=ip, account=who)
@@ -239,7 +240,7 @@ def apply(req):
     dup = name in token_devices()
     if why is None:
         _allow(name, ktype, key)
-        _set_token(name, tok, who)
+        _set_token(name, tok, who, fp)
         publish()
         c.emit("signer_added", "critical", f"서명 키 등록: {name}",
                f"{asked} 등록했습니다. " + ("이 서버의 첫 키라서 승인 없이 넣었습니다. " if first else "")
@@ -298,7 +299,7 @@ def approve(who, by="서버 명령", signed=None, account=None):
     dup = p["principal"] in token_devices() and bool(p.get("token_sha256"))
     _allow(p["principal"], p["key_type"], p["key"])
     if isinstance(p.get("token_sha256"), str) and HEX64.match(p["token_sha256"]):
-        _set_token(p["principal"], p["token_sha256"], p.get("account"))
+        _set_token(p["principal"], p["token_sha256"], p.get("account"), fp)
     _save_pending([x for x in items if x is not p])
     publish()
     c.emit("signer_added", "critical", f"서명 키 등록: {p['principal']}",
@@ -309,9 +310,18 @@ def approve(who, by="서버 명령", signed=None, account=None):
             + (f"\n같은 이름({p['principal']})의 기존 기기는 조회 토큰이 바뀌어 다시 등록해야 합니다." if dup else ""))
 
 
-def remove_signer(who, by="서버 명령", account=None):
-    """키를 뺀다. who: 이름 또는 지문. 허용 목록에 있던 키는 폐기 목록으로 옮긴다. by, account: 누가 뺐는지(approve 와 같다)"""
-    lines, keep, gone = _lines(ALLOWED), [], []
+def token_key(name):
+    """그 기기의 조회 토큰을 받은 키의 지문. 적혀 있지 않으면(0.15.7 전에 받은 것) None."""
+    return next((l.split()[3] for l in _lines(TOKENS) if len(l.split()) >= 4 and l.split()[1] == name), None)
+
+
+def remove_signer(who, by="서버 명령", account=None, name=None):
+    """키 하나를 뺀다. who: 이름 또는 지문. 허용 목록에 있던 키는 폐기 목록으로 옮긴다. by, account: 누가 뺐는지(approve 와 같다)
+
+    PC 를 바꾸며 같은 이름으로 새로 등록하면 이름이 같은 키가 둘이 된다. 폐기는 되돌릴 수 없으므로 이름만으로는
+    고르지 않는다. name: 지문으로 고를 때 그 키의 이름이 이것이어야 한다.
+    """
+    lines, keep, gone, same = _lines(ALLOWED), [], [], {}
     for l in lines:
         k = _key_of(l) if l.strip() and not l.startswith("#") else None
         fp = None
@@ -320,12 +330,18 @@ def remove_signer(who, by="서버 명령", account=None):
                 fp = fingerprint(k[1], k[2])
             except ValueError:
                 pass
+            same.setdefault(k[0], []).append(fp)
         if k and _match(k[0], fp, who):
             gone.append((k, fp))
         else:
             keep.append(l)
+    if len({fp for _, fp in gone}) > 1:
+        raise ValueError("같은 이름의 키가 여럿입니다. 지문으로 골라 주세요: " + ", ".join(str(fp) for _, fp in gone))
+    if name is not None and any(k[0] != name for k, _ in gone):
+        raise ValueError(f"그 지문의 키는 {name} 이름이 아닙니다.")
     items = pending()
-    drop_p = [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
+    # 허용된 키를 뺄 때는 같은 이름으로 기다리는 새 키의 요청을 건드리지 않는다
+    drop_p = [] if gone else [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
     if not gone and not drop_p:
         raise ValueError(f"그런 키가 없습니다: {who}")
     out = []
@@ -337,15 +353,20 @@ def remove_signer(who, by="서버 명령", account=None):
         rewrite(REVOKED, rev, 0o644)          # 먼저 폐기 목록에 올리고, 그다음 허용 목록에서 뺀다
         rewrite(ALLOWED, keep, 0o644)
         for k, fp in gone:
-            if not any((_key_of(l) or [None])[0] == k[0] for l in _active(keep)):
-                _set_token(k[0], None)        # 같은 이름의 다른 키가 남아 있지 않으면 조회 토큰도 뺀다
+            # 그 키로 받은 조회 토큰도 뺀다. 어느 키의 것인지 적혀 있지 않으면 마지막에 허락한 키의 것으로 본다
+            if set(same[k[0]]) == {fp} or (token_key(k[0]) or same[k[0]][-1]) == fp:
+                _set_token(k[0], None)
             c.emit("signer_removed", "critical", f"서명 키 폐기: {k[0]}",
                    f"{c.actor(by)} 폐기했습니다. 이 키로 서명한 커밋은 더 배포되지 않습니다. 지문은 {fp}입니다.",
                    principal=k[0], fingerprint=fp, account=account)
             out.append(f"{k[0]} ({fp}) 키를 폐기했습니다.")
     if drop_p:
         _save_pending([p for p in items if p not in drop_p])
-        out += [f"{p.get('principal')} ({p.get('fingerprint')}) 의 등록 요청을 버렸습니다." for p in drop_p]
+        for p in drop_p:
+            c.emit("signer_declined", "warning", f"서명 키 요청 거부: {p.get('principal')}",
+                   f"{c.actor(by)} 요청을 거부했습니다. 지문은 {p.get('fingerprint')}입니다.",
+                   principal=p.get("principal"), fingerprint=p.get("fingerprint"), account=account)
+            out.append(f"{p.get('principal')} ({p.get('fingerprint')}) 의 등록 요청을 버렸습니다.")
     publish(declined=drop_p)
     return "\n".join(out)
 
@@ -554,7 +575,7 @@ def add_signer(name, pubkey):
     if gone:                                   # 같은 키가 승인을 기다리고 있었으면 그 요청으로 토큰까지 잇는다
         p = gone[0]
         if isinstance(p.get("token_sha256"), str) and HEX64.match(p["token_sha256"]):
-            _set_token(name, p["token_sha256"], p.get("account"))
+            _set_token(name, p["token_sha256"], p.get("account"), fp)
         _save_pending([x for x in pending() if x.get("key") != key])
     publish()
     c.emit("signer_added", "critical", f"서명 키 등록: {name}", f"서버에서 넣었습니다. 지문은 {fp}입니다.",
@@ -663,7 +684,12 @@ def manage(req):
     if op == "signer_remove":
         if not (isinstance(name, str) and c.SIGNER_NAME_RE.match(name)):
             raise ValueError("키 이름 형식이 올바르지 않습니다.")
-        return remove_signer(name, by=by, account=who)
+        fp = req.get("fingerprint")            # 0.15.7 앱부터 보낸다. 없으면 이름으로 고른다
+        if fp is None:
+            return remove_signer(name, by=by, account=who)
+        if not (isinstance(fp, str) and FP_RE.match(fp)):
+            raise ValueError("지문 형식이 올바르지 않습니다.")
+        return remove_signer(fp, by=by, account=who, name=name)
     if op == "gh_token":
         tok = req.get("token")
         if not (isinstance(tok, str) and re.fullmatch(r"(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}", tok)):
@@ -761,6 +787,12 @@ def main():
             except Exception as e:
                 rc_all = 1
                 print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
+                if action is None and isinstance(req, dict):
+                    # 창구는 이미 조회 토큰을 내줬다. 거부한 것으로 적어 두어야 그 PC 가 승인을 마냥 기다리지 않는다
+                    try:
+                        publish(declined=[req])
+                    except Exception as e2:
+                        print(f"[{fn}] 거부를 적지 못함: {type(e2).__name__}: {e2}", file=sys.stderr)
                 # 어느 스택의 요청이었는지 실어 준다(앱과 웹 화면이 자기 요청의 답을 가려낸다)
                 nm = req.get("name") if isinstance(req, dict) else None
                 on = nm if isinstance(nm, str) and c.NAME_RE.match(nm) else None
@@ -776,12 +808,12 @@ def main():
                                 "stack_rollback", "history_accept"):
                     c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200], stack=on, account=who)
                 elif action is None:
-                    c.emit("signer_rejected", "warning", "서명 키 등록 거부", str(e)[:200])
+                    pc = req.get("principal") if isinstance(req, dict) else None
+                    pc = pc if isinstance(pc, str) and NAME_RE.match(pc) else None
+                    c.emit("signer_rejected", "warning", "서명 키 등록 거부" + (f": {pc}" if pc else ""), str(e)[:200],
+                           principal=pc, account=who)
             finally:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+                c.discard(path)
     return rc_all
 
 

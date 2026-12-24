@@ -101,7 +101,14 @@ def check(name, st, cfg, fetched):
 
 
 def main():
-    cfg = c.load_config()
+    try:
+        cfg = c.load_config()
+    except Exception as e:
+        # 어느 스택도 볼 수 없다. "*" 로 적어 두면 수집 부품(root 라서 설정을 읽는다)이 모든 스택의 실패로 알린다
+        text = f"{os.path.basename(str(e.filename or ''))}: {e.strerror}" if isinstance(e, OSError) else str(e)
+        c.note_failure(c.watch_failures(), "*", f"감시 부품이 설정을 읽지 못함: {text}",
+                       c.read_json(c.watch_failures(), {}) or {})
+        raise
     rc_all = 0
     fetched = set()
     for name, st in cfg["stacks"].items():

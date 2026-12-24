@@ -93,7 +93,7 @@ pub fn page(ui: &mut Ui, app: &App, r: Rect) {
         buttons_right(ui, x + w, y - 6.0, &[("취소", Btn::Secondary, ma(MAct::CancelConfirm), true), ("진행", Btn::Primary, ma(MAct::Confirm), !mg.busy())]);
         y += 46.0;
     }
-    if let Some(e) = &mg.load_error {
+    for e in mg.load_error_texts() {
         y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, e);
     }
     if mg.me.is_none() {
@@ -471,7 +471,7 @@ fn signers_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
         };
         let row = set_row(ui, x, y, w, 150.0, &s.principal, &desc);
         let bw = ui.measure("제거", font(13.0).semibold()) + 28.0;
-        ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "제거", Btn::Secondary, go(Op::SignerRemove(s.principal.clone())), !busy);
+        ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "제거", Btn::Secondary, go(Op::SignerRemove { fp: s.fingerprint.clone(), name: s.principal.clone() }), !busy);
         if own {
             ui.pill(row.right() - 18.0 - bw - 10.0 - 50.0, y + 21.0, "이 PC", Tone::Accent);
         }

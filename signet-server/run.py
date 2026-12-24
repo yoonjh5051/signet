@@ -9,6 +9,7 @@ import sys
 PARTS = ("watch", "verify", "collect", "serve", "enroll", "deploy", "repos", "admin", "notify")
 if len(sys.argv) < 2 or sys.argv[1] not in PARTS or (len(sys.argv) > 2 and sys.argv[1] not in ("deploy", "admin")):
     sys.exit(f"사용법: run.py <{'|'.join(PARTS)}>")
+os.umask(0o022)             # systemd 와 같게. root 의 umask 가 077 이면 명령이 만든 설정을 감시 부품(signet 계정)이 읽지 못한다
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 part = sys.argv[1]
 del sys.argv[1]            # 부품은 자기 인자만 본다 (deploy --stack …, admin add-account …)
