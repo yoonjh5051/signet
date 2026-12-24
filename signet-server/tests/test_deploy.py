@@ -359,8 +359,7 @@ class DeployTest(unittest.TestCase):
         if c.run(["docker", "compose", "version"], env=deploy.compose_env())[0] != 0:
             self.skipTest("docker compose 가 없다")
         out = os.path.dirname(dd) + "/other-stack"
-        os.makedirs(out)
-        self.addCleanup(shutil.rmtree, out)
+        os.makedirs(out)                        # 임시 폴더 안이라 tearDown 이 같이 지운다
 
         def put(p, text):
             os.makedirs(os.path.dirname(p), exist_ok=True)
