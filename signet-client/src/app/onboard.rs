@@ -251,10 +251,11 @@ impl App {
                     if let Some(ob) = &mut self.onboard {
                         ob.phase = EnrollPhase::Signing;
                     }
-                    let payload = api::approval_payload(&server_id, "token_renew", &key.fingerprint, &random_hex(16), &iso_utc(now_unix() + RENEW_TTL_SECS));
+                    let issued = now_unix();
+                    let payload = api::approval_payload(&server_id, "token_renew", &key.fingerprint, &random_hex(16), &iso_utc(issued + RENEW_TTL_SECS));
                     let target = format!("{name} · {}", crate::dialogs::short_fp(&key.fingerprint));
                     let server = self.server_label();
-                    self.open_approve(ApproveJob { purpose: ApproveFor::Renew, payload, what: "조회 토큰 다시 받기".into(), target, server });
+                    self.open_approve(ApproveJob { purpose: ApproveFor::Renew, payload, issued, what: "조회 토큰 다시 받기".into(), target, server });
                 }
             }
         } else {
@@ -266,9 +267,10 @@ impl App {
     }
 
     /// 토큰을 다시 받는 승인에 서명했다. 입력 칸을 다시 읽어 그대로 등록한다.
-    pub(crate) fn ob_renew_signed(&mut self, approval: serde_json::Value) {
+    /// `issued` 는 승인을 만든 때다. 서명한 때로 세면 서명 창을 오래 띄워 둔 만큼 기한을 넘겨 보낸다.
+    pub(crate) fn ob_renew_signed(&mut self, approval: serde_json::Value, issued: i64) {
         let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Signing) else { return };
-        ob.renew_approval = Some((approval, now_unix()));
+        ob.renew_approval = Some((approval, issued));
         ob.phase = EnrollPhase::Idle;
         ob.busy = false;
         self.ob_enroll();

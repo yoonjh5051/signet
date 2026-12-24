@@ -53,12 +53,12 @@ ROLLBACK_WAIT = 180
 OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1,
         "prune_images": True}
 PRUNE_LABEL = "com.docker.compose.project"     # compose 가 빌드한 이미지에 붙는 라벨. 이것이 붙은 것만 정리한다
-PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}\Z")
 ROUND_SEC = 30          # 함께 돌릴 때: 긴 배포가 도는 동안 다른 스택을 다시 살피는 간격(타이머의 주기와 같다)
 SPAWN_WINDOW = 3600     # 함께 돌릴 때: 이만큼 지나면 새 일을 시작하지 않고, 돌던 것이 끝나면 물러난다(다음 주기가 잇는다)
 ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
 RAW = "\0raw"                  # compose_config 가 검사한 설정의 원문을 실어 보내는 열쇠(검사 전에 뺀다)
-DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$")     # 배포 id. 기록 파일 이름으로 쓴다
+DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}\Z")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
 def dstate_path(name):
@@ -360,8 +360,10 @@ def stage_commit(repo_dir, name, tip, group, log):
 
 
 # 배포 폴더에서 돌리는 삭제. 폴더로 바뀐 경로는 건드리지 않는다(지울 것은 추적하던 파일뿐이다).
-RM_FILES = 'for p; do { [ -d "$p" ] && [ ! -L "$p" ]; } || rm -f -- "$p" || exit 1; done'
-RM_DIRS = 'for p; do { [ ! -d "$p" ] || [ -L "$p" ]; } || rmdir -- "$p" || exit 1; done'
+# 경로 중간이 링크인 것도 건너뛴다. 끝나지 못한 배포가 폴더를 링크로 바꿔 두었으면 그 너머는 저장소의 파일이 아니다.
+_LINKED = 'linked() { d=$1; while [ "$d" != "${d%/*}" ]; do d=${d%/*}; [ -L "$d" ] && return 0; done; return 1; }; '
+RM_FILES = _LINKED + 'for p; do linked "$p" || { [ -d "$p" ] && [ ! -L "$p" ]; } || rm -f -- "$p" || exit 1; done'
+RM_DIRS = _LINKED + 'for p; do linked "$p" || [ ! -d "$p" ] || [ -L "$p" ] || rmdir -- "$p" || exit 1; done'
 
 
 def blocking_dirs(stage, gone):
@@ -379,17 +381,22 @@ def blocking_dirs(stage, gone):
     return sorted(out, key=lambda d: (-d.count("/"), d))
 
 
-def remove_gone(repo_dir, user, dest, stage, old, tip, log):
-    """old 에 있고 tip 에 없는 파일을 배포 폴더에서 지운다.
+def remove_gone(repo_dir, user, dest, stage, olds, tip, log):
+    """olds 의 커밋에 있고 tip 에 없는 파일을 배포 폴더에서 지운다.
+
+    파일은 모든 커밋의 것을 먼저 지우고, 그다음에 빈 폴더를 지운다. 커밋마다 따로 하면 뒤 커밋의 파일이 남아 있는
+    폴더를 앞에서 지우려다 실패한다.
 
     rsync 보다 먼저 한다. 폴더가 링크로 바뀐 뒤에 옛 경로를 지우면 링크를 따라가 새 파일을 지운다.
     이름을 바꾼 파일의 옛 이름도 지운다: git 은 기본으로 이름 바꾸기를 삭제로 세지 않는다(--no-renames).
     """
-    rc, out, err = v.git(repo_dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=D", old, tip)
-    if rc != 0:
-        log.w("삭제 목록 생성 실패: " + err.strip()[:300])
-        return False
-    gone = [p for p in out.split("\0") if safe_rel(p) and not p.startswith(".github/")]
+    gone = {}
+    for old in olds:
+        rc, out, err = v.git(repo_dir, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=D", old, tip)
+        if rc != 0:
+            log.w("삭제 목록 생성 실패: " + err.strip()[:300])
+            return False
+        gone.update((p, None) for p in out.split("\0") if safe_rel(p) and not p.startswith(".github/"))
     if not gone:
         return True
     log.w(f"삭제 {len(gone)}개")
@@ -411,9 +418,8 @@ def sync_files(repo_dir, st, stage, olds, tip, log):
     """olds: 배포 폴더에 파일이 있을 수 있는 커밋들(배포본, 끝나지 못한 배포). 거기에만 있는 파일은 지운다."""
     user = dir_owner(st)
     dest = st["deploy_dir"].rstrip("/")
-    for old in olds:
-        if old and old != tip and not remove_gone(repo_dir, user, dest, stage, old, tip, log):
-            return False
+    if not remove_gone(repo_dir, user, dest, stage, [o for o in olds if o and o != tip], tip, log):
+        return False
     cmd = as_user(user) + ["rsync", "-rlE", "--checksum", "--itemize-changes",
                            "--exclude=/.git", "--exclude=/.github"]
     cmd += [f"--exclude=/{p}" for p in PROTECT]
@@ -468,6 +474,44 @@ def as_loaded(v):
     return v
 
 
+def last_line(err):
+    return (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
+
+
+def compose_files(dd):
+    """compose 가 배포 폴더에서 여는 파일들. .env 의 COMPOSE_FILE 이 있으면 그것까지. 읽지 못하면 ValueError."""
+    out = [f"{dd}/{fn}" for fn in project.COMPOSE_FILES + project.OVERRIDES if os.path.lexists(f"{dd}/{fn}")]
+    try:
+        with open(f"{dd}/.env", encoding="utf-8", errors="replace") as f:
+            env = dict(m.groups() for m in re.finditer(
+                r"(?m)^\s*(?:export\s+)?(COMPOSE_FILE|COMPOSE_PATH_SEPARATOR)\s*[=:][ \t]*(.*?)[ \t]*\r?$", f.read()))
+    except OSError:
+        env = {}
+    val = {k: re.sub(r"\s+#.*$", "", x).strip().strip("'\"") for k, x in env.items()}
+    if "$" in "".join(val.values()):
+        raise ValueError(".env 의 COMPOSE_FILE 에 변수를 쓸 수 없음")
+    for p in val.get("COMPOSE_FILE", "").split(val.get("COMPOSE_PATH_SEPARATOR") or ":"):
+        if p.strip():
+            out.append(p.strip() if p.strip().startswith("/") else f"{dd}/{p.strip()}")
+    return out
+
+
+def compose_parse(text):
+    """policy.wrap_yaml 로 담은 글을 compose 로 읽는다. 반환: (파일 안의 문서들, 오류)"""
+    rc, out, err = c.run(["docker", "compose", "-p", "x", "--env-file", "/dev/null", "-f", "-", "config",
+                          "--format", "json", "--no-interpolate"], env=compose_env(), timeout=60, cwd="/", input=text)
+    if rc != 0:
+        return None, last_line(err)
+    try:
+        got = json.loads(out)
+    except ValueError:
+        got = None
+    keys = [f"x-f{i}" for i in range(text.count("\nx-f"))]       # 줄 맨 앞의 x-f 는 wrap_yaml 이 적은 것뿐이다
+    if not isinstance(got, dict) or any(k not in got for k in keys):      # 확장 항목을 돌려주지 않는 옛 compose
+        return None, "이 서버의 docker compose 로는 검사할 수 없음 (docker compose 를 올려야 함)"
+    return [got[k] for k in keys], None
+
+
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
@@ -479,14 +523,23 @@ def compose_config(name, st):
     이 옵션을 모르는 옛 compose 에서는 풀린 결과를 쓰고, env_file 경로는 보지 못했다고 표시한다.
     검사할 dict 는 docker 가 실제로 쓸 값이고(as_loaded), RAW 는 출력 그대로다.
     """
+    dd = st["deploy_dir"].rstrip("/")
+    try:
+        bad = policy.outside_reads(dd, compose_files(dd), lambda p: not p.startswith(dd + "/") or p[len(dd) + 1:] in PROTECT,
+                                   policy.read_allow(st)["binds"], compose_parse)
+    except ValueError as e:
+        bad = [str(e)]
+    if bad:
+        return None, " · ".join(bad[:5])[:600]
     base = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
-    rc, out, err = c.run(base + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+    env = dict(compose_env(), COMPOSE_EXPERIMENTAL_GIT_REMOTE="false", COMPOSE_EXPERIMENTAL_OCI_REMOTE="false")
+    rc, out, err = c.run(base + ["--no-env-resolution"], cwd=st["deploy_dir"], env=env, timeout=120)
     unseen = False
     if rc != 0 and "no-env-resolution" in err:         # 옛 compose
-        rc, out, err = c.run(base, cwd=st["deploy_dir"], env=compose_env(), timeout=120)
+        rc, out, err = c.run(base, cwd=st["deploy_dir"], env=env, timeout=120)
         unseen = True
     if rc != 0:
-        return None, (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
+        return None, last_line(err)
     try:
         cfg = json.loads(out)
     except ValueError:

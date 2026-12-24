@@ -139,7 +139,7 @@ impl App {
         }
         // 코드는 한 번만 쓸 수 있다. 보낸 코드는 칸에서 지워 같은 코드를 다시 보내지 않게 한다.
         self.set_edit(m, EditId::Otp, "");
-        net::login(self.net.clone(), user, password, need_otp.then_some(otp), false);
+        net::login(self.net.clone(), user, password, need_otp.then_some(otp), None);
         self.invalidate(m);
     }
 
@@ -349,26 +349,38 @@ impl App {
             return self.stack_error(StackPhase::Ready, why);
         }
         let target = api::history_target(&d.name, &d.commit);
-        let payload = api::approval_payload(&server_id, "history_accept", &target, &random_hex(16), &iso_utc(now_unix() + crate::manage::APPROVE_TTL_SECS));
+        let issued = now_unix();
+        let payload = api::approval_payload(&server_id, "history_accept", &target, &random_hex(16), &iso_utc(issued + crate::manage::APPROVE_TTL_SECS));
         let shown = format!("{} · {}", d.name, short_hash(&d.commit));
+        let purpose = crate::manage::ApproveFor::Stack { name: d.name.clone(), commit: d.commit.clone() };
         let server = self.server_label();
-        self.open_approve(crate::manage::ApproveJob { purpose: crate::manage::ApproveFor::Stack, payload, what: "이력 이어 받기".into(), target: shown, server });
+        self.open_approve(crate::manage::ApproveJob { purpose, payload, issued, what: "이력 이어 받기".into(), target: shown, server });
     }
 
-    /// 이력 이어 받기의 승인 서명이 끝났다. 붙여서 보낸다.
-    pub(crate) fn stack_history_signed(&mut self, approval: serde_json::Value) {
-        let Some(d) = &mut self.stack_dlg else { return };
-        if d.op != net::StackOp::AcceptHistory || d.phase != StackPhase::Ready {
-            return;
+    /// 이력 이어 받기의 승인 서명이 끝났다. 붙여서 보낸다. 그 승인을 청한 창에서만 쓴다.
+    pub(crate) fn stack_history_signed(&mut self, name: &str, commit: &str, approval: serde_json::Value) {
+        match self.stack_dlg.as_mut().filter(|d| d.awaits_approval(name, commit)) {
+            Some(d) => {
+                d.approval = Some(approval);
+                self.stack_send();
+            }
+            // 서명하는 사이에 창을 닫았거나 로그인이 끝났다. 보내지 않은 것을 알린다.
+            None => self.tell_unsent(format!("{name}: 서명하는 사이에 요청 창이 닫히거나 로그인이 끝나 이력 이어 받기를 보내지 않았습니다. 다시 하세요.")),
         }
-        d.approval = Some(approval);
-        self.stack_send();
     }
 
-    pub(crate) fn stack_history_sign_failed(&mut self, why: String) {
-        if self.stack_dlg.is_some() {
+    pub(crate) fn stack_history_sign_failed(&mut self, name: &str, commit: &str, why: String) {
+        if self.stack_dlg.as_ref().is_some_and(|d| d.awaits_approval(name, commit)) {
             self.stack_error(StackPhase::Ready, why);
+        } else {
+            self.tell_unsent(format!("{name}: {why}"));
         }
+    }
+
+    /// 창이 없어 알릴 곳이 없는 일. 주 창이 가려져 있어도 보이게 트레이로도 알린다.
+    fn tell_unsent(&mut self, text: String) {
+        self.toast(&text);
+        self.tray.notify("요청을 보내지 않았습니다", &text, crate::tray::Level::Warning);
     }
 
     /// 세션이 없거나 만료됐다: 로그인 창으로 돌아간다.

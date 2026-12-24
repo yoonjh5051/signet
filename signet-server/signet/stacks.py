@@ -18,11 +18,11 @@ import re
 from . import common as c
 
 MAX_REMOTE = 16
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-REPO_RE = re.compile(r"^([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
+REPO_RE = re.compile(r"^([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})\Z")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 TEMPLATES = ("compose",)
-IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}$")
+IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
 
 
 class Rejected(ValueError):

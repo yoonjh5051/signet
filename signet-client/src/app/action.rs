@@ -26,7 +26,8 @@ impl App {
 
     fn navigate(&mut self, v: View) {
         // 관리 화면을 떠나면 관리 세션을 끝낸다 (메모리에만 두고 오래 들고 있지 않는다).
-        if self.view == View::Manage && v != View::Manage && self.manage.logged_in() {
+        // 로그인하는 중이거나 입력만 해 둔 것도 거둔다: 비밀번호 칸은 다른 창과 같이 쓴다.
+        if self.view == View::Manage && v != View::Manage {
             self.manage_logout(None);
         }
         self.view = v;

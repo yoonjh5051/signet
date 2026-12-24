@@ -213,7 +213,8 @@ pub enum Msg {
     Repos(Result<Box<RepoList>, String>),
     StackRequest(net::StackResult),
     /// 관리 화면의 로그인 결과.
-    ManageSession(net::SessionResult),
+    /// `login` 은 로그인을 시작할 때의 번호. 그사이 화면을 떠났거나 다시 로그인했으면 버린다.
+    ManageSession { login: u64, result: net::SessionResult },
     /// `login` 은 보낼 때의 로그인 번호 (`Manage::login`). 지금 것과 다르면 버린다.
     ManageData { login: u64, what: net::ManageGet, result: Result<net::ManageData, String> },
     ManagePosted { login: u64, op: crate::manage::Op, result: net::ManagePost },
@@ -360,7 +361,7 @@ pub struct Onboard {
     pub ask_server: bool,
     /// 이 키가 서버에 이미 허용돼 있어 토큰만 다시 받는다 (v0.13). 승인에 적을 서버 식별자.
     pub renew_server: Option<String>,
-    /// 그 등록에 붙일 `token_renew` 승인과 서명한 때. 기한(5분)이 지나기 전에만 쓴다.
+    /// 그 등록에 붙일 `token_renew` 승인과 그 승인을 만든 때(서명 창을 띄운 때). 기한(5분)이 지나기 전에만 쓴다.
     pub renew_approval: Option<(serde_json::Value, i64)>,
 }
 
@@ -423,6 +424,11 @@ pub struct StackDialog {
 }
 
 impl StackDialog {
+    /// 이 창이 그 스택과 커밋의 이력 이어 받기 승인을 기다리는가. 서명하는 사이에 닫고 다른 창을 열었으면 아니다.
+    pub fn awaits_approval(&self, name: &str, commit: &str) -> bool {
+        self.op == net::StackOp::AcceptHistory && self.phase == StackPhase::Ready && self.name == name && self.commit == commit
+    }
+
     pub fn picked(&self) -> Option<&Repo> {
         self.selected.and_then(|i| self.repos.get(i))
     }

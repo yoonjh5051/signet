@@ -1142,15 +1142,72 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((got["same_key"], got["key_name"], got["in_use"]), (True, "old-pc", False))
         self.assertEqual(self.post("/signers", dict(body, otp=self.code(sec))), (400, {"error": "key_name", "name": "old-pc"}))
         self.assertEqual(self.dropped(), [])
+        self.assertEqual(ask("pc1\n")[0], 400)                          # 줄 단위 파일에 들어가는 이름이다
+        serve._otp_used.clear()                                          # 코드는 한 번만 쓸 수 있다
+        self.assertEqual(self.post("/signers", dict(body, name="new-pc\n", otp=self.code(sec)))[1], {"error": "invalid_name"})
+        # 다른 이름이나 계정으로 승인을 기다리는 키
+        fp = "SHA256:" + serve.base64.b64encode(hashlib.sha256(serve.base64.b64decode(KEY.split()[1])).digest()).decode().rstrip("=")
+        os.unlink(f"{self.d}/allowed_signers")
+        for wait, want in ((("pc9", "alice"), {"error": "key_pending"}), (("new-pc", "vic"), {"error": "key_pending"}),
+                           (("new-pc", "alice"), None)):
+            c.write_json(f"{c.STATE}/signers.json", {"signers": [], "pending": [{"principal": wait[0], "account": wait[1], "fingerprint": fp}]})
+            serve._otp_used.clear()
+            code, got = self.post("/signers", dict(body, otp=self.code(sec)))
+            self.assertEqual((code, got if want else got["approval"]), (400, want) if want else (202, "pending"))
+        for fn in os.listdir(serve.ENROLL):
+            os.unlink(f"{serve.ENROLL}/{fn}")
         # 폐기한 키: 뒤에서 버릴 요청이다. 통하지 않을 토큰을 내주지 않는다
         with open(f"{self.d}/revoked_signers", "w") as f:
             f.write(" ".join(KEY.split()[:2]) + " old-pc 2026-12-24\n")
-        serve._otp_used.clear()                                          # 코드는 한 번만 쓸 수 있다
+        serve._otp_used.clear()
         self.assertEqual(self.post("/signers", dict(body, name="old-pc", otp=self.code(sec))), (400, {"error": "key_revoked"}))
         self.assertEqual(self.dropped(), [])
         self.assertEqual(ask("pc1", pw="wrong")[0], 401)
         self.assertEqual(ask("pc1", user="vic")[0], 403)
         self.assertEqual(ask("bad name")[0], 400)
+
+    def test_unread_body_is_not_the_next_request(self):
+        """본문이 붙은 GET 의 본문이나 길이가 모호한 요청의 나머지를 다음 요청으로 읽지 않는다."""
+        import socket
+        host, port = self.srv.server_address[:2]
+        inner = (b"POST /ops/v1/session HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.77\r\nContent-Length: 2\r\n\r\n{}")
+
+        def talk(data):
+            with socket.create_connection((host, port), timeout=5) as s:
+                s.sendall(data)
+                out = b""
+                try:
+                    while True:
+                        got = s.recv(65536)
+                        if not got:
+                            return out, True
+                        out += got
+                except (ConnectionError, TimeoutError):
+                    return out, isinstance(sys.exc_info()[1], ConnectionError)
+        n = str(len(inner)).encode()
+        for line, head, code in ((b"GET", b"Content-Length: " + n, b"401"), (b"HEAD", b"Content-Length: " + n, b"401"),
+                                 (b"GET", b"Transfer-Encoding: chunked", b"400"),
+                                 (b"POST", b"Content-Length: 2\r\nTransfer-Encoding: chunked", b"400"),
+                                 (b"POST", b"Content-Length: 2\r\nContent-Length: " + n, b"400"),
+                                 (b"POST", b"Content-Length: 1_0", b"400"), (b"POST", b"Content-Length: +2", b"400"),
+                                 (b"GET", b"Content-Length : " + n, b"400")):
+            out, closed = talk(line + b" /ops/v1/nothing HTTP/1.1\r\nHost: x\r\n" + head + b"\r\n\r\n" + inner)
+            self.assertEqual((out.count(b"HTTP/1.1 "), out[9:12], closed), (1, code, True), (line, head, out))
+            self.assertIn(b"connection: close", out.lower())
+        # 본문이 없는 GET 은 연결을 이어 쓴다
+        ask = b"GET /ops/v1/nothing HTTP/1.1\r\nHost: x\r\n%s\r\n"
+        out, _ = talk(ask % b"" + ask % b"Content-Length: 0\r\n" + ask % b"Connection: close\r\n")
+        self.assertEqual(out.count(b"HTTP/1.1 401"), 3)
+
+    def test_password_record_sizes(self):
+        """받아 준 크기의 해시로는 로그인할 수 있어야 한다(131072 는 메모리 한도를 넘어 늘 틀린 비밀번호가 됐다)."""
+        import hashlib
+        for n, ok in ((2 ** 14, True), (2 ** 15, True), (2 ** 16, True), (2 ** 17, False)):
+            rec = {"salt": "ab" * 16, "n": n, "r": 8, "p": 1, "hash": "0" * 64}
+            self.assertEqual(a.valid_pw_record(rec), ok)
+            if ok:
+                rec["hash"] = hashlib.scrypt(PW.encode(), salt=bytes.fromhex(rec["salt"]), n=n, r=8, p=1, maxmem=2 ** 28, dklen=32).hex()
+                self.assertTrue(a.check_password({"x": {"pw": rec}}, "x", PW))
 
     def test_check_failures_are_reported(self):
         """기기 이름 확인(/signers/check)에서 틀린 비밀번호도 로그인 실패처럼 세고 알린다."""

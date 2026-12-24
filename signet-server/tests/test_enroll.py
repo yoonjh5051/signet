@@ -90,7 +90,8 @@ class EnrollTest(unittest.TestCase):
             enroll.authorize(req, "redeploy")
 
     def test_rejects_bad_input(self):
-        for bad in ({"principal": 'x namespaces="git"'}, {"principal": "a\nb"}, {"key": "AAAA" + "!" * 50},
+        for bad in ({"principal": 'x namespaces="git"'}, {"principal": "a\nb"}, {"principal": "pc1\n"}, {"token_sha256": "a" * 64 + "\n"},
+                    {"key": self.req["key"] + "\n"}, {"key": "AAAA" + "!" * 50},
                     {"key_type": "ssh-rsa"}, {"token_sha256": "zz"}, {"key": "AAAA" + "B" * 60}):
             with self.assertRaises(ValueError):
                 enroll.apply(dict(self.req, **bad))
@@ -106,13 +107,13 @@ class EnrollTest(unittest.TestCase):
         s = json.load(open(f"{c.STATE}/signers.json"))
         self.assertEqual((s["signers"], [p["principal"] for p in s["pending"]]), ([], ["pc1"]))
         self.assertNotIn(self.req["key"], json.dumps(s))                  # 창구에는 지문만 나간다
-        enroll.apply(dict(self.req, otp=False, token_sha256="c" * 64))    # 같은 키를 다시 보내면 요청이 바뀔 뿐
+        enroll.apply(dict(self.req, otp=False, account="alice", token_sha256="c" * 64))    # 같은 키를 다시 보내면 요청이 바뀔 뿐
         self.assertEqual(len(enroll.pending()), 1)
         with self.assertRaises(ValueError):
             enroll.approve("nobody")
         self.assertIn("허락했습니다", enroll.approve("pc1"))
         self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
-        self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + " pc1\n")
+        self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + f" pc1 alice {self.fp}\n")
         self.assertEqual(enroll.pending(), [])
         self.assertEqual(self.events(), ["signer_pending", "signer_pending", "signer_added"])
         self.assertIn("alice 계정이 요청했습니다", open(c.EVENTS).readline())
@@ -130,6 +131,23 @@ class EnrollTest(unittest.TestCase):
         enroll.apply(dict(self.req, principal="pc2", key=k2, token_sha256="b" * 64, account="boss"))
         self.assertEqual([p["principal"] for p in enroll.pending()], ["pc2"])
         self.assertNotIn(k2, open(enroll.ALLOWED).read())
+
+    def test_pending_key_cannot_change_its_name(self):
+        """관리자가 이름을 보고 지문에 서명하는 사이에 기다리는 키의 이름이나 계정이 바뀌지 않는다."""
+        accounts.save({"boss": {"pw": {}, "role": "admin"}, "bob": {"pw": {}, "role": "deployer"}, "eve": {"pw": {}, "role": "deployer"}})
+        enroll.apply(dict(self.req, account="bob"))
+        for bad in ({"principal": "alice", "account": "bob"}, {"account": "eve"}):
+            with self.assertRaises(ValueError) as e:
+                enroll.apply(dict(self.req, token_sha256="c" * 64, **bad))
+            self.assertNotIn("bob", str(e.exception))
+        self.assertEqual([(p["principal"], p["account"], p["token_sha256"]) for p in enroll.pending()], [("pc1", "bob", "a" * 64)])
+        enroll.apply(dict(self.req, account="bob", token_sha256="d" * 64))           # 같은 이름·계정이면 토큰만 바뀐다
+        self.assertEqual([p["token_sha256"] for p in enroll.pending()], ["d" * 64])
+        # 옛 버전이 받아 둔, 이름 끝에 줄바꿈이 든 요청은 승인할 수 없다
+        c.write_json(enroll.PENDING, {"pending": [dict(enroll.pending()[0], principal="pc1\n")]})
+        with self.assertRaises(ValueError):
+            enroll.approve(self.fp, by="x")
+        self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
 
     def test_same_name_warns_before_replacing_the_old_device(self):
         """같은 이름의 기기가 이미 있으면, 새 키의 요청·승인 사건과 승인 결과가 기존 기기의 조회가 끊긴다고 알린다."""

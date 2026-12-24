@@ -28,9 +28,10 @@ OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks",
             "/manage/signers/approve", "/manage/settings")
 
 ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks"}
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-TS_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")          # 사건·상태의 UTC 시각
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# 끝은 $ 가 아니라 \Z 로 적는다. $ 는 맨 끝 줄바꿈 앞에서도 맞아서, "이름\n" 이 줄 단위 파일(allowed_signers 등)에 들어간다
+SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
+TS_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")          # 사건·상태의 UTC 시각
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 # root 가 git 을 부를 때는 남의 설정을 읽지 않는다.
 GIT_ENV = {
@@ -49,7 +50,7 @@ def now():
 
 STACKS_D = f"{ETC}/stacks.d"         # 원격으로 추가한 스택(<이름>.json)과 제외 표시(<이름>.removed)
 GH_OWNER_FILE = f"{ETC}/gh-owner"    # gh-token 주인의 계정 이름(조회해 저장해 둔 값)과, 믿기로 한 주인(trusted 줄)
-OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\Z")
 
 
 def gh_owner(refresh=False):
@@ -117,7 +118,7 @@ def trusted_gh_owner():
 
 LIMITS = {"signers": 8, "pending_signers": 8, "accounts": 16, "remote_stacks": 16, "sessions": 8,
           "web_sessions": 16}
-SIGNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")     # allowed_signers 의 이름(서명자)
+SIGNER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")     # allowed_signers 의 이름(서명자)
 OWNER_KEYS = ("signers", "group", "approval", "approvers")           # 서버 설정에서만 정하는 스택 항목(원격 요청이 정하지 못한다)
 
 
@@ -312,9 +313,9 @@ def load_config(include_removed=False):
         st.setdefault("branch", "main")
         if not isinstance(st["branch"], str):
             raise ValueError(f"스택 {name}: branch 형식이 올바르지 않다")
-        if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", st["repo"]):
+        if not re.match(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\Z", st["repo"]):
             raise ValueError(f"저장소 이름이 올바르지 않다: {st['repo']!r}")
-        if not re.match(r"^[A-Za-z0-9._/-]+$", st["branch"]):
+        if not re.match(r"^[A-Za-z0-9._/-]+\Z", st["branch"]):
             raise ValueError(f"브랜치 이름이 올바르지 않다: {st['branch']!r}")
         host = st.get("host")
         if host is not None:        # 저장소가 GitHub 밖에 있는 스택(서버 설정에서만 정한다)
@@ -372,7 +373,7 @@ def repo_key(repo):
 
 
 GIT_HOST = "github.com"     # 스택에 host 를 적지 않았을 때 저장소를 읽는 곳
-HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[1-9][0-9]{0,4})?$")
+HOST_RE = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::[1-9][0-9]{0,4})?\Z")
 
 
 def stack_host(st):
@@ -656,7 +657,7 @@ def gh_status():
 
 def ci_workflow_state(repo, workflow, sha):
     """워크플로 하나(예: ci.yml)가 이 커밋의 push 에서 낸 결과. passed|failed|pending|none|unknown"""
-    if not re.match(r"^[A-Za-z0-9._-]+\.ya?ml$", workflow) or not SHA_RE.match(sha):
+    if not re.match(r"^[A-Za-z0-9._-]+\.ya?ml\Z", workflow) or not SHA_RE.match(sha):
         return "unknown"
     res = gh_get(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={sha}&event=push&per_page=5")
     runs = res.get("workflow_runs") if isinstance(res, dict) else None

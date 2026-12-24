@@ -94,6 +94,18 @@ class WatchTest(unittest.TestCase):
         self.assertIn("[dev] 조회 실패: dev 브랜치가 저장소에 없음", err)
         self.assertNotIn("[prod]", err)
 
+    def test_branch_with_the_same_ending_is_not_the_branch(self):
+        """git ls-remote 는 a/refs/heads/main 도 함께 준다. 그 브랜치로 새 커밋을 가리거나 대신할 수 없다."""
+        self.git("branch", "a/refs/heads/main")
+        self.watch()
+        self.taken()
+        self.git("commit", "-q", "--allow-empty", "-m", "2")
+        self.assertEqual(self.watch(), (0, ""))
+        self.assertEqual(self.taken(), {"prod": self.git("rev-parse", "main")})
+        self.cfg["stacks"] = {"prod": {"repo": "me/app", "branch": "gone"}}
+        self.git("branch", "a/refs/heads/gone")
+        self.assertIn("gone 브랜치가 저장소에 없음", self.watch()[1])
+
     def test_one_stack_failing_does_not_stop_the_rest(self):
         """한 저장소가 답하지 않거나 뜻밖의 오류가 나도 그 뒤의 스택은 확인한다."""
         self.cfg["stacks"] = {"slow": {"repo": "me/slow", "branch": "main"}, "prod": {"repo": "me/app", "branch": "main"}}

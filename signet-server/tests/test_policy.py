@@ -70,6 +70,94 @@ class PolicyTest(unittest.TestCase):
                          secrets={"key": {"file": f"{self.dd}/secret.txt"}}, allow={"binds": ["/srv/db"]})
         self.assertEqual(got, [])
 
+    def test_names_that_are_paths(self):
+        """compose 는 볼륨을 "이름:컨테이너 경로" 로 넘긴다. 이름이 / 로 시작하면 docker 는 호스트 경로로 읽는다."""
+        svc = {"x": {"volumes": [{"type": "volume", "source": "r", "target": "/host"}]}}
+        for bad in ("/", "/etc", "..", "./x", "a:/etc", "a\n", "-x"):
+            for vol in ({"external": True, "name": bad}, {"name": bad}):
+                self.assertEqual(len(self.check(svc, volumes={"r": vol})), 1, vol)
+        for ok in ("app_pg", "a.b-c", "0"):
+            self.assertEqual(self.check(svc, volumes={"r": {"external": True, "name": ok}}), [])
+        self.assertEqual(self.check(svc, volumes={"r": None}), [])
+        self.assertEqual(len(self.check({"x": {"volumes": [{"type": "volume", "source": "/etc", "target": "/h"}]}})), 1)
+        self.assertEqual(len(self.check({"x": {}}, networks={"n": {"name": "container:db"}})), 1)
+        self.assertEqual(self.check({"x": {}}, networks={"n": {"name": "app_default"}}), [])
+
+    def test_last_mount_option_wins(self):
+        svc = {"x": {"build": {"context": f"{self.dd}/data/src"}}}
+        for o, n in (("bind,ro", 0), ("bind,rw,ro", 0), ("bind", 1), ("bind,ro,rw", 1), ("bind,ro, rw", 1)):
+            got = self.check(svc, volumes={"v": {"driver_opts": {"type": "none", "device": f"{self.dd}/data", "o": o}}})
+            self.assertEqual(len(got), n, (o, got))
+
+    def reads(self, files, binds=(), own=(), start=("compose.yaml",)):
+        """files 를 배포 폴더에 두고 outside_reads 를 부른다. YAML 대신 JSON 으로 적으면 가짜 parse 가 읽는다."""
+        import json
+        for name, text in files.items():
+            p = f"{self.dd}/{name}"
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8", newline="") as f:
+                f.write(text if isinstance(text, str) else json.dumps(text))
+
+        def parse(text):
+            body = text.split("x-f0:\n", 1)[1]
+            try:
+                return [json.loads(d) for d in __import__("re").split(r"\nx-f\d+:\n", body)], None
+            except ValueError:
+                return None, "문법 오류"
+        return policy.outside_reads(self.dd, [f"{self.dd}/{s}" for s in start],
+                                    lambda p: p in own or not p.startswith(self.dd + "/"), list(binds), parse)
+
+    def test_files_compose_reads_while_merging(self):
+        """include·extends 의 파일, include 의 env_file, label_file 은 compose 결과에 경로가 남지 않는다."""
+        out = os.path.dirname(self.dd) + "/other"
+        os.makedirs(out)
+        with open(f"{out}/.env", "w") as f:
+            f.write("DB_PASSWORD=x\n")
+        svc = lambda **k: {"services": {"w": k}}     # noqa: E731
+        inside = {"sub/a.yaml": {"include": ["../b.yaml"]}, "b.yaml": svc(image="b")}
+        self.assertEqual(self.reads({"compose.yaml": {"include": ["sub/a.yaml"]}, **inside}), [])
+        self.assertEqual(self.reads({"compose.yaml": svc(extends={"service": "b"})}), [])
+        self.assertEqual(self.reads({"compose.yaml": svc(extends={"file": "b.yaml", "service": "w"}, label_file="l.txt")}), [])
+        for bad in ({"include": ["../other/c.yaml"]}, {"include": "../other/c.yaml"}, {"include": [f"{out}/c.yaml"]},
+                    {"include": [{"path": ["b.yaml", "../other/c.yaml"]}]},
+                    {"include": [{"path": "b.yaml", "env_file": "../other/.env"}]},
+                    {"include": [{"path": "b.yaml", "project_directory": "../other"}]},
+                    {"include": ["https://github.com/a/b.git"]}, {"include": ["${X}/b.yaml"]}, {"include": ["~/b.yaml"]},
+                    {"include": [{"path": 1}]}, {"include": [{}]},
+                    svc(extends={"file": "../other/c.yaml", "service": "w"}), svc(label_file=["l.txt", "../other/.env"])):
+            self.assertTrue(self.reads({"compose.yaml": bad}), bad)
+        # 안에 있는 파일이 다시 밖을 가리키는 것. 경로의 기준은 그 파일의 폴더다
+        got = self.reads({"compose.yaml": {"include": ["sub/a.yaml"]}, "sub/a.yaml": {"include": ["../../other/c.yaml"]}})
+        self.assertEqual((len(got), got[0].split(":")[0]), (1, "sub/a.yaml"))
+        # 링크: 파일이 밖을 가리키거나, include 가 저절로 읽는 그 폴더의 .env 가 밖을 가리킨다
+        os.symlink(f"{out}/.env", f"{self.dd}/sub/.env")
+        self.assertTrue(self.reads({"compose.yaml": {"include": ["sub/a.yaml"]}, **inside}))
+        os.symlink(out, f"{self.dd}/link")
+        self.assertTrue(self.reads({"compose.yaml": {"include": ["link/c.yaml"]}}))
+        self.assertTrue(self.reads({"compose.yaml": {"include": ["link/../other/c.yaml"]}}))
+        # 허락한 폴더, 서버에만 있는 파일은 밖을 읽어도 된다. 그것이 부르는 저장소의 파일은 다시 본다
+        self.assertEqual(self.reads({"compose.yaml": {"include": ["../other/c.yaml"]}}, binds=[out]), [])
+        own = [f"{self.dd}/compose.override.yaml"]
+        start = ("compose.yaml", "compose.override.yaml")
+        plain = {"compose.yaml": svc(image="w")}
+        self.assertEqual(self.reads({**plain, "compose.override.yaml": svc(extends={"file": "../other/c.yaml"})}, own=own, start=start), [])
+        self.assertTrue(self.reads({**plain, "compose.override.yaml": {"include": ["b.yaml"]},
+                                    "b.yaml": {"include": ["../other/c.yaml"]}}, own=own, start=start))
+
+    def test_yaml_is_wrapped_as_a_whole(self):
+        """줄 하나라도 담긴 곳을 빠져나오면 그 줄은 검사하지 않은 것이 된다."""
+        got = policy.wrap_yaml("\ufeffa: 1\r\n--- {b: 2}\n---x: 3\n...\n# c")
+        self.assertEqual(got, "services: {x: {image: x}}\nx-f0:\n  a: 1\nx-f1:\n      {b: 2}\n  ---x: 3\nx-f2:\n     \n  # c\n")
+        for brk in "\r\x85\u2028\u2029\0":
+            self.assertIsNone(policy.wrap_yaml(f"a: 1 #{brk}include: [x]"))
+        for text in ('"incl\\u0075de": [x]', "!!binary aW5jbHVkZQ==: [x]", "%TAG ! tag:yaml.org,2002:\n---\na: 1", "include: [x]"):
+            self.assertTrue(policy._may_read(text), text)
+        self.assertFalse(policy._may_read("services:\n  web:\n    image: x   # 50% 할인\n"))
+        self.assertTrue(self.reads({"compose.yaml": "include: ["}))          # 읽지 못하면 막는다
+        with open(f"{self.dd}/compose.yaml", "wb") as f:
+            f.write("include: [x]".encode("utf-16"))
+        self.assertTrue(policy.outside_reads(self.dd, [f"{self.dd}/compose.yaml"], lambda p: False, [], lambda t: ([], None)))
+
     def test_ports_on_all_addresses(self):
         """모든 주소에 여는 포트는 allow.ports 로 허락해야 한다. 주소를 정한 포트는 받는다."""
         svc = {"web": {"image": "x", "ports": [{"target": 80, "published": "8080", "protocol": "tcp"},

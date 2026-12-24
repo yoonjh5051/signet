@@ -49,9 +49,10 @@ def check(name, st, cfg, fetched):
     rc, out, err = c.run(["git", "ls-remote", url, ref], env=env, timeout=40)
     if rc != 0:
         return f"조회 실패: {why(err)}"
-    if not out.strip():
+    # ls-remote 는 뒤가 같은 이름도 준다(refs/heads/a/refs/heads/main). 그런 브랜치를 밀어 넣어 새 커밋을 가리지 못하게 한다
+    tip = next((ln.split("\t")[0] for ln in out.splitlines() if ln.split("\t")[1:] == [ref]), None)
+    if tip is None:
         return f"조회 실패: {branch} 브랜치가 저장소에 없음"
-    tip = out.split()[0]
     if not c.SHA_RE.match(tip):
         return "조회 실패: 커밋 번호가 아님"
 

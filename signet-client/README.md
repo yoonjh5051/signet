@@ -352,7 +352,7 @@ GUI 틀을 쓰지 않고 Direct2D와 DirectWrite로 직접 그립니다. 입력 
 - 서버가 준 제목, 내용, 사유, 단계 이름은 고치지 않고 그대로 보여 줍니다.
 - 스택 요청에 대한 202 응답은 접수됐다는 뜻일 뿐입니다. 결과는 서버가 낸 사건으로 확인합니다(`stack_added`, `stack_removed`, `stack_paused`, `stack_resumed`, `deploy_approved`, `deploy_approval_declined`, `deploy_rollback`, `history_accept_requested`, 거부는 `stack_rejected`·`approval_rejected`·`rollback_rejected`). 최대 60초, 되돌리기는 150초를 기다립니다.
 - 로그인 응답에 실려 오는 역할(`role`, `can`)로 그 계정이 할 수 있는 일인지 먼저 봅니다.
-- 조회가 `401`이면 본문의 까닭을 봅니다. `signer_pending`이면 이 PC의 키가 승인을 기다리는 것이라 30초마다 다시 봅니다(앱을 다시 켜도 이어집니다). `signer_declined`면 기다림을 멈추고 거부 알림을 띄웁니다. 관리자가 거부했거나 서버 검사에서 거부된 것입니다.
+- 조회가 `401`이면 본문의 까닭을 봅니다. `signer_pending`이면 이 PC의 키가 승인을 기다리는 것이라 30초마다 다시 봅니다(앱을 다시 켜도 이어집니다). `signer_declined`면 기다림을 멈추고 거부 알림을 띄웁니다. 관리자가 거부했거나 서버 검사에서 거부된 것입니다. 까닭이 없어도 등록한 지 10분이 지나지 않았으면 서버가 아직 반영하지 않은 것으로 보고 30초마다 다시 봅니다. 그 뒤에는 "새로 고침"을 누를 때만 다시 봅니다.
 - 서버가 준 주소(`stacks[].url`, `hosts[]`)는 `https://` 주소로 쓸 수 있는 것만 브라우저로 넘깁니다.
 - 평문 `http://` 서버 주소는 `127.0.0.1`과 `localhost`만 받습니다. 시험용입니다.
 

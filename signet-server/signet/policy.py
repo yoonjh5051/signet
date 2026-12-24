@@ -31,8 +31,12 @@
     이름이 host 인 네트워크, 남의 컨테이너에 붙기,
     external_links, build.network = host
   배포 폴더 밖의 빌드 컨텍스트·Dockerfile   (허락하지 않는다)
+  경로처럼 적은 볼륨·네트워크 이름           (허락하지 않는다. docker 가 호스트 경로로 읽는다)
   provider 서비스(호스트에서 프로그램 실행) (허락하지 않는다)
   모르는 항목, 모르는 볼륨·네트워크 드라이버  (허락하지 않는다. signet 이 검사할 줄 알게 된 뒤에 쓴다)
+
+compose 가 설정을 합치면서 읽어 버리는 파일(include·extends 의 파일, include 의 env_file, label_file)은 결과에
+경로가 남지 않는다. 그래서 합치기 전에 compose 파일을 따로 읽어 배포 폴더 밖의 것을 막는다(outside_reads, binds 로 허락).
 
 Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않는다.
 
@@ -41,6 +45,7 @@ Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않�
 """
 import ipaddress
 import os
+import re
 
 HOST_KEYS = ("network_mode", "pid", "ipc", "userns_mode", "cgroup", "uts")
 
@@ -81,6 +86,11 @@ VOLUME_KEYS = frozenset(("name", "driver", "driver_opts", "external", "labels"))
 FILE_KEYS = frozenset(("name", "file", "environment", "content", "external", "labels"))     # secrets·configs
 MOUNT_TYPES = ("bind", "volume", "tmpfs", "image")
 CACHE_TYPES = ("registry", "inline", "gha")             # 호스트 경로를 쓰지 않는 캐시. local 은 경로를 검사한다
+# docker 가 이름으로 읽는 것. / 로 시작하는 볼륨 이름은 호스트 경로가 된다("/:/host")
+DOCKER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+READS = ("include", "extends", "label_file")            # compose 가 합치면서 읽고 결과에는 경로를 남기지 않는 항목
+MAX_FILES = 64                                          # 따라가며 읽는 compose 파일 수
+REMOTE_FILE = re.compile(r"://|^(git@|github\.com/|oci:)")
 REMOTE_CONTEXT = ("docker-image://", "service:", "target:", "http://", "https://", "git://", "ssh://", "git@")
 
 
@@ -115,6 +125,10 @@ def _list(v):
             if isinstance(x, str) or (isinstance(x, int) and not isinstance(x, bool))]
 
 
+def _docker_name(v):
+    return isinstance(v, str) and DOCKER_NAME.fullmatch(v) is not None
+
+
 def _empty(v):
     return v is None or v == "" or v == [] or v == {}
 
@@ -137,7 +151,6 @@ def suggest(found, allow=None):
 
     허락할 수 없는 것(빌드 컨텍스트 등)은 들어가지 않는다. allow 를 주면 이미 허락한 것에 더한 전체를 돌려준다.
     """
-    import re
     need = {k: list((allow or {}).get(k) or []) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks")}
     pats = (("binds", r"^.*?: 호스트 경로 (\S+) \("), ("cap_add", r"^.*?: cap_add (\S+) — "),
             ("devices", r"^.*?: device (\S+) — "), ("security_opt", r"^.*?: security_opt (\S+) — "),
@@ -176,6 +189,126 @@ def _cache_attrs(entry):
         k, _, v = part.partition("=")
         out[k.strip().lower()] = v.strip()
     out.setdefault("type", "registry")
+    return out
+
+
+def wrap_yaml(text):
+    """compose 파일 하나를, compose 가 뜻을 풀지 않고 그대로 돌려주는 확장 항목(x-f0, x-f1 …)에 담는다. 못 담으면 None.
+
+    표준 라이브러리에는 YAML 을 읽는 것이 없고, 따로 만들면 compose 와 다르게 읽는 틈이 생긴다. 그래서 compose 에게
+    읽힌다. 줄마다 두 칸을 들여 쓰므로 문서 구분(---)은 미리 나누고, YAML 이 줄바꿈으로 치는 드문 글자는 받지 않는다.
+    """
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
+    if re.search("[\r\x85\u2028\u2029\ufeff\0]", text):
+        return None
+    docs = [[]]
+    for line in text.split("\n"):
+        if re.match(r"(---|\.\.\.)(\s|$)", line):       # 맨 앞 칸의 --- 와 ... 는 어디서나 문서 경계다
+            docs.append([])
+            line = "   " + line[3:]
+        docs[-1].append("  " + line)
+    return "services: {x: {image: x}}\n" + "".join(f"x-f{i}:\n" + "\n".join(d) + "\n" for i, d in enumerate(docs))
+
+
+def _may_read(text):
+    """READS 의 항목이 있을 수 있는 파일인가. 낱말이 없어도 이스케이프나 태그(!!binary)로 적을 수 있으면 참."""
+    return any(w in text for w in READS + ("\\", "!")) or re.search(r"(?m)^\ufeff?%", text) is not None
+
+
+def outside_reads(deploy_dir, files, own, binds, parse):
+    """compose 가 설정을 합치면서 읽을 파일 가운데 배포 폴더 밖의 것. 반환: 막을 것의 문구들.
+
+    files: compose 가 여는 파일의 절대 경로들. own(path): 서버에만 있는 파일인가 — 관리자가 쓴 것이라 어디를
+    읽어도 된다(그것이 읽는 배포 폴더 안의 파일은 다시 검사한다). parse(글): wrap_yaml 로 담은 것을 compose 로 읽어
+    (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: include 는 project_directory(없으면 첫 파일의 폴더),
+    extends 는 그 파일의 폴더.
+    """
+    dd = deploy_dir.rstrip("/")
+    roots = [dd] + [b for b in binds if b.startswith("/")]
+    out, seen = [], set()
+    todo = [(os.path.normpath(f), dd, own(f)) for f in files]
+    while todo:
+        path, base, trusted = todo.pop()
+        if (path, base) in seen:
+            continue
+        seen.add((path, base))
+        shown = path[len(dd) + 1:] if path.startswith(dd + "/") else path
+        if len(seen) > MAX_FILES:
+            out.append(f"{shown}: compose 파일이 너무 많음")
+            break
+        if not trusted and not _inside(path, roots):
+            out.append(f"{shown}: 배포 폴더 밖의 파일을 가리킴 — 허락하려면 allow.binds")
+            continue
+        try:
+            with open(path, "rb") as f:
+                raw = f.read((1 << 20) + 1)
+            text = raw.decode("utf-8")
+        except FileNotFoundError:
+            continue                                 # compose 가 없다고 알린다
+        except (OSError, UnicodeDecodeError):
+            raw = text = None
+        if text is None or len(raw) > 1 << 20:
+            out.append(f"{shown}: compose 파일을 읽을 수 없음 (UTF-8, 1MB 까지)")
+            continue
+        if not _may_read(text):
+            continue
+        wrapped = wrap_yaml(text)
+        got, err = parse(wrapped) if wrapped is not None else (None, "쓸 수 없는 줄바꿈 글자가 있음")
+        if got is None:
+            out.append(f"{shown}: {err}")
+            continue
+
+        def look(what, p, at):
+            """p 를 compose 가 여는 절대 경로로. 막을 것이면 적고 None."""
+            why = None
+            if not isinstance(p, str) or not p:
+                why = "형식 오류"
+            elif "$" in p or p.startswith("~"):
+                why = f"경로 {p} 에 변수나 ~ 를 쓸 수 없음"
+            elif REMOTE_FILE.search(p):
+                why = f"원격 파일 {p} 는 쓸 수 없음"
+            if why is None:
+                full = p if p.startswith("/") else f"{at}/{p}"
+                norm = os.path.normpath(full)        # compose 는 .. 을 글자로 풀고, 커널은 링크를 따라가며 푼다
+                if trusted or _inside(full, roots) and _inside(norm, roots):
+                    return norm
+                why = f"배포 폴더 밖의 파일 {p} 를 읽음 — 허락하려면 allow.binds"
+            if not trusted:
+                out.append(f"{shown}: {what} — {why}")
+            return None
+
+        def follow(p, at):
+            todo.append((p, at, trusted and own(p)))
+
+        many = lambda v: v if isinstance(v, list) else [] if v is None else [v]     # noqa: E731
+        for doc in got:
+            if not isinstance(doc, dict):
+                continue
+            for inc in many(doc.get("include")):
+                it = inc if isinstance(inc, dict) else {"path": inc}
+                paths = [look("include", p, base) for p in many(it.get("path")) or [None]]
+                pd = it.get("project_directory")
+                at = look("include 의 project_directory", pd, base) if pd else os.path.dirname(paths[0] or "") or None
+                envs = many(it.get("env_file"))
+                for e in envs:
+                    if e != "/dev/null":
+                        look("include 의 env_file", e, base)
+                if not envs and at and os.path.lexists(f"{at}/.env"):
+                    look("include 의 폴더에 있는 .env", f"{at}/.env", base)
+                for p in paths:
+                    if p and at:
+                        follow(p, at)
+            svcs = doc.get("services")
+            for name, svc in svcs.items() if isinstance(svcs, dict) else []:
+                if not isinstance(svc, dict):
+                    continue
+                ext = svc.get("extends")
+                if isinstance(ext, dict) and ext.get("file") is not None:
+                    p = look(f"{name} 의 extends", ext["file"], base)
+                    if p:
+                        follow(p, os.path.dirname(p))
+                for lf in many(svc.get("label_file")):
+                    look(f"{name} 의 label_file", lf, base)
     return out
 
 
@@ -307,6 +440,9 @@ def violations(cfg, deploy_dir, allow):
                     rw.append((name, vol["source"]))
             elif vol.get("type") not in MOUNT_TYPES:
                 out.append(f"{name}: 마운트 종류 {vol.get('type')}")
+            elif vol.get("type") == "volume" and not _empty(vol.get("source")) and vol["source"] not in named \
+                    and not _docker_name(vol["source"]):
+                out.append(f"{name}: 볼륨 이름 {vol['source']} 을 쓸 수 없음")
         for key in ("env_file", "label_file"):       # 다른 스택의 .env 같은 호스트 파일을 읽어 들인다
             files = svc.get(key)
             for ef in files if isinstance(files, list) else [files] if files else []:
@@ -361,6 +497,8 @@ def violations(cfg, deploy_dir, allow):
     for nname, net in nets.items():
         if not isinstance(net, dict) or net.get("external"):
             continue                                 # 바깥 네트워크는 서버에서 만든 것이다(host 는 위에서 봤다)
+        if not _docker_name(net.get("name") or nname):      # "container:이름" 이면 남의 컨테이너에 붙는다
+            out.append(f"networks.{nname}: 이름 {net.get('name') or nname} 을 쓸 수 없음 (영문·숫자·_.- 만)")
         out += _unknown(f"networks.{nname}", net, NETWORK_KEYS)
         if net.get("driver") not in NETWORK_DRIVERS + ("host",):
             out.append(f"networks.{nname}: driver {net.get('driver')} — 서버에서 직접 만든 네트워크를 external 로 쓸 것")
@@ -368,7 +506,10 @@ def violations(cfg, deploy_dir, allow):
         for k in sorted(opts) if isinstance(opts, dict) else []:
             if k not in NETWORK_OPTS:
                 out.append(f"networks.{nname}: driver_opts {k} — 서버에서 직접 만든 네트워크를 external 로 쓸 것")
-    for vname, vol in named.items():                 # 이름 붙은 볼륨인 척하는 호스트 경로(driver_opts)
+    for vname, vol in named.items():                 # 이름 붙은 볼륨인 척하는 호스트 경로(name, driver_opts)
+        real = (vol.get("name") if isinstance(vol, dict) else None) or vname
+        if not _docker_name(real):                   # compose 는 "이름:컨테이너 경로" 로 넘긴다. / 로 시작하면 바인드가 된다
+            out.append(f"volumes.{vname}: 이름 {real} 을 쓸 수 없음 (영문·숫자·_.- 만. 호스트 경로로 읽힌다)")
         if not isinstance(vol, dict):
             continue
         out += _unknown(f"volumes.{vname}", vol, VOLUME_KEYS)
@@ -381,7 +522,8 @@ def violations(cfg, deploy_dir, allow):
                 continue                             # 옵션만 준 볼륨, 메모리에 두는 볼륨
             if isinstance(dev, str) and dev.startswith("/") and typ in (None, "", "none"):
                 host_path(f"volumes.{vname}", "driver_opts.device", dev)
-                if "ro" not in str(opts.get("o") or "").split(",") and _inside(dev, [dd]):
+                mode = [o.strip() for o in str(opts.get("o") or "").split(",") if o.strip() in ("ro", "rw")]
+                if mode[-1:] != ["ro"] and _inside(dev, [dd]):      # 둘 다 적으면 뒤의 것이 이긴다
                     rw.append((f"volumes.{vname}", dev))
             else:
                 out.append(f"volumes.{vname}: driver_opts ({typ}) — 서버에서 직접 만든 볼륨을 external 로 쓸 것")

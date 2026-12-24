@@ -207,7 +207,7 @@ impl App {
             }
             Msg::Signers(s) => self.signers = Some(s),
             Msg::PendingSigners(p) => self.pending_signers = p,
-            Msg::ManageSession(r) => self.on_manage_session(r),
+            Msg::ManageSession { login, result } => self.on_manage_session(login, result),
             Msg::ManageData { login, what, result } => self.on_manage_data(login, what, result),
             Msg::ManagePosted { login, op, result } => self.on_manage_posted(login, op, result),
             Msg::ManageHashed { login, op, body, result } => self.on_manage_hashed(login, op, body, result),

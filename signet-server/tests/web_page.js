@@ -27,9 +27,20 @@ async function until(what, ok) {
 
 let refuse = process.argv[3] === "drop" ? "drop" : "502";       // 첫 로그아웃은 서버에 닿지 않는다
 let me = { account: "boss", role: "admin" };
+// "flaky": 처음 묻는 것마다 한 번씩 실패한다(502 와 끊김을 번갈아). 실패한 것이 화면에 남지 않는지 본다
+const flaky = process.argv[3] === "flaky", asked = {}, urls = [];
 const status = { stacks: [{ name: "shop", state: "idle", in_sync: true, watch_error: { since: "2026-12-24T00:00:00Z", reason: "WATCH-REASON" } }] };
 function fetch(url) {
   const u = url.replace("/ops/v1", "");
+  if (flaky) {
+    urls.push(u);
+    const k = u.split("?")[0];
+    asked[k] = (asked[k] || 0) + 1;
+    if (k !== "/web/me" && asked[k] === 1) return k === "/signers" || k === "/deploys/1-a" ? Promise.reject(new Error("끊김")) : Promise.resolve(reply(502, {}));
+    if (k === "/deploys") return Promise.resolve(reply(200, { deploys: [{ id: "1-a", stack: "shop", result: "succeeded" }] }));
+    if (k === "/deploys/1-a") return Promise.resolve(reply(200, { log: "LOG-TEXT" }));
+    if (k === "/signers") return Promise.resolve(reply(200, { signers: [{ principal: "KEY-NAME" }] }));
+  }
   if (u === "/web/me") return Promise.resolve(me ? reply(200, me) : reply(401, {}));
   if (u === "/web/login") { me = { account: "bob", role: "viewer" }; return Promise.resolve(reply(200, {})); }
   if (u === "/web/logout" && refuse) return refuse === "drop" ? Promise.reject(new Error("끊김")) : Promise.resolve(reply(502, {}));
@@ -41,12 +52,41 @@ function fetch(url) {
 const ctx = {
   document: { getElementById: () => app, createElement: t => new El(t), createTextNode: t => ({ text: t }), addEventListener() {}, hidden: false },
   window: { scrollY: 0, scrollTo() {} }, location: { hash: "#events" }, history: { replaceState() {} },
-  fetch, setTimeout, clearTimeout, console, Date, Promise, JSON, isNaN, encodeURIComponent, decodeURIComponent,
+  fetch, setTimeout: flaky ? (f, ms) => setTimeout(f, ms / 100) : setTimeout, clearTimeout, console, Date, Promise, JSON, isNaN, encodeURIComponent, decodeURIComponent,
 };
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
 
-(async () => {
+async function flakyPage() {
+  const got = {}, tab = t => button(t).on.click();
+  await until("화면", () => button("개요"));
+  tab("개요");
+  await until("상태 실패 안내", () => count("상태를 불러오지 못했습니다"));
+  await until("다시 받은 상태", () => count("WATCH-REASON"));
+  got.err = count("상태를 불러오지 못했습니다");
+  tab("알림");
+  got.early = count("알림 없음");                      // 아직 받지 못한 것을 없다고 하지 않는다
+  await until("지난 알림", () => count("FIRST"));
+  got.first = urls.filter(u => u.startsWith("/events")).slice(0, 2).map(u => u.split("&")[0]);
+  for (const [name, lost, ok] of [["배포", "불러오지 못했습니다", "shop"], ["서명 키", "불러오지 못했습니다", "KEY-NAME"]]) {
+    tab(name);
+    await until(name + " 실패 안내", () => count(lost));
+    tab(name);
+    await until(name, () => count(ok));
+  }
+  tab("배포");
+  const row = () => all(app, e => e.tag === "tr" && e.className === "click")[0];
+  await until("배포 줄", row);
+  row().on.click();
+  await until("로그 실패 안내", () => count("로그를 불러올 수 없습니다"));
+  row().on.click();
+  row().on.click();
+  await until("로그", () => count("LOG-TEXT"));
+  console.log(JSON.stringify(got));
+  process.exit(0);
+}
+
+(flaky ? flakyPage : async () => {
   const got = {};
   await until("첫 조회", () => polls.length);
   // 알림 탭을 켜 둔 채 새 알림이 온다

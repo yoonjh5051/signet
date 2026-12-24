@@ -454,6 +454,9 @@ sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 | 기본으로 막는 것 | 허락하는 곳 |
 |---|---|
 | 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`·`label_file`, `build.ssh`의 키 파일, `build.cache_from`·`cache_to`의 `type=local`) | `binds` |
+| compose 파일이 합치며 읽는 배포 폴더 밖의 파일 (`include`와 그 `env_file`·`project_directory`, `extends`의 `file`, `label_file`, `.env`의 `COMPOSE_FILE`). 서버에만 있는 override 파일이 읽는 것은 막지 않습니다 | `binds` |
+| `include`·`extends`에 적은 원격 파일(git·OCI 주소), 이 항목들의 경로에 쓴 변수(`$`)와 `~` | 허락하지 않습니다 |
+| 영문·숫자로 시작하고 영문·숫자·`_`·`.`·`-`만 쓴 이름이 아닌 볼륨과 네트워크의 `name` (`/etc` 같은 이름은 docker가 호스트 경로로 읽습니다) | 허락하지 않습니다 |
 | `cap_add` | `cap_add` |
 | `devices`. 적은 폴더 아래도 허락되지만, 경로에 `..`이 있으면 받지 않습니다 | `devices` |
 | `security_opt` (`no-new-privileges` 말고 전부) | `security_opt` |

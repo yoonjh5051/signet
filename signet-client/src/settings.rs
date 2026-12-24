@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use crate::api::Event;
+use crate::api::{event_after, Event};
 use crate::paths;
 
 // 서버마다 다른 값은 소스에 적지 않는다. 빌드할 때 저장소 최상위의 `.signet.env` 에서 읽어 넣는다 (`build.rs`).
@@ -155,6 +155,18 @@ pub struct State {
 }
 
 impl State {
+    /// 이어 받을 위치를 적는다. 위치가 뒤로 갔으면 서버의 기록이 새로 시작된 것이다(`true`).
+    /// 전 기록의 번호는 새 번호와 견줄 수 없어 비운다. 두면 전에 읽은 알림이 도로 안 읽은 것이 된다.
+    pub fn set_cursor(&mut self, new: String) -> bool {
+        let reset = self.cursor.as_ref().is_some_and(|old| event_after(old, &new));
+        if reset {
+            self.events.clear();
+            self.seen_event = None;
+        }
+        self.cursor = Some(new);
+        reset
+    }
+
     pub fn push_events(&mut self, new: &[Event]) {
         self.events.extend_from_slice(new);
         if self.events.len() > KEEP_EVENTS {
@@ -269,6 +281,18 @@ pub fn valid_https_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_going_back_starts_over() {
+        let ev = |id: &str| Event { id: id.into(), ..Event::default() };
+        let mut s = State { cursor: Some("000120".into()), events: vec![ev("000120")], seen_event: Some("000120".into()), ..State::default() };
+        assert!(!s.set_cursor("000121".into()) && !s.set_cursor("000121".into()));
+        assert_eq!((s.events.len(), s.seen_event.as_deref()), (1, Some("000120")));
+        assert!(s.set_cursor("000003".into()));
+        assert!(s.events.is_empty() && s.seen_event.is_none());
+        assert_eq!(s.cursor.as_deref(), Some("000003"));
+        assert!(!State::default().set_cursor("000003".into()), "처음 받는 위치");
+    }
 
     #[test]
     fn device_names() {
