@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sys
+import time
 
 from . import common as c
 
@@ -316,7 +317,11 @@ def process(name, st, cfg):
 
 
 def main():
-    cfg = c.load_config()
+    try:
+        cfg = c.load_config()
+    except Exception:
+        time.sleep(10)          # 표시가 남아 있어 끝나자마자 다시 깨어난다. 설정을 고칠 때까지 쉬어 가며 다시 본다
+        raise
     rc_all = 0
     with c.Lock("verify"):
         for name, st in cfg["stacks"].items():
@@ -333,11 +338,13 @@ def main():
                 rc_all = 1
                 print(f"[{name}] {err}", file=sys.stderr)
             # 성공·실패와 무관하게 넘겨받은 것은 치운다(같은 것으로 계속 깨어나지 않게)
-            for p in (marker, f"{c.PENDING}/{name}.bundle"):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+            c.discard(marker)
+            c.discard(f"{c.PENDING}/{name}.bundle")
+        # 감시가 받는 사이에 제외한 스택의 표시. 두면 이 부품이 끝없이 다시 깨어나 다른 스택까지 막는다
+        for fn in os.listdir(c.PENDING) if os.path.isdir(c.PENDING) else []:
+            if fn.endswith(".json") and fn[:-5] not in cfg["stacks"]:
+                c.discard(f"{c.PENDING}/{fn}")
+                c.discard(f"{c.PENDING}/{fn[:-5]}.bundle")
     return rc_all
 
 

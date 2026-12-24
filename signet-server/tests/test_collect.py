@@ -1,6 +1,7 @@
 """수집 시험: 다른 부품과 같은 파일을 쓸 때, docker 가 답하지 못할 때."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -95,6 +96,7 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(look({}, {"api": bad(900, error="묶음 확인 실패: x")}), {"api": "묶음 확인 실패: x"})
         self.assertEqual([k for k, _ in self.events()], ["watch_failed", "watch_recovered", "watch_failed"])
         self.assertEqual(look({}, {"api": bad(9000, at=7200)}), {})                    # 지나간 실패
+        self.assertEqual(set(look({"*": bad(900, error="설정")})), {"web", "api"})     # 감시가 설정을 읽지 못하면 모두
         # 감시의 파일은 권한 없는 계정이 쓴다: 모양이 틀린 것은 버리고 글자는 다듬는다
         self.assertEqual(look({"web": bad(900, error="a\x1b[31m\nb" + "x" * 500), "api": {"since": "어제"}, "x": 3}),
                          {"web": ("a[31mb" + "x" * 500)[:200]})
@@ -116,6 +118,27 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(self.events(), [("container_recovered", "web-api-1")])
         collect.container_changes(bad, good, ["web"])
         self.assertEqual(self.events()[1:], [("container_unhealthy", "web-api-1")])
+
+    def test_commands_that_hang_do_not_stop_the_round(self):
+        """docker·upsc·fail2ban 이 제때 답하지 않아도 수집은 끝난다. 막은 주소는 모르게 된 것이지 없어진 것이 아니다."""
+        out = {"sshd": (0, "`- Banned IP list:\t2.2.2.2 1.1.1.1\n", "")}
+
+        def run(cmd, **k):
+            got = out.get(cmd[-1])
+            if got is None:
+                raise subprocess.TimeoutExpired(cmd, k["timeout"])
+            return got
+        with mock.patch.object(c, "run", run):
+            self.assertIsNone(collect.containers())
+            self.assertEqual(collect.ups({"host": {"ups": "apc"}})["status"], "unknown")
+            self.assertEqual(collect.banned(), ["1.1.1.1", "2.2.2.2"])
+            for bad in (None, (255, "", "Failed to access socket")):
+                out["sshd"] = bad
+                self.assertEqual(collect.banned(["1.1.1.1"]), ["1.1.1.1"])
+            out["sshd"] = (0, "Banned IP list:\t\n", "")
+            self.assertEqual(collect.banned(["1.1.1.1"]), [])
+            out["sshd"] = (127, "", "not found")                         # fail2ban 을 쓰지 않는 서버
+            self.assertEqual(collect.banned(["1.1.1.1"]), [])
 
     def test_unknown_charge(self):
         self.assertIn("80%", collect.charge({"charge_pct": 80}))

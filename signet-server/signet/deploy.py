@@ -296,10 +296,15 @@ def env_secrets(deploy_dir):
         if not line or line.startswith("#") or "=" not in line:
             continue
         v = line.split("=", 1)[1].strip()
-        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-            v = v[1:-1]
-        if len(v) >= 8:
-            out.add(v)
+        # compose 는 값 뒤의 주석을 떼고 쓴다. 뗀 값과 적힌 그대로를 모두 가린다(어느 쪽이 찍힐지 모른다)
+        if v[:1] in ("'", '"'):
+            end = re.search(r"(?<!\\)" + v[0], v[1:])
+            vals = [v[1:1 + end.start()]] if end else []
+            if not end or end.end() + 1 < len(v):       # 따옴표로 끝나지 않는다(뒤에 주석이 있거나 닫지 않았다)
+                vals.append(v)
+        else:
+            vals = [v, re.split(r"\s#", v, maxsplit=1)[0].rstrip()]
+        out.update(x for x in vals if len(x) >= 8)
     return sorted(out, key=len, reverse=True)       # 긴 값부터 가려야 짧은 값이 긴 값을 쪼개지 않는다
 
 
@@ -402,11 +407,13 @@ def remove_gone(repo_dir, user, dest, stage, old, tip, log):
     return True
 
 
-def sync_files(repo_dir, st, stage, old, tip, log):
+def sync_files(repo_dir, st, stage, olds, tip, log):
+    """olds: 배포 폴더에 파일이 있을 수 있는 커밋들(배포본, 끝나지 못한 배포). 거기에만 있는 파일은 지운다."""
     user = dir_owner(st)
     dest = st["deploy_dir"].rstrip("/")
-    if old and old != tip and not remove_gone(repo_dir, user, dest, stage, old, tip, log):
-        return False
+    for old in olds:
+        if old and old != tip and not remove_gone(repo_dir, user, dest, stage, old, tip, log):
+            return False
     cmd = as_user(user) + ["rsync", "-rlE", "--checksum", "--itemize-changes",
                            "--exclude=/.git", "--exclude=/.github"]
     cmd += [f"--exclude=/{p}" for p in PROTECT]
@@ -702,7 +709,20 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
     return True, None
 
 
-def restore_files(repo_dir, name, st, old, tip, log, steps):
+def has_partial(st, d):
+    """끝나지 못한 배포의 파일이 이 배포 폴더에 있는가. 그 뒤에 배포 폴더를 바꿨으면 새 폴더의 것은 우리가 푼 것이 아니다."""
+    return bool(d.get("partial")) and d.get("partial_dir") == st["deploy_dir"].rstrip("/")
+
+
+def leftovers(repo_dir, st, d):
+    """성공하지도 되돌리지도 못해 파일이 배포 폴더에 남아 있을 수 있는 커밋들(execute 가 적는다)."""
+    out = d.get("partial") if has_partial(st, d) else None
+    out = [x for x in out if isinstance(x, str) and c.SHA_RE.match(x)] if isinstance(out, list) else []
+    # 강제 푸시 뒤 git 이 정리해 이제 없는 커밋은 견줄 수 없다
+    return [x for x in out if v.git(repo_dir, "cat-file", "-e", f"{x}^{{commit}}")[0] == 0]
+
+
+def restore_files(repo_dir, name, st, old, olds, log, steps):
     """실패한 배포가 반영한 파일을 이전 배포본으로 되돌린다. 배포 폴더가 늘 마지막으로 성공한 커밋과 같게."""
     t = time.time()
     log.w("── 파일 되돌림")
@@ -710,7 +730,7 @@ def restore_files(repo_dir, name, st, old, tip, log, steps):
     try:
         stage = stage_commit(repo_dir, name, old, dir_owner(st), log)
         if stage:
-            ok = sync_files(repo_dir, st, stage, tip, old, log)     # 새 커밋이 더한 파일은 지워진다
+            ok = sync_files(repo_dir, st, stage, olds, old, log)     # 새 커밋이 더한 파일은 지워진다
             shutil.rmtree(stage, ignore_errors=True)
     except Exception as e:
         log.w(f"예외: {type(e).__name__}: {e}")
@@ -734,9 +754,15 @@ def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
     d.update({"running": {"id": did, "commit": tip, "started_at": started}})
     c.write_json(dstate_path(name), d)
 
+    left = leftovers(repo_dir, st, d)
+
     def done(result, step, why=""):
+        if result == "succeeded":
+            d.pop("partial", None)
         if result == "failed" and touched["files"] and old and old != tip:
-            restored = restore_files(repo_dir, name, st, old, tip, log, steps)
+            restored = restore_files(repo_dir, name, st, old, left + [tip], log, steps)
+            if restored:
+                d.pop("partial", None)
             if restored and touched["snaps"]:
                 t = time.time()
                 log.w("── 컨테이너 되돌림")
@@ -768,11 +794,16 @@ def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
         t = time.time()
         log.w("── 파일 동기화")
         touched["files"] = True
-        ok = sync_files(repo_dir, st, stage, old, tip, log)
+        # 여기서부터 이 커밋의 파일이 배포 폴더에 섞인다. 성공하거나 되돌리기 전에 멈추면(재부팅 등) 다음 배포가
+        # 이것을 보고 남은 파일을 지운다. 첫 배포였다면 폴더가 비어 있지 않아도 이어서 배포한다(tick)
+        d["partial"], d["partial_dir"] = [x for x in left if x != tip][-20:] + [tip], st["deploy_dir"].rstrip("/")
+        c.write_json(dstate_path(name), d)
+        ok = sync_files(repo_dir, st, stage, [old] + left, tip, log)
         steps.append({"name": "파일 동기화", "seconds": round(time.time() - t), "ok": ok})
         shutil.rmtree(stage, ignore_errors=True)
         if not ok:
             return done("failed", "파일 동기화")
+        d["partial"] = [tip]            # 앞서 남은 파일은 방금 지웠다
         log.mask = env_secrets(st["deploy_dir"])
         if st.get("template"):          # 서버 스크립트를 쓰는 스택은 root 가 직접 쓴 절차라 검사하지 않는다
             t = time.time()
@@ -983,7 +1014,9 @@ def tick(name, st, cfg):
         return
     # 첫 배포: 원격으로 추가한 스택이거나, 서버에서 추가했고 배포 폴더가 아직 비어 있는 스택.
     # 어느 쪽이든 서명은 아래에서 똑같이 확인하고, 이미 무엇인가 든 폴더에는 풀지 않는다(prepare_new_dir).
-    first = not old and (bool(st.get("managed")) or fresh_dir(st))
+    # 첫 배포가 파일을 푼 뒤에 실패했으면 폴더에 든 것은 우리가 푼 것이다. 그때는 이어서 배포한다(partial).
+    resume = not old and has_partial(st, d)
+    first = not old and (bool(st.get("managed")) or resume or fresh_dir(st))
     rewritten = False
     err = precheck(name, st, first)
     if err:
@@ -996,7 +1029,9 @@ def tick(name, st, cfg):
         return finish(name, st, d, s, tip, "rejected", "서명", v.reject_reason(sig))
     s["signature"] = sig
     if first:
-        err = prepare_new_dir(st) or perm_problem(st)
+        dd = st["deploy_dir"].rstrip("/")
+        there = resume and os.path.isdir(dd) and not os.path.islink(dd)
+        err = (None if there else prepare_new_dir(st)) or perm_problem(st)
         if err:
             return finish(name, st, d, s, tip, "failed", "설정", err)
     elif not old:

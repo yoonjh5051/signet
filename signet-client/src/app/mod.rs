@@ -214,10 +214,11 @@ pub enum Msg {
     StackRequest(net::StackResult),
     /// 관리 화면의 로그인 결과.
     ManageSession(net::SessionResult),
-    ManageData { what: net::ManageGet, result: Result<net::ManageData, String> },
-    ManagePosted { op: crate::manage::Op, result: net::ManagePost },
+    /// `login` 은 보낼 때의 로그인 번호 (`Manage::login`). 지금 것과 다르면 버린다.
+    ManageData { login: u64, what: net::ManageGet, result: Result<net::ManageData, String> },
+    ManagePosted { login: u64, op: crate::manage::Op, result: net::ManagePost },
     /// 계정 만들기·비밀번호 재설정에 넣을 scrypt 기록을 다 계산했다.
-    ManageHashed { op: crate::manage::Op, body: serde_json::Value, result: Result<signet::pwhash::PwRecord, String> },
+    ManageHashed { login: u64, op: crate::manage::Op, body: serde_json::Value, result: Result<signet::pwhash::PwRecord, String> },
     ManageRepos(Result<Vec<String>, String>),
     /// 승인을 기다리는 다른 PC 의 키 (`GET /signers` 의 `pending[]`).
     PendingSigners(Vec<PendingSigner>),
@@ -505,6 +506,13 @@ pub enum AuthIssue {
     Declined,
     /// 토큰이 폐기됐거나 맞지 않는다.
     Revoked,
+}
+
+/// 이 키(`fp`)의 요청이 거부됐다는 사건의 자리. 거부된 뒤에 같은 키가 등록됐으면 지난 일이다.
+fn declined_event(events: &[Event], fp: Option<&str>) -> Option<usize> {
+    let fp = fp?;
+    let last = events.iter().rposition(|e| matches!(e.kind.as_str(), "signer_declined" | "signer_added") && e.extra_str("fingerprint") == Some(fp))?;
+    (events[last].kind == "signer_declined").then_some(last)
 }
 
 fn auth_issue(declined: bool, awaiting: bool) -> AuthIssue {

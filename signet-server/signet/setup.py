@@ -360,6 +360,7 @@ def add_stack(argv):
     path = f"{c.STACKS_D}/{a.name}.toml"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.chmod(path, 0o644)             # umask 와 상관없이. 감시 부품이 읽지 못하면 모든 스택의 감시가 멈춘다
         f.write("\n".join(body))
     stacks.clear_removed(a.name)          # 새 파일을 만든 뒤에 지운다. 앱에서 제외한 스택이면 위에서 실패하고 제외는 그대로다
     try:

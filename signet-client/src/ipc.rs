@@ -25,8 +25,41 @@ const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
 const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
 const MAX_LINE: usize = 1024 * 1024;
 /// 한 번에 붙들고 있을 연결 수. 요청을 보내지 않고 붙어만 있는 프로그램이 스레드를 끝없이 늘리지 못하게 한다.
-/// git 은 서명마다 하나를 잠깐 쓰므로 이 정도면 넉넉하다.
-const MAX_CONNECTIONS: usize = 16;
+const MAX_CONNECTIONS: usize = 64;
+/// 그중 끝나기를 기다리는 서명 요청의 수. 서명 하나는 도중에 암호를 묻는 연결(`Askpass`)을 하나 더 쓴다.
+/// 서명이 자리를 다 채우면 그 연결이 거절돼 아무 서명도 끝나지 않으므로, 연결 수보다 훨씬 적게 둔다.
+const MAX_SIGNS: usize = 16;
+
+/// 자리 하나. 버려지면 돌려준다.
+struct Slot(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Slot {
+    fn take(count: &std::sync::Arc<std::sync::atomic::AtomicUsize>, max: usize) -> Option<Slot> {
+        let slot = Slot(count.clone());
+        (count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < max).then_some(slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// 요청 하나를 처리한다. 서명 요청만 `signs` 의 자리를 쓴다.
+fn answer(req: Request, signs: &std::sync::Arc<std::sync::atomic::AtomicUsize>, handler: &dyn Fn(Request) -> Response) -> Response {
+    let _slot = if matches!(req, Request::Sign { .. }) {
+        match Slot::take(signs, MAX_SIGNS) {
+            Some(s) => Some(s),
+            None => return Response::Error { message: BUSY.into() },
+        }
+    } else {
+        None
+    };
+    handler(req)
+}
+
+const BUSY: &str = "서명 요청이 너무 많이 열려 있습니다. 잠시 뒤에 다시 하세요.";
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -182,6 +215,7 @@ where
     let first = SendHandle(create_instance(true)?);
     let handler = std::sync::Arc::new(handler);
     let active = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let signs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
         let mut current = first;
         loop {
@@ -204,17 +238,17 @@ where
                 continue;
             }
             let handler = handler.clone();
-            let active = active.clone();
-            let busy = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_CONNECTIONS;
+            let signs = signs.clone();
+            let slot = Slot::take(&active, MAX_CONNECTIONS);
             std::thread::spawn(move || {
                 let conn = conn;
                 let raw = conn.0;
                 let mut file = unsafe { File::from_raw_handle(raw.0) };
-                let mut response = if busy {
-                    Response::Error { message: "서명 요청이 너무 많이 열려 있습니다. 잠시 뒤에 다시 하세요.".into() }
+                let mut response = if slot.is_none() {
+                    Response::Error { message: BUSY.into() }
                 } else {
                     match read_line(&mut file).and_then(|l| serde_json::from_slice::<Request>(&l).map_err(io::Error::other)) {
-                        Ok(req) => handler(req),
+                        Ok(req) => answer(req, &signs, &*handler),
                         Err(e) => Response::Error { message: format!("요청을 읽지 못했습니다: {e}") },
                     }
                 };
@@ -230,7 +264,7 @@ where
                     let _ = FlushFileBuffers(raw);
                     let _ = DisconnectNamedPipe(raw);
                 }
-                active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                drop(slot);
                 // file 이 버려지면서 핸들이 닫힌다.
             });
         }
@@ -246,6 +280,20 @@ pub fn tray_running() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 서명이 자리를 다 채워도 암호를 묻는 연결은 받는다. 거절하면 그 서명들이 모두 실패한다.
+    #[test]
+    fn askpass_is_served_while_signs_are_full() {
+        let signs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sign = || Request::Sign { cwd: String::new(), args: Vec::new() };
+        let held: Vec<_> = (0..MAX_SIGNS).map(|_| Slot::take(&signs, MAX_SIGNS).unwrap()).collect();
+        let ok = |_: Request| Response::Ok;
+        assert!(matches!(answer(sign(), &signs, &ok), Response::Error { .. }));
+        assert!(matches!(answer(Request::Askpass { nonce: "n".into() }, &signs, &ok), Response::Ok));
+        drop(held);
+        assert!(matches!(answer(sign(), &signs, &ok), Response::Ok));
+        assert_eq!(signs.load(std::sync::atomic::Ordering::SeqCst), 0, "거절하거나 끝낸 것은 자리를 돌려준다");
+    }
 
     #[test]
     fn profile_tag_ignores_case_and_slashes() {

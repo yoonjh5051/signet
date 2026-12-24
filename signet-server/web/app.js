@@ -212,7 +212,7 @@
   var STATE = {
     idle: ["최신", "ok"], deploying: ["배포 중", "info run"], pending: ["대기", "info"], paused: ["일시정지", "warn"],
     failed: ["실패", "bad"], rejected: ["거부", "bad"], skipped: ["건너뜀", "warn"], waiting_repo: ["저장소 대기", "idle"],
-    waiting_approval: ["승인 대기", "warn"]
+    waiting_approval: ["승인 대기", "warn"], unseen: ["확인 불가", "bad"]
   };
   var RESULT = { succeeded: ["성공", "ok"], failed: ["실패", "bad"], rejected: ["거부", "bad"], skipped: ["건너뜀", "warn"], observed: ["감지", "idle"] };
   function badge(map, key) {
@@ -239,7 +239,7 @@
           st.group ? h("span", { class: "tag", text: st.group }) : null,
           st.mode !== "enforce" ? h("span", { class: "tag", text: "관찰" }) : null),
         h("div", { class: "line2 mono repo", text: (st.host ? st.host + "/" : "") + (st.repo || "") + " @ " + (st.branch || "") })),
-      h("td", { "data-label": "상태" }, badge(STATE, st.state),
+      h("td", { "data-label": "상태" }, badge(STATE, st.state === "idle" && st.watch_error ? "unseen" : st.state),       // 새 커밋을 받지 못하면 최신인지 알 수 없다
         st.watch_error ? h("div", { class: "line2 sig bad", text: ago(st.watch_error.since) + "부터 새 커밋을 받지 못함" }) : null, why ? h("div", { class: "line2", text: why }) : null),
       h("td", { "data-label": "끝 커밋" },
         h("div", null, h("span", { class: "mono", text: sha(st.github_tip) }), " ", sigEl),
@@ -260,7 +260,7 @@
     var stale = (Date.now() - Date.parse(s.generated_at)) / 1000 > 180;
     var disks = host.disk || [], worst = disks.reduce(function (m, d) { return Math.max(m, d.used_pct || 0); }, 0);
     var certDays = host.cert_expires_at ? Math.floor((Date.parse(host.cert_expires_at) - Date.now()) / 86400000) : null;
-    var synced = stacks.filter(function (x) { return x.in_sync; }).length;
+    var synced = stacks.filter(function (x) { return x.in_sync && !x.watch_error; }).length;
 
     var issues = [];
     if (stale) issues.push("상태 갱신 지연 · 마지막 갱신 " + ago(s.generated_at));
@@ -430,7 +430,9 @@
         h("div", { class: "who" }, h("button", { class: "me" + (S.tab === "account" ? " on" : ""), title: "계정", onclick: function () { go("account"); } },
             h("b", { text: S.me.account }), " · " + (ROLE[S.me.role] || S.me.role)),
           h("button", { class: "btn quiet", text: "로그아웃", onclick: function () {
-            api("POST", "/web/logout").then(signedOut, signedOut);
+            // 쿠키는 서버만 지울 수 있다. 서버가 받지 못했으면 로그인된 채이므로 그렇게 알린다
+            var failed = function () { toast("로그아웃하지 못했습니다. 아직 로그인된 상태입니다. 잠시 뒤에 다시 하세요.", true); };
+            api("POST", "/web/logout").then(function (r) { if (r.ok || r.status === 401) signedOut(); else failed(); }, failed);
           } })))),
       h("main", null, body), toastBox
     ];

@@ -1022,6 +1022,14 @@ class AccountsTest(unittest.TestCase):
             return [e["id"] for e in got["events"]], got["cursor"]
         self.assertEqual(ask("000000"), (["000241", "000242"], "000250"))
         self.assertEqual(ask("000242"), ([], "000250"))                    # 볼 것이 없어도 위치는 끝으로 간다
+        # 방금 추가했거나 뺀 스택은 아직(이제) status 에 없다. 사건에 적힌 저장소로 본다
+        with open(f"{serve.STATE}/events.jsonl", "a") as f:
+            for i, (kind, repo) in enumerate((("stack_added", "octocat/Blog"), ("stack_removed", "octocat/blog"), ("stack_added", "octocat/x")), 251):
+                f.write(json.dumps({"id": f"{i:06d}", "type": kind, "severity": "critical", "stack": "new", "repo": repo}) + "\n")
+        got = {}
+        serve.H.events(types.SimpleNamespace(send=lambda code, obj: got.update(obj), seen={"web"}, repos={"octocat/blog"}, full=True),
+                       {"since": "000250", "wait": "0"})
+        self.assertEqual(([e["id"] for e in got["events"]], got["cursor"]), (["000251", "000252"], "000253"))
 
     def test_throttle(self):
         admin.add_account("alice", PW)
@@ -1133,6 +1141,12 @@ class AccountsTest(unittest.TestCase):
         got = self.post("/signers/check", body)[1]
         self.assertEqual((got["same_key"], got["key_name"], got["in_use"]), (True, "old-pc", False))
         self.assertEqual(self.post("/signers", dict(body, otp=self.code(sec))), (400, {"error": "key_name", "name": "old-pc"}))
+        self.assertEqual(self.dropped(), [])
+        # 폐기한 키: 뒤에서 버릴 요청이다. 통하지 않을 토큰을 내주지 않는다
+        with open(f"{self.d}/revoked_signers", "w") as f:
+            f.write(" ".join(KEY.split()[:2]) + " old-pc 2026-12-24\n")
+        serve._otp_used.clear()                                          # 코드는 한 번만 쓸 수 있다
+        self.assertEqual(self.post("/signers", dict(body, name="old-pc", otp=self.code(sec))), (400, {"error": "key_revoked"}))
         self.assertEqual(self.dropped(), [])
         self.assertEqual(ask("pc1", pw="wrong")[0], 401)
         self.assertEqual(ask("pc1", user="vic")[0], 403)

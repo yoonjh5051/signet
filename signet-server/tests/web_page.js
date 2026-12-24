@@ -25,12 +25,14 @@ async function until(what, ok) {
   for (const t = Date.now(); !ok(); await wait(5)) if (Date.now() - t > 10000) throw new Error(what + " 을 기다리다 끝남. 화면: " + text(app).slice(0, 300));
 }
 
+let refuse = process.argv[3] === "drop" ? "drop" : "502";       // 첫 로그아웃은 서버에 닿지 않는다
 let me = { account: "boss", role: "admin" };
 const status = { stacks: [{ name: "shop", state: "idle", in_sync: true, watch_error: { since: "2026-12-24T00:00:00Z", reason: "WATCH-REASON" } }] };
 function fetch(url) {
   const u = url.replace("/ops/v1", "");
   if (u === "/web/me") return Promise.resolve(me ? reply(200, me) : reply(401, {}));
   if (u === "/web/login") { me = { account: "bob", role: "viewer" }; return Promise.resolve(reply(200, {})); }
+  if (u === "/web/logout" && refuse) return refuse === "drop" ? Promise.reject(new Error("끊김")) : Promise.resolve(reply(502, {}));
   if (u === "/web/logout") { me = null; return Promise.resolve(reply(200, {})); }
   if (u.startsWith("/events?tail")) return Promise.resolve(reply(200, { events: [ev("000010", "FIRST")], cursor: "000010" }));
   if (u.startsWith("/events")) return new Promise((yes, no) => polls.push({ who: me.account, yes, no }));
@@ -53,9 +55,14 @@ vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), ctx);
   got.drawn = count("NEW");
   button("개요").on.click();
   got.watch = count("WATCH-REASON");
+  got.badge = [count("확인 불가"), count("0 / 1")];         // 새 커밋을 받지 못하는 스택은 최신으로 세지 않는다
   button("알림").on.click();
   // 기다리는 조회를 둔 채 로그아웃하고 다른 계정으로 들어간다. 앞 조회는 뒤늦게 답하거나 끊긴다
   const old = polls.shift();
+  button("로그아웃").on.click();
+  await until("로그아웃 실패 안내", () => count("로그아웃하지 못했습니다"));
+  got.still = !!button("로그아웃");
+  refuse = null;
   button("로그아웃").on.click();
   const form = () => all(app, e => e.tag === "form")[0];
   await until("로그인 화면", form);

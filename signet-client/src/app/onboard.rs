@@ -384,6 +384,8 @@ impl App {
             EnrollResult::Failed(msg) => {
                 if let Some(ob) = &mut self.onboard {
                     ob.phase = EnrollPhase::Idle;
+                    // 답을 받지 못했어도 서버는 이 승인을 이미 썼을 수 있다. 다시 할 때는 새로 서명한다.
+                    ob.renew_approval = None;
                 }
                 self.ob_set_error(msg);
             }

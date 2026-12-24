@@ -1,5 +1,8 @@
 [Unit]
 Description=signet 검증 — 서명 판정 (관찰 모드)
+# 요청이 몰려 10초에 5번 넘게 시작하면 systemd 가 이 서비스와 함께 지켜보는 .path 유닛까지 멈춘다. 그러면 누가
+# 다시 켤 때까지 아무 요청도 처리되지 않는다. 그래서 시작 횟수를 세지 않는다(부품이 제 할 일을 늘 치우고 끝난다)
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot

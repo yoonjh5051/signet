@@ -755,6 +755,60 @@ class DeployTest(unittest.TestCase):
             d = c.read_json(deploy.dstate_path(n))
             self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
 
+    def test_first_deploy_can_be_retried(self):
+        """첫 배포가 파일을 푼 뒤에 실패해도 고친 커밋과 재배포가 된다. 앞 커밋에만 있던 파일은 남지 않는다."""
+        import shutil
+        for managed in (True, False):
+            shutil.rmtree(f"{self.d}/dest", ignore_errors=True)
+            if not managed:                                             # 서버에서 추가한 스택은 빈 폴더가 미리 있다
+                os.makedirs(f"{self.d}/dest")
+            self.st["managed"] = managed
+            c.write_json(deploy.dstate_path("s"), {})
+            self.script("echo '::step:: 하나'; exit 3")
+            a = self.commit({"a.txt": f"1{managed}", "only-a.txt": "x"})
+            d = self.tick()
+            self.assertEqual((d["result"], d["failed_step"], d["partial"]), ("failed", "하나", [a]))
+            self.assertTrue(deploy.has_partial(self.st, d))              # 폴더를 바꾸면 그 폴더는 우리가 푼 것이 아니다
+            self.assertFalse(deploy.has_partial(dict(self.st, deploy_dir=f"{self.d}/other"), d))
+            open(f"{c.STATE}/deploy/s.retry", "w").close()              # 앱의 재배포: 같은 커밋을 다시
+            d = self.tick()
+            self.assertEqual((d["result"], d["failed_step"]), ("failed", "하나"))
+            self.script("cat a.txt > ran.txt")
+            b = self.commit({"a.txt": f"2{managed}"}, rm=("only-a.txt",))
+            d = self.tick()
+            self.assertEqual((d["result"], d.get("deployed_commit"), d.get("partial")), ("succeeded", b, None), d)
+            self.assertFalse(os.path.exists(f"{self.d}/dest/only-a.txt"))
+
+    def test_files_of_an_interrupted_deploy_are_removed(self):
+        """파일을 푼 뒤에 서버가 꺼졌다. 그 커밋이 더한 파일은 다음 배포가 지운다(compose.yaml 이 남으면 그것이 올라간다)."""
+        a = self.commit({"docker-compose.yml": "a"})
+        self.tick(), c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        b = self.commit({"compose.yaml": "b"}, rm=("docker-compose.yml",))
+        orig = deploy.run_script
+        self.addCleanup(setattr, deploy, "run_script", orig)
+
+        def off(*x, **k):
+            raise KeyboardInterrupt                                     # execute 가 잡지 않는 것: 기록 없이 끝난다
+        deploy.run_script = off
+        with self.assertRaises(KeyboardInterrupt):
+            self.tick()
+        self.assertTrue(os.path.exists(f"{self.d}/dest/compose.yaml"))
+        d = self.tick()
+        self.assertEqual((d["failed_step"], d["partial"]), ("중단", [b]))
+        deploy.run_script = orig
+        e = self.commit({"docker-compose.yml": "a", "a.txt": "1"}, rm=("compose.yaml",))
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"], d.get("partial")), ("succeeded", e, None))
+        self.assertFalse(os.path.exists(f"{self.d}/dest/compose.yaml"))
+        self.assertTrue(os.path.exists(f"{self.d}/dest/docker-compose.yml"))
+
+    def test_log_masks_values_with_comments(self):
+        with open(f"{self.d}/dest/.env", "w") as f:
+            f.write("A=supersecret123  # prod\nB=\"another secret\" # x\nC='it#s-a-secret'\nD=pass#word-9\n")
+        got = deploy.env_secrets(f"{self.d}/dest")
+        for v in ("supersecret123", "another secret", "it#s-a-secret", "pass#word-9"):
+            self.assertIn(v, got)
+
     def test_parallel_stacks_run_together(self):
         """[deploy] parallel = 2: 두 스택의 배포가 함께 돈다. 서로 상대가 시작한 것을 봐야 끝나는 절차로 확인한다."""
         a, b = self.two_stacks()

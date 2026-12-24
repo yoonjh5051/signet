@@ -156,6 +156,13 @@ class SetupTest(unittest.TestCase):
                          ("me/blog", "main", dd, "observe", "compose", [".env"], "https://blog.example.com", "ci.yml"))
         self.assertEqual(os.stat(f"{dd}/.env").st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(dd).st_mode & 0o777, 0o755)
+        if os.name != "nt":                                  # umask 가 077 이어도 감시 부품(signet 계정)이 읽을 수 있어야 한다
+            old = os.umask(0o077)
+            try:
+                setup.add_stack(["tight", "me/tight"])
+            finally:
+                os.umask(old)
+            self.assertEqual(os.stat(f"{c.STACKS_D}/tight.toml").st_mode & 0o777, 0o644)
         self.assertTrue(os.path.exists(f"{c.ETC}/watch/me__blog_ed25519"))
         self.assertIn("ssh-ed25519 ", out)
         self.assertIn("settings/keys/new", out)
@@ -211,6 +218,16 @@ class SetupTest(unittest.TestCase):
         got = policy.violations(conf, "/srv/app", empty)
         self.assertEqual(len(got), 4)
         self.assertEqual(policy.violations(conf, "/srv/app", policy.read_allow({"allow": policy.suggest(got)})), [])
+
+    def test_waking_units_are_not_rate_limited(self):
+        """.path 가 깨우는 서비스가 systemd 의 시작 한도(10초에 5번)에 걸리면 .path 까지 멈춰 요청이 쌓이기만 한다."""
+        d = os.path.join(os.path.dirname(__file__), "..", "systemd")
+        woken = [fn[:-5] for fn in os.listdir(d) if fn.endswith(".path")]
+        self.assertEqual(len(woken), 3)
+        for u in woken:
+            with open(f"{d}/{u}.service", encoding="utf-8") as f:
+                head = f.read().split("[Service]")[0]
+            self.assertIn("\nStartLimitIntervalSec=0\n", head, u)
 
     def test_units_only_name_paths_that_exist(self):
         """유닛이 반드시 있어야 하는 경로(앞에 - 없음)로 없앤 폴더를 적어 두면 부품이 뜨지 못한다."""

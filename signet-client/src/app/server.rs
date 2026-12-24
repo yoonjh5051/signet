@@ -6,7 +6,7 @@ use signet::util::{self, now_unix};
 use crate::tray::Level;
 use crate::win;
 
-use super::{auth_issue, shifted_row, Alert, App, AuthIssue, Conn, EnrollPhase, ScrollId, View, WinKind};
+use super::{auth_issue, declined_event, shifted_row, Alert, App, AuthIssue, Conn, EnrollPhase, ScrollId, View, WinKind};
 
 impl App {
     // ── 서버 ──
@@ -131,6 +131,14 @@ impl App {
         self.state.save();
     }
 
+    /// 이 PC 의 키 등록 요청이 거부됐다고 알린다. 관리자가 거부했을 수도, 서버가 받지 않았을 수도 있다(0.15.7).
+    pub(super) fn enroll_declined(&mut self) {
+        if let Some(ob) = self.onboard.as_mut().filter(|o| matches!(o.phase, EnrollPhase::Waiting | EnrollPhase::Pending | EnrollPhase::Done { visible: false })) {
+            ob.error = Some("요청이 거부되었습니다. 필요하면 다시 등록하세요.".into());
+        }
+        self.tray.notify("요청이 거부되었습니다", "이 PC의 서명 키 등록 요청을 관리자나 서버가 거부했습니다.", Level::Warning);
+    }
+
     fn raise_alert(&mut self, a: Alert) {
         self.alerts.push(a);
         if let Some(h) = self.hwnd(WinKind::Alert) {
@@ -155,14 +163,13 @@ impl App {
         self.follow_new_rows(View::Events, self.state.events.len(), events.len());
         self.state.push_events(&events);
         self.state.save();
-        // 이 PC 의 키 요청이 거부됐으면 승인 대기를 멈춘다 (서버 0.11).
-        let my_fp = self.key.as_ref().map(|k| k.fingerprint.clone());
-        let declined_mine = |e: &Event| e.kind == "signer_declined" && my_fp.is_some() && e.extra_str("fingerprint") == my_fp.as_deref();
-        if events.iter().any(declined_mine) {
+        // 이 PC 의 키 요청이 거부됐으면 승인 대기를 멈춘다 (서버 0.11). 키가 이미 허용돼 있으면 지난 요청의 일이다.
+        let mine = declined_event(&events, self.key.as_ref().map(|k| k.fingerprint.as_str())).filter(|_| self.key_registered() != Some(true));
+        if mine.is_some() {
             self.net.awaiting_approval.store(false, std::sync::atomic::Ordering::SeqCst);
-            self.declined = true;
-            if let Some(ob) = self.onboard.as_mut().filter(|o| o.phase == EnrollPhase::Pending) {
-                ob.error = Some("요청이 거부되었습니다. 필요하면 다시 등록하세요.".into());
+            if !self.declined {
+                self.declined = true;
+                self.enroll_declined();
             }
         }
         if backlog && events.len() > 3 {
@@ -178,10 +185,9 @@ impl App {
                 self.tray.notify(&format!("꺼져 있는 동안 알림 {}건", events.len()), &text, level);
             }
         } else {
-            for e in &events {
-                if declined_mine(e) {
-                    self.tray.notify("요청이 거부되었습니다", "이 PC의 서명 키 등록 요청을 관리자가 거부했습니다.", Level::Warning);
-                    continue;
+            for (i, e) in events.iter().enumerate() {
+                if mine == Some(i) {
+                    continue; // 위에서 알렸다
                 }
                 match e.severity {
                     // 긴급은 닫을 때까지 떠 있는 앱의 알림 창으로 알린다 (Windows 알림은 띄우지 않는다: 중복).
@@ -224,6 +230,18 @@ mod tests {
         assert_eq!(shifted_row(Some(99), 10, 1, true), Some(10), "목록보다 큰 번호는 마지막 줄로 본다");
         assert_eq!(shifted_row(None, 0, 4, true), None, "비어 있던 목록이면 가장 최근 것");
         assert_eq!(shifted_row(Some(2), 10, 1, false), None, "보고 있지 않았으면 다음에 가장 최근 것부터");
+    }
+
+    /// 거부된 뒤에 다시 요청해 승인받은 키: 지난 거부 사건을 뒤늦게 받아도 거부된 것으로 보지 않는다.
+    #[test]
+    fn old_declines_do_not_count() {
+        let ev = |kind: &str, fp: &str| -> Event { serde_json::from_value(serde_json::json!({ "id": "000001", "type": kind, "fingerprint": fp })).unwrap() };
+        let (no, yes) = (|fp| ev("signer_declined", fp), |fp| ev("signer_added", fp));
+        assert_eq!(declined_event(&[yes("SHA256:b"), no("SHA256:a")], Some("SHA256:a")), Some(1));
+        assert_eq!(declined_event(&[no("SHA256:a"), yes("SHA256:a")], Some("SHA256:a")), None);
+        assert_eq!(declined_event(&[no("SHA256:a"), yes("SHA256:b")], Some("SHA256:a")), Some(0), "다른 키의 등록은 상관없다");
+        assert_eq!(declined_event(&[no("SHA256:a")], Some("SHA256:b")), None);
+        assert_eq!(declined_event(&[no("SHA256:a")], None), None);
     }
 
     #[test]

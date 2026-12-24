@@ -30,6 +30,7 @@ class EnrollTest(unittest.TestCase):
         t, k = open(f"{d}/k.pub").read().split()[:2]
         self.req = {"principal": "pc1", "key_type": t, "key": k, "token_sha256": "a" * 64,
                     "ip": "1.2.3.4", "otp": True}
+        self.fp = enroll.fingerprint(t, k)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -53,7 +54,7 @@ class EnrollTest(unittest.TestCase):
     def test_add_then_renew(self):
         """이미 허용된 키로 토큰을 다시 받으려면 그 키로 서명한 승인이 있어야 하고, 이름도 그 키의 것이어야 한다."""
         self.first()
-        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + " pc1 boss\n")
+        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + f" pc1 boss {self.fp}\n")
         fp = enroll.fingerprint(self.req["key_type"], self.req["key"])
         with self.assertRaises(ValueError):                               # 공개 키만으로는 받지 못한다
             enroll.apply(dict(self.req, token_sha256="b" * 64))
@@ -62,7 +63,7 @@ class EnrollTest(unittest.TestCase):
             enroll.apply(dict(self.req, token_sha256="b" * 64, approval=self.sign("token_renew", fp, "k2")))
         with self.assertRaises(ValueError):                               # 남의 이름으로도
             enroll.apply(dict(self.req, principal="pc9", token_sha256="b" * 64, approval=self.sign("token_renew", fp)))
-        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + " pc1 boss\n")
+        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + f" pc1 boss {self.fp}\n")
         enroll.apply(dict(self.req, token_sha256="b" * 64, approval=self.sign("token_renew", fp)))
         self.assertEqual(open(enroll.ALLOWED).read().count(self.req["key"]), 1)
         self.assertEqual(open(enroll.TOKENS).read(), "b" * 64 + " pc1\n")
@@ -142,7 +143,7 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(open(enroll.TOKENS).read(), "d" * 64 + " pc1\n")  # 승인 전에는 그대로다
         out = enroll.approve("pc1")
         self.assertIn("기존 기기는 조회 토큰이 바뀌어", out)
-        self.assertEqual(open(enroll.TOKENS).read(), self.req["token_sha256"] + " pc1 alice\n")
+        self.assertEqual(open(enroll.TOKENS).read(), self.req["token_sha256"] + f" pc1 alice {self.fp}\n")
         ev = [json.loads(l) for l in open(c.EVENTS)]
         self.assertEqual((ev[-1]["type"], ev[-1].get("replaced")), ("signer_added", True))
 
@@ -204,7 +205,7 @@ class EnrollTest(unittest.TestCase):
         enroll.apply(dict(self.req, key=k2, token_sha256="b" * 64, account="boss"))       # 같은 이름, 다른 키
         self.assertNotIn(k2, open(enroll.ALLOWED).read())
         self.assertEqual([p["principal"] for p in enroll.pending()], ["pc1"])
-        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + " pc1 boss\n")
+        self.assertEqual(open(enroll.TOKENS).read(), "a" * 64 + f" pc1 boss {self.fp}\n")
 
     def test_removed_account_loses_device_tokens(self):
         open(enroll.TOKENS, "w").write("a" * 64 + " pc1 dan\n" + "b" * 64 + " pc2 amy\n" + "c" * 64 + " pc3\n")
@@ -252,6 +253,58 @@ class EnrollTest(unittest.TestCase):
         enroll.remove_signer("pc2")
         with self.assertRaises(ValueError):                               # 폐기한 키는 다시 넣지 못한다
             enroll.add_signer("pc2", line)
+
+    def test_same_name_keys_are_removed_one_by_one(self):
+        """PC 를 바꿔 이름이 같은 키가 둘이 됐을 때, 하나를 빼면서 다른 것까지 폐기하지 않는다(폐기는 되돌릴 수 없다)."""
+        self.first()
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)
+        k2 = open(f"{self.d}/k2.pub").read().split()[1]
+        fp2 = enroll.fingerprint("ssh-ed25519", k2)
+        new = dict(self.req, key=k2, token_sha256="b" * 64, account="boss")
+        enroll.apply(new)
+        run = lambda **q: enroll.manage(dict({"op": "signer_remove", "account": "boss", "otp": True}, **q))   # noqa: E731
+        with self.assertRaisesRegex(ValueError, "이름이 아닙니다"):
+            run(name="pc9", fingerprint=self.fp)
+        # 옛 키를 먼저 빼도 같은 이름으로 기다리는 새 키의 요청은 남는다
+        saved = [open(p).read() for p in (enroll.ALLOWED, enroll.TOKENS)]
+        run(name="pc1", fingerprint=self.fp)
+        self.assertEqual([p["fingerprint"] for p in enroll.pending()], [fp2])
+        for p, text in zip((enroll.ALLOWED, enroll.TOKENS, enroll.REVOKED), saved + [""]):
+            open(p, "w").write(text)
+        enroll.approve("pc1")                                             # 이제 둘 다 허용된다. 토큰은 새 PC 의 것이다
+        both = open(enroll.ALLOWED).read()
+        for ask in (lambda: run(name="pc1"), lambda: enroll.remove_signer("pc1")):     # 이름만으로는 고르지 않는다
+            with self.assertRaisesRegex(ValueError, "지문으로 골라"):
+                ask()
+        self.assertEqual(open(enroll.ALLOWED).read(), both)
+        run(name="pc1", fingerprint=self.fp)
+        self.assertNotIn(self.req["key"], open(enroll.ALLOWED).read())
+        self.assertIn(k2, open(enroll.ALLOWED).read())
+        self.assertNotIn(k2, open(enroll.REVOKED).read())
+        self.assertEqual(open(enroll.TOKENS).read(), "b" * 64 + f" pc1 boss {fp2}\n")
+        # 새 키를 빼면 옛 키가 남아 있어도 새 PC 의 토큰은 없앤다. 지문이 적히지 않은 옛 줄은 마지막 키의 것으로 본다
+        for line in (f" pc1 boss {fp2}\n", " pc1 boss\n"):
+            open(enroll.ALLOWED, "w").write(both), open(enroll.TOKENS, "w").write("b" * 64 + line)
+            enroll.remove_signer(fp2)
+            self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
+            self.assertEqual(open(enroll.TOKENS).read(), "")
+
+    def test_refused_enrolment_does_not_wait_for_approval(self):
+        """창구가 토큰을 내준 뒤에 거부한 등록: 그 PC 가 승인을 마냥 기다리지 않게 거부한 토큰으로 적는다."""
+        old = enroll.ENROLL
+        self.addCleanup(setattr, enroll, "ENROLL", old)
+        enroll.ENROLL = f"{self.d}/enroll"
+        os.makedirs(enroll.ENROLL)
+        self.first()
+        enroll.remove_signer("pc1")
+        c.write_json(f"{enroll.ENROLL}/r.json", dict(self.req, token_sha256="e" * 64, account="boss"))
+        self.assertEqual(enroll.main(), 1)
+        self.assertEqual(list(json.load(open(enroll.waiting_path()))["declined"]), ["e" * 64])
+        ev = [json.loads(l) for l in open(c.EVENTS)][-1]
+        self.assertEqual((ev["type"], ev["principal"], ev["account"]), ("signer_rejected", "pc1", "boss"))
+        os.makedirs(f"{enroll.ENROLL}/x.json/y")                          # 남으면 systemd 가 이 부품을 끝없이 깨운다
+        enroll.main()
+        self.assertEqual(os.listdir(enroll.ENROLL), [])
 
     def test_remove_and_revoke(self):
         self.first()

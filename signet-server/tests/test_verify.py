@@ -52,6 +52,27 @@ class VerifyTest(unittest.TestCase):
     def tip(self):
         return (c.read_json(f"{c.STATE}/stacks/web.json", {}) or {}).get("tip")
 
+    def test_leftovers_do_not_wake_the_part_forever(self):
+        """받는 사이에 제외한 스택의 표시도 치운다. 남으면 systemd 가 이 부품을 끝없이 깨우다 모든 스택의 검증을 멈춘다."""
+        a = self.commit()
+        self.hand()
+        c.write_json(f"{c.PENDING}/gone.json", {"stack": "gone", "tip": a})
+        open(f"{c.PENDING}/gone.bundle", "w").close()
+        os.makedirs(f"{c.PENDING}/odd.json/x")
+        self.assertEqual(self.run_verify(), (0, ""))                  # 남은 것이 없는지는 run_verify 가 본다
+        self.assertEqual(self.tip(), a)
+
+    def test_unreadable_config_waits_before_the_next_round(self):
+        """표시가 남아 있어 끝나자마자 다시 깨어난다. 설정을 고칠 때까지 쉬어 가며 돈다."""
+        def broken():
+            raise ValueError("projects.toml")
+        c.load_config, slept, orig = broken, [], verify.time.sleep
+        self.addCleanup(setattr, verify.time, "sleep", orig)
+        verify.time.sleep = slept.append
+        with self.assertRaises(ValueError):
+            verify.main()
+        self.assertEqual(slept, [10])
+
     def test_tip_comes_from_git(self):
         """끝 커밋은 넘겨받은 json 이 아니라 묶음에서 git 이 읽은 값이다."""
         a = self.commit()

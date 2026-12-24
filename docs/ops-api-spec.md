@@ -103,7 +103,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `stacks[].deploying` | bool | 지금 배포 중 |
 | `stacks[].waiting_ci` | 문자열/null | CI 를 기다리는 중이면 그 상태(`pending`/`none`/`unknown`) |
 | `stacks[].history_blocked` | 객체 또는 없음 | (v0.14) 끝 커밋이 배포본에서 이어지지 않아 거부된 상태(강제 푸시 등). `{"commit": 끝 커밋, "deployed": 배포본}`, 이어 받기 승인을 받았으면 `"accepted_by": 서명한 키의 이름` 이 붙는다. 그런 상태가 아니면 키가 없다. 6.15 |
-| `stacks[].watch_error` | 객체 또는 없음 | (0.15.6) 서버가 이 스택의 새 커밋을 10분 넘게 받지 못하고 있다. `{"since": 처음 실패한 시각, "reason": 까닭}`. 그동안 `github_tip`·`in_sync`·`state` 는 마지막으로 받은 때의 것이므로 "최신" 으로 보이지 않게 한다. 정상이면 키가 없다. 아직 한 번도 읽지 못한 원격 추가 스택에는 붙지 않는다(`state` 가 `waiting_repo`) |
+| `stacks[].watch_error` | 객체 또는 없음 | (0.15.6) 서버가 이 스택의 새 커밋을 10분 넘게 받지 못하고 있다. `{"since": 처음 실패한 시각, "reason": 까닭}`. 그동안 `github_tip`·`in_sync`·`state` 는 마지막으로 받은 때의 것이므로 "최신" 으로 보이지 않게 한다. 정상이면 키가 없다. 아직 한 번도 읽지 못한 원격 추가 스택에는 붙지 않는다(`state` 가 `waiting_repo`). 감시 부품이 서버 설정을 읽지 못하면 모든 스택에 같은 까닭이 붙는다(0.15.7) |
 | `github` | 객체/null | 서버의 GitHub 토큰 상태 `{token, since}`. `token` 은 `ok` / `rejected`(만료·폐기) / `invalid`(파일 내용이 토큰이 아님). 토큰을 두지 않았거나 아직 써 본 적이 없으면 `null`. 없는 필드로 와도(옛 서버) `null` 로 본다 |
 | `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
 | `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
@@ -275,7 +275,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `account_removed` | warning | `account` | 계정 삭제 |
 | `account_rejected` | warning | | 관리 화면이 넘긴 계정 요청을 서버가 거부함 (v0.13 에서 그 길이 없어져 더 나오지 않는다) |
 | `signer_token_renewed` | warning | `principal`, `fingerprint`, `ip` | 이미 등록된 키로 조회 토큰 재발급 |
-| `signer_rejected` | warning | — | 등록 요청이 서버 검사에서 거부됨 |
+| `signer_rejected` | warning | `principal`, `account`(0.15.7, 알 때만) | 등록 요청이 서버 검사에서 거부됨. 그 등록의 토큰은 `401 signer_declined` 다(0.15.7) |
 | `gh_token_rejected` | warning | — | GitHub 이 서버의 토큰을 거부함(만료·폐기) 또는 토큰 파일 형식 오류. 상태가 바뀔 때 한 번 |
 | `gh_token_ok` | info | — | 거부되던 토큰이 다시 통함 |
 | `requests_flood` | critical | — | 거부된 요청이 10분에 30건을 넘음. 창구가 알린 로그인·OTP 실패(`login_failed`·`otp_failed`)도 같은 30건에 센다. 그 뒤로 그 10분 동안의 거부와 `login_failed`·`otp_failed` 는 사건으로 남기지 않는다 (v0.13) |
@@ -320,13 +320,14 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 코드 | 본문 | 앱이 할 일 |
 |---|---|---|
 | 202 | `{"status": "accepted", "principal": "dev-pc", "fingerprint": "SHA256:…", "token": "sgt_…"}` | 토큰을 자격 증명 관리자에 저장. 등록은 몇 초 안에 반영된다 → `GET /signers` 에 지문이 보일 때까지 2초 간격으로 최대 30초 확인 |
-| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다(v0.13 부터 이 서버의 첫 키가 아니면 늘 그렇다. 첫 키는 6.14 의 "첫 키": 허용된 키·대기 중인 키·폐기한 키가 하나도 없는 서버에서 `admin` 계정이 보낸 키. 지금 창구의 이 예고는 대기 중인 키를 보지 않는다. 허용된 키 없이 다른 키만 대기 중인 서버에서는 `approval` 이 빠진 응답이 와도 실제로는 승인을 기다린다). 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
+| 202 | 위와 같고 `"approval": "pending"` 이 더 있다 | 새 키가 서버의 승인을 기다린다(v0.13 부터 이 서버의 첫 키가 아니면 늘 그렇다. 첫 키는 6.14 의 "첫 키": 허용된 키·대기 중인 키·폐기한 키가 하나도 없는 서버에서 `admin` 계정이 보낸 키.). 토큰은 저장하되 승인 전에는 조회가 `401` 이다. "관리자의 승인을 기다립니다" 를 안내하고, 30초마다 조회를 다시 해 본다 |
 | 202 | 위와 같고 `"replaces": true` 가 더 있다(v0.11) | 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀌어 그 기기는 다시 등록해야 한다. 앱은 등록 결과 화면에 이를 알린다(다른 이름으로 다시 등록하면 피할 수 있다) |
 | 401 | `{"error": "otp_required"}` | OTP 입력 칸을 띄우고 `otp` 를 넣어 다시 보낸다 (틀린 시도로 세지 않는다) |
 | 401 | `{"error": "otp_invalid"}` | 코드가 틀렸거나 이미 쓴 코드. **다음 코드가 뜰 때까지 기다렸다가** 다시 |
 | 401 | `{"error": "invalid_credentials"}` | 아이디·비밀번호 다시 입력 |
 | 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
 | 400 | `{"error": "key_name", "name": "dev-pc"}` (0.15.6) | 이 키는 서버에 다른 이름으로 허용돼 있다. `name` 이 그 이름이다. 그 이름으로 다시 보낸다. 토큰은 만들어지지 않았다 |
+| 400 | `{"error": "key_revoked"}` (0.15.7) | 서버에서 폐기한 키다. 다시 등록할 수 없다. 새 키를 만들어 등록한다. 토큰은 만들어지지 않았다 |
 | 400 | `{"error": "signature_required"}` (v0.13) | 이미 허용된 키인데 `approval` 이 없다. 그 키로 `token_renew` 에 서명해 다시 보낸다 |
 | 403 | `{"error": "forbidden"}` | `viewer` 계정. 서명 키는 `deployer` 이상만 등록한다 |
 | 403 | `{"error": "otp_setup_required"}` | OTP 를 확인하지 않은 요청인데 그 계정에 OTP 가 필요하다(`admin` 계정, 또는 OTP 필수인 서버). 앱에서 OTP 를 켠 뒤 코드를 넣어 다시 보낸다(6.14) |
@@ -602,7 +603,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
   - `POST /manage/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. **`owner_add` 는 `approval` 필요.** 토큰 형식이 아니면 `400 invalid_token`, 소유자 이름이 아니면 `400 invalid_name`.
   - `POST /manage/settings` `{"key": "require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.** `signer_approval` 은 `true` 면 `200 {"status": "ok"}`(바뀌는 것 없음), `false` 면 `400 fixed`(v0.13).
   - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
-  - `POST /manage/signers/remove` `{"name"}`
+  - `POST /manage/signers/remove` `{"name", "fingerprint"?}`. `fingerprint`(0.15.7)는 뺄 키의 지문이다. 이름이 같은 키가 둘일 수 있으니 보낸다. 지문의 키가 그 이름이 아니면 `admin_rejected` 다. 없으면 이름으로 고르고, 그 이름의 키가 둘 이상이면 아무것도 빼지 않고 `admin_rejected` 다. 형식이 틀리면 `400 bad_request`. 옛 서버는 `fingerprint` 를 보지 않는다
 - OTP 필수인 서버에서, 그리고 `admin` 계정은 늘(v0.13), OTP 없이 로그인한 세션은 `/manage/otp`·`/manage/password`·`GET /manage/me` 만 되고 나머지는 `403 otp_setup_required` 다. 그런 계정의 `POST /session` 은 이 세션을 내주며 응답에 `"otp_setup_required": true` 를 붙인다(6.1). 앱은 그때 내 계정 탭만 열어 OTP 를 켜게 한다.
 
 **서명한 승인(`approval`)**: 믿는 범위를 넓히거나 무언가를 내주는 일에 붙인다. 계정과 OTP 만으로는 되지 않는다.
@@ -762,6 +763,9 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 사건 `admin_rejected`·`stack_rejected`·`approval_rejected` 에 요청한 계정 `account` 가 붙는다(0.15.3). 앱은 이것과 `stack` 으로 다른 사람의 요청이 거부된 것을 가려낸다. 없으면(옛 서버) 가려내지 않는다.
 - 계정을 지우면 그 계정이 보낸 승인 대기 중인 키 등록 요청도 버린다(0.15.4). 요청마다 `signer_declined` 사건이 나고, 그 토큰의 `401` 은 `signer_declined` 다.
 - 새 커밋을 받지 못하는 스택에 `/status` 의 `stacks[].watch_error` 가 붙고, 사건 `watch_failed`·`watch_recovered` 가 난다(0.15.6). 받는 역할은 배포 사건과 같다.
+- 폐기한 키로 등록하면 `POST /signers` 가 `400 key_revoked` 로 답한다(0.15.7). 전에는 `202` 로 받고 뒤에서 버렸다. 서버 검사에서 거부된 다른 등록의 토큰도 `401 signer_declined` 를 받는다. `signer_rejected` 에 `principal`·`account` 가 붙는다.
+- `POST /manage/signers/remove` 가 `fingerprint` 를 받는다(0.15.7). 이름만 보내면 그 이름의 키가 하나일 때만 뺀다. 전에는 이름이 같은 키를 모두 폐기했다.
+- 저장소 범위를 정한 계정에도 `stack_added`·`stack_removed` 가 온다(0.15.7). 사건의 `repo` 가 범위 안일 때다.
 - 이미 허용된 키를 다른 이름으로 등록하면 `POST /signers` 가 `400 key_name` 으로 답한다(0.15.6). 전에는 `202` 로 받고 뒤에서 버렸다. `POST /signers/check` 는 `key_name` 을 준다.
 - 사건 `signer_added`(승인)·`signer_removed`·`signer_declined` 에 앱에서 그 일을 한 계정 `account` 가 붙는다(0.15.6).
 - 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 저장소 범위를 정한 계정에도 온다(0.15.6). `admin` 이 아닌 계정에 가는 사건은 `ip` 필드뿐 아니라 `detail` 에도 요청한 주소가 없다.

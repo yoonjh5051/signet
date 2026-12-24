@@ -72,6 +72,8 @@ class Fake(BaseHTTPRequestHandler):
         if not self.path.startswith("/ops/v1/"):
             return self.reply(404, {"error": "not_found"})
         path = self.path[len("/ops/v1"):]
+        if s.get("down"):                           # 등록은 받았는데 그 뒤로 닿지 않는다
+            return self.reply(502, {})
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             return self.reply(401, {"error": s.get("token_error", "unauthorized")})
         if path == "/status":
@@ -165,6 +167,8 @@ class Fake(BaseHTTPRequestHandler):
                 return
             if not cli.KEY_RE.match(b.get("public_key") or ""):
                 return self.reply(400, {"error": "invalid_key"})
+            if s.get("revoked"):
+                return self.reply(400, {"error": "key_revoked"})
             if s.get("refuse"):                     # 받았다고 답하지만 root 부품이 거부하는 요청(이름이나 승인의 기한이 틀렸다)
                 return self.reply(202, {"status": "accepted", "principal": b["name"], "fingerprint": "SHA256:abc", "token": "sgt_" + "n" * 43})
             s["signers"] = {"signers": [{"principal": b["name"], "key_type": "ssh-ed25519", "fingerprint": "SHA256:abc", "comment": ""}]}
@@ -469,7 +473,30 @@ class CliTest(unittest.TestCase):
         code, _, err = self.run_cli("enroll", self.base, "--name", "new-pc", "--key", pub, "--user", "alice")
         self.assertEqual(code, 1)
         self.assertIn("그대로 두었습니다", err)
-        self.assertEqual(read(self.cfg), before)
+        self.assertEqual({k: v for k, v in json.loads(read(self.cfg)).items() if k != "next"}, json.loads(before))
+        self.assertEqual(json.loads(read(self.cfg))["next"]["token"], "sgt_" + "n" * 43)     # 늦게 반영될 수도 있다
+        self.assertEqual(self.run_cli("status")[0], 0)
+        self.assertEqual(json.loads(read(self.cfg))["token"], TOKEN)
+        # 거부됐다고 알려 주면(0.15.7) 새 토큰은 버린다
+        write(self.cfg, before)
+        self.state["token_error"], self.secrets = "signer_declined", [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "new-pc", "--key", pub, "--user", "alice")
+        self.assertEqual((code, json.loads(read(self.cfg))), (1, json.loads(before)))
+        self.assertIn("거부했습니다", err)
+        self.state.pop("token_error")
+        # 받아 놓고 확인하기 전에 끊기면 새 토큰을 따로 적어 두고, 쓰던 것이 통하지 않을 때 그것으로 바꾼다
+        self.state.update(refuse=False, down=True)
+        cli.save_config(dict(json.loads(before), token="sgt_" + "o" * 43))
+        self.secrets = [PW]
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", pub, "--user", "alice")
+        self.assertEqual(code, 1)
+        self.assertIn("따로 적어 두었으니", err)
+        cfg = json.loads(read(self.cfg))
+        self.assertEqual((cfg["token"], cfg["next"]["token"]), ("sgt_" + "o" * 43, TOKEN))
+        self.state["down"] = False
+        self.assertEqual(self.run_cli("status")[0], 0)
+        cfg = json.loads(read(self.cfg))
+        self.assertEqual((cfg["token"], cfg.get("next")), (TOKEN, None))
         # OTP 를 오래 묻는 사이에 기한이 지나면 다시 서명한다
         self.state.update(refuse=False, otp="123456")
         now = [cli.time.monotonic()]
@@ -492,6 +519,11 @@ class CliTest(unittest.TestCase):
         code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
         self.assertEqual(code, 1)
         self.assertIn("비밀번호", err)
+        before = read(self.cfg)
+        self.state["revoked"], self.secrets = True, [PW]                 # 폐기한 키: 통하지 않을 토큰을 적지 않는다
+        code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
+        self.assertEqual((code, read(self.cfg)), (1, before))
+        self.assertIn("폐기한 키", err)
         # 비밀 키 파일은 열지 않는다. 다른 종류의 키도 보내지 않는다
         before = len(self.state["seen"])
         priv = self.pub[:-4]
