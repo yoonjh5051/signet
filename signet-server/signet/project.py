@@ -24,7 +24,7 @@ import shlex
 import tomllib
 
 FILE = "signet.config.toml"
-SVC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+SVC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 CTRL_RE = re.compile(r"[\x00-\x1f]")
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 # 서버에만 두는 compose 파일. 저장소에 같은 이름이 있어도 덮어쓰지 않는다

@@ -135,6 +135,10 @@ class CollectTest(unittest.TestCase):
             for bad in (None, (255, "", "Failed to access socket")):
                 out["sshd"] = bad
                 self.assertEqual(collect.banned(["1.1.1.1"]), ["1.1.1.1"])
+            # 오래 묻지 못하면(fail2ban 을 껐다) 이미 풀렸을 주소를 계속 보여 주지 않는다. 마지막으로 안 목록은 남는다
+            with mock.patch.object(c.time, "time", lambda at=c.time.time(): at + collect.BAN_KEEP + 1):
+                self.assertEqual(collect.banned(["1.1.1.1"]), [])
+            self.assertEqual(c.cache_get("banned", 0), (["1.1.1.1", "2.2.2.2"], False))
             out["sshd"] = (0, "Banned IP list:\t\n", "")
             self.assertEqual(collect.banned(["1.1.1.1"]), [])
             out["sshd"] = (127, "", "not found")                         # fail2ban 을 쓰지 않는 서버

@@ -39,19 +39,19 @@ FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
 FAIL_KEYS = 4096      # 틀린 시도를 세는 주소의 한도(넘으면 오래된 것부터 비운다)
 REFRESH_GAP = 60      # 저장소 목록 새로 받기를 root 부품에 부탁하는 최소 간격(초)
 _last_refresh = [0.0]
-KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})$")
-SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
-STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
-BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
-SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})$")
+KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})\Z")
+SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
+STACK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
+REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}\Z")
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
+SESSION_RE = re.compile(r"^Bearer (sgs_[A-Za-z0-9_-]{20,100})\Z")
 # ── 기본 웹 페이지([ops] web = true 일 때만). 꺼져 있으면 아래 경로는 전부 404 다 ──
 WEB = {"on": False, "ttl": 3600, "require_otp": False}
 ADMIN = {"on": True}             # [ops] remote_admin: 앱의 관리 요청(계정·GitHub·키·설정)을 받는가
 DEV_COOKIE = "__Secure-signet_dev"       # "이 브라우저에서 OTP 요구 안 함" 표
 DEV_DAYS = 30
 #    # admin: 웹 화면에서 관리(계정·GitHub·스택·키)를 받는가
-GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}$")
+GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}\Z")
 def require_otp():
     """서버 전체가 OTP 필수인가. 앱에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp(시작할 때 읽은 값).
     root 부품(enroll.authorize)도 같은 함수(accounts.require_otp)로 본다."""
@@ -67,8 +67,8 @@ def otp_due(role):
 SETUP_GET = ("/web/me",)
 
 _otp_setup = {}        # 계정 → (만료 시각, 아직 저장하지 않은 OTP 키, 확인 시도 수). 메모리에만 둔다
-FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
-OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
+OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\Z")
 ROLLBACK = {"on": False}        # [ops] remote_rollback
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 UI = "/ops/ui"
@@ -341,7 +341,7 @@ def read_json(name):
 
 def read_log(did, keep=60000):
     """배포 기록의 끝부분. 이름은 deploys.jsonl 에 있는 id 만 받는다."""
-    if not re.match(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}$", did):
+    if not re.match(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}\Z", did):
         return None
     try:
         with open(f"{STATE}/deploy-logs/{did}.log", "rb") as f:
@@ -403,6 +403,28 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def end_headers(self):
+        # 끊을 연결이면 그렇게 알린다. 앞의 프록시가 그 연결에 다음 요청을 싣지 않게
+        if self.close_connection and not any(h.lower().startswith(b"connection:") for h in getattr(self, "_headers_buffer", ())):
+            self.send_header("Connection", "close")
+        super().end_headers()
+
+    def parse_request(self):
+        """본문의 길이를 하나로 읽을 수 없는 요청은 받지 않고, 본문을 읽지 않을 요청은 답한 뒤 연결을 끊는다.
+
+        남은 본문을 다음 요청으로 읽으면, 프록시가 본 적 없는 요청이 프록시가 적은 것처럼 들어온다(주소까지 지어낼 수 있다).
+        """
+        if not super().parse_request():
+            return False
+        size = self.headers.get_all("Content-Length") or []
+        if (self.headers.get_all("Transfer-Encoding") or self.headers.defects or len(size) > 1
+                or any(not re.fullmatch(r"[0-9]{1,10}", x.strip(" \t")) for x in size)):
+            self.send_error(400)
+            return False
+        if self.command != "POST" and size and int(size[0]):
+            self.close_connection = True
+        return True
 
     # ── 웹 세션 ──
 
@@ -822,6 +844,9 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 return self.send(400, {"error": "invalid_key"})
             fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+            if owner is None and any(x.get("fingerprint") == fp and (x.get("principal"), x.get("account")) != (text("name"), got[0])
+                                     for x in (read_json("signers.json") or {}).get("pending", []) if isinstance(x, dict)):
+                return self.send(400, {"error": "key_pending"})       # root 부품이 받지 않는다(기다리는 이름을 바꾸는 요청)
             token = "sgt_" + secrets.token_urlsafe(32)
             try:
                 drop({"principal": text("name"), "key_type": m.group(1), "key": m.group(2),

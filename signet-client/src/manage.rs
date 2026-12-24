@@ -232,14 +232,16 @@ pub enum ApproveFor {
     Manage { login: u64, op: Op, body: Value },
     /// 이미 허용된 이 키로 조회 토큰을 다시 받는다 (등록 화면, `token_renew`).
     Renew,
-    /// 스택 요청 창의 이력 이어 받기 (`history_accept`). 창이 대상과 세션을 들고 있다.
-    Stack,
+    /// 스택 요청 창의 이력 이어 받기 (`history_accept`). 세션은 창이 들고 있다. 그 스택과 커밋의 창에만 붙인다.
+    Stack { name: String, commit: String },
 }
 
 /// 서명한 승인을 기다리는 요청. 서명 창이 이것을 들고 있다.
 pub struct ApproveJob {
     pub purpose: ApproveFor,
     pub payload: String,
+    /// 승인을 만든 때. 기한은 여기서부터 센다.
+    pub issued: i64,
     /// 서명 창에 적는 말: 무엇을, 무엇에, 어느 서버에.
     pub what: String,
     pub target: String,
@@ -247,12 +249,17 @@ pub struct ApproveJob {
 }
 
 impl ApproveJob {
+    /// 서명 창을 오래 띄워 두어 보내도 서버가 기한으로 거부할 승인인가. 가는 시간을 빼고 센다.
+    fn too_late(&self, now: i64) -> bool {
+        now - self.issued >= APPROVE_TTL_SECS - 30
+    }
+
     /// 오류 알림 앞에 붙이는 이름.
     pub fn label(&self) -> String {
         match &self.purpose {
             ApproveFor::Manage { op, .. } => op.label(),
             ApproveFor::Renew => "토큰 다시 받기".into(),
-            ApproveFor::Stack => "이력 이어 받기".into(),
+            ApproveFor::Stack { .. } => "이력 이어 받기".into(),
         }
     }
 
@@ -261,7 +268,7 @@ impl ApproveJob {
         match self.purpose {
             ApproveFor::Manage { .. } => "관리 요청을 승인합니다",
             ApproveFor::Renew => "이 키로 토큰을 다시 받습니다",
-            ApproveFor::Stack => "바뀐 이력을 이어 받습니다",
+            ApproveFor::Stack { .. } => "바뀐 이력을 이어 받습니다",
         }
     }
 }
@@ -277,6 +284,15 @@ fn toggle_repo(list: &mut Vec<String>, repo: String) {
     } else {
         list.push(repo);
     }
+}
+
+/// 로그인을 끝낼 때 아직 결과를 모르던 요청. 화면을 떠났거나 다시 로그인했어도 결과는 알린다.
+struct Left {
+    login: u64,
+    op: Op,
+    /// 요청한 계정.
+    me: Option<String>,
+    at: i64,
 }
 
 #[derive(Default)]
@@ -310,9 +326,32 @@ pub struct Manage {
     pub acct: Option<String>,
     pub acct_repos: Option<Vec<String>>,
     pub add_role: Option<&'static str>,
+    /// 앞 로그인에서 보냈고 아직 결과를 모르는 요청.
+    left: Vec<Left>,
 }
 
 impl Manage {
+    /// 로그인을 끝낸 상태. 고르던 탭과 알림, 결과를 모르는 요청은 남긴다.
+    fn ended(&mut self, why: Option<String>, now: i64) -> Manage {
+        let mut left = std::mem::take(&mut self.left);
+        let me = self.me.as_ref().and_then(|m| m.account.clone());
+        let open = self.sending.take().or(self.waiting.take().map(|(op, _)| op));
+        left.extend(open.map(|op| Left { login: self.login, op, me, at: now }));
+        Manage { tab: self.tab, notice: self.notice.take(), login: self.login + 1, error: why, left, ..Manage::default() }
+    }
+
+    /// 앞 로그인의 요청이면 목록에서 꺼낸다.
+    fn take_left(&mut self, login: u64, op: &Op) -> Option<Left> {
+        let i = self.left.iter().position(|l| l.login == login && &l.op == op)?;
+        Some(self.left.remove(i))
+    }
+
+    /// 이 사건이 앞 로그인의 요청 하나의 결과면 꺼낸다.
+    fn left_outcome(&mut self, e: &Event) -> Option<(Op, bool)> {
+        let (i, ok) = self.left.iter().enumerate().find_map(|(i, l)| Some((i, l.op.outcome(e, l.me.as_deref())?)))?;
+        Some((self.left.remove(i).op, ok))
+    }
+
     /// 개발용 미리 보기: 서버 없이 로그인한 것처럼 둔다.
     #[cfg(debug_assertions)]
     pub fn preview_login(&mut self, me: ManageMe) {
@@ -381,14 +420,21 @@ impl App {
         self.invalidate(WinKind::Main);
     }
 
+    /// 앞 로그인에서 보낸 요청의 소식. 다른 화면에 있어도 보이게 알린다.
+    fn mg_late(&mut self, kind: NoticeKind, text: String) {
+        if self.view != View::Manage {
+            self.toast(&text);
+        }
+        self.mg_notice(kind, text);
+    }
+
     /// 관리 세션을 끝내고 로그인 창으로 돌아간다. 고르던 탭과 알림은 남긴다.
     pub fn manage_logout(&mut self, why: Option<String>) {
         let m = &mut self.manage;
         if let Some(s) = m.session.take() {
             net::end_session(self.net.clone(), s);
         }
-        let (tab, notice, login) = (m.tab, m.notice.take(), m.login + 1);
-        *m = Manage { tab, notice, login, error: why, ..Manage::default() };
+        *m = m.ended(why, now_unix());
         for id in MANAGE_SECRETS {
             self.set_edit(WinKind::Main, *id, "");
         }
@@ -433,12 +479,12 @@ impl App {
         // 코드는 한 번만 쓸 수 있다. 보낸 코드는 칸에서 지운다.
         self.set_edit(m, EditId::Otp, "");
         let need_otp = self.manage.need_otp;
-        net::login(self.net.clone(), user, password, need_otp.then_some(otp), true);
+        net::login(self.net.clone(), user, password, need_otp.then_some(otp), Some(self.manage.login));
     }
 
-    pub fn on_manage_session(&mut self, r: net::SessionResult) {
+    pub fn on_manage_session(&mut self, login: u64, r: net::SessionResult) {
         let m = WinKind::Main;
-        if self.manage.phase != Phase::LoggingIn {
+        if login != self.manage.login || self.manage.phase != Phase::LoggingIn {
             // 그사이 화면을 떠났다. 받은 세션은 바로 끝낸다.
             if let net::SessionResult::Ok { session, .. } = r {
                 net::end_session(self.net.clone(), session);
@@ -681,6 +727,11 @@ impl App {
         if !self.manage.logged_in() || self.manage.busy() {
             return;
         }
+        // 서명을 기다리는 요청이 있으면 그것부터 끝낸다. 서명이 끝나 보낼 때 이 요청의 결과를 덮어쓴다.
+        let signing = self.prompt.as_ref().and_then(|p| p.approve.as_ref()).filter(|j| matches!(j.purpose, ApproveFor::Manage { .. })).map(|j| j.label());
+        if let Some(label) = signing {
+            return self.mg_notice(NoticeKind::Info, format!("{label}의 서명 창이 떠 있습니다. 그 창에서 서명하거나 취소한 뒤 다시 하세요."));
+        }
         // 소유자 추가는 입력 칸에서 이름을 읽는다.
         let op = match op {
             Op::OwnerAdd(o) if o.is_empty() => Op::OwnerAdd(self.edit_text(WinKind::Main, EditId::MOwner).trim().to_string()),
@@ -724,6 +775,9 @@ impl App {
     /// 비밀번호의 scrypt 기록을 다 계산했다. 본문에 넣고 승인으로 이어 간다.
     pub fn on_manage_hashed(&mut self, login: u64, op: Op, mut body: Value, result: Result<PwRecord, String>) {
         if login != self.manage.login || self.manage.sending.as_ref() != Some(&op) {
+            if self.manage.take_left(login, &op).is_some() {
+                self.mg_late(NoticeKind::Error, format!("{}: 준비하는 사이에 로그인이 끝나 보내지 않았습니다. 다시 로그인해서 하세요.", op.label()));
+            }
             return;
         }
         self.manage.sending = None;
@@ -746,7 +800,8 @@ impl App {
             return self.mg_notice(NoticeKind::Error, why);
         }
         let server_id = self.manage.me.as_ref().and_then(|m| m.server_id.clone()).unwrap_or_default();
-        let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(now_unix() + APPROVE_TTL_SECS));
+        let issued = now_unix();
+        let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(issued + APPROVE_TTL_SECS));
         let (what, shown) = match &op {
             Op::SignerApprove { name, .. } => ("서명 키 승인".to_string(), format!("{name} · {}", crate::dialogs::short_fp(&target))),
             Op::OwnerAdd(o) => ("저장소 소유자 추가".into(), o.clone()),
@@ -758,7 +813,7 @@ impl App {
             _ => ("승인".into(), target.clone()),
         };
         let server = self.server_label();
-        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { login: self.manage.login, op, body }, payload, what, target: shown, server });
+        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { login: self.manage.login, op, body }, payload, issued, what, target: shown, server });
     }
 
     /// 서명 창에 적는 서버 이름.
@@ -809,15 +864,19 @@ impl App {
 
     /// 승인 서명이 끝났다. 서명을 붙여 보낸다.
     pub fn approve_signed(&mut self, job: ApproveJob, signature: String) {
-        let ApproveJob { purpose, payload, .. } = job;
+        if job.too_late(now_unix()) {
+            let why = format!("{}: 서명 창을 오래 띄워 두어 승인의 기한(5분)이 지났습니다. 보내지 않았으니 다시 하세요.", job.label());
+            return self.approve_failed(job, why);
+        }
+        let ApproveJob { purpose, payload, issued, .. } = job;
         let approval = json!({ "payload": payload, "signature": signature });
         match purpose {
             ApproveFor::Manage { login, op, mut body } => {
                 body["approval"] = approval;
                 self.manage_send(login, op, body);
             }
-            ApproveFor::Renew => self.ob_renew_signed(approval),
-            ApproveFor::Stack => self.stack_history_signed(approval),
+            ApproveFor::Renew => self.ob_renew_signed(approval, issued),
+            ApproveFor::Stack { name, commit } => self.stack_history_signed(&name, &commit, approval),
         }
     }
 
@@ -825,7 +884,7 @@ impl App {
         match job.purpose {
             ApproveFor::Manage { .. } => self.mg_notice(NoticeKind::Error, why),
             ApproveFor::Renew => self.ob_renew_failed(why),
-            ApproveFor::Stack => self.stack_history_sign_failed(why),
+            ApproveFor::Stack { name, commit } => self.stack_history_sign_failed(&name, &commit, why),
         }
     }
 
@@ -851,7 +910,7 @@ impl App {
     pub fn on_manage_posted(&mut self, login: u64, op: Op, result: ManagePost) {
         let m = WinKind::Main;
         if login != self.manage.login || self.manage.sending.as_ref() != Some(&op) {
-            return;
+            return self.on_late_posted(login, op, result);
         }
         self.manage.sending = None;
         match result {
@@ -893,6 +952,27 @@ impl App {
         self.invalidate(m);
     }
 
+    /// 로그인을 끝낸 뒤에 온 답. 받아들인 요청은 결과 사건을 이어 기다리고, 나머지는 바로 알린다.
+    fn on_late_posted(&mut self, login: u64, op: Op, result: ManagePost) {
+        let Some(left) = self.manage.take_left(login, &op) else { return };
+        let label = op.label();
+        match result {
+            ManagePost::Accepted(_) if op.done_kind().is_some() => {
+                self.manage.left.push(Left { at: now_unix(), ..left });
+                self.mg_late(NoticeKind::Info, format!("{label} 요청을 보냈습니다. 서버가 반영하기를 기다립니다…"));
+            }
+            // 첫 단계의 QR 은 로그인한 화면에서만 쓴다. 아직 켜진 것이 아니므로 알릴 것이 없다.
+            ManagePost::Accepted(_) if op == Op::OtpBegin => {}
+            ManagePost::Accepted(_) if op == Op::OtpConfirm => self.mg_late(NoticeKind::Ok, "OTP를 켰습니다. 이제 OTP 코드로 로그인하세요.".into()),
+            ManagePost::Accepted(_) => self.mg_late(NoticeKind::Ok, if op == Op::Password { "비밀번호를 바꿨습니다. 다음 로그인부터 새 비밀번호를 쓰세요.".into() } else { format!("{label} 요청을 보냈습니다.") }),
+            ManagePost::Rejected(code) if code == "session_required" => {
+                self.mg_late(NoticeKind::Error, format!("{label}: 로그인이 먼저 끝나 서버가 받지 않았습니다. 다시 로그인해서 하세요."));
+            }
+            ManagePost::Rejected(code) => self.mg_late(NoticeKind::Error, format!("{label}: {}", net::manage_error_text(&code))),
+            ManagePost::Failed(e) => self.mg_late(NoticeKind::Error, format!("{label}: 보내지 못했습니다. {e}")),
+        }
+    }
+
     /// 보낸 요청의 입력 칸을 지운다. `secrets_only` 면 비밀번호·OTP 코드·토큰 칸만 지우고 이름 칸은 남긴다.
     fn manage_clear_inputs(&mut self, op: &Op, secrets_only: bool) {
         let m = WinKind::Main;
@@ -916,9 +996,18 @@ impl App {
 
     /// 사건이 왔다. 기다리던 요청의 결과를 가려내고, 관리 자료가 바뀌었으면 새로 읽는다.
     pub fn manage_on_events(&mut self, events: &[Event]) {
+        // 앞 로그인의 요청이 먼저다. 사건 하나는 요청 하나의 결과로만 센다.
+        let mut rest = Vec::new();
+        for e in events {
+            match self.manage.left_outcome(e) {
+                Some((op, true)) => self.mg_late(NoticeKind::Ok, format!("{}: 반영됐습니다.", op.label())),
+                Some((op, false)) => self.mg_late(NoticeKind::Error, format!("{}: 서버가 거부했습니다. {}", op.label(), e.detail)),
+                None => rest.push(e),
+            }
+        }
         if let Some((op, _)) = self.manage.waiting.clone() {
             let me = self.manage.me.as_ref().and_then(|m| m.account.clone());
-            for e in events {
+            for e in rest {
                 let outcome = op.outcome(e, me.as_deref());
                 if outcome == Some(false) {
                     self.manage.waiting = None;
@@ -957,6 +1046,11 @@ impl App {
     pub fn manage_tick(&mut self) {
         if self.manage.logged_in() && now_unix() >= self.manage.session_until {
             self.manage_logout(Some(net::stack_error_text("session_required")));
+        }
+        let now = now_unix();
+        while let Some(i) = self.manage.left.iter().position(|l| now - l.at >= RESULT_WAIT_SECS) {
+            let label = self.manage.left.remove(i).op.label();
+            self.mg_late(NoticeKind::Info, format!("{label}: 결과를 아직 받지 못했습니다. 로그인해서 확인하세요."));
         }
         if let Some((op, at)) = &self.manage.waiting {
             if now_unix() - at >= RESULT_WAIT_SECS {
@@ -1047,6 +1141,40 @@ mod tests {
         assert_eq!(remove.outcome(&ev("signer_removed", json!({ "principal": "pc1", "fingerprint": "SHA256:a" })), me), Some(true));
         assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "root1" })), me), None);
         assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "boss" })), me), Some(true));
+    }
+
+    /// 화면을 떠난 뒤에 온 답과 결과도 그 요청의 것으로 가려낸다.
+    #[test]
+    fn results_after_leaving() {
+        let ev = |kind: &str, extra: Value| -> Event {
+            let mut v = json!({ "id": "000001", "type": kind });
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let me = || serde_json::from_value::<ManageMe>(json!({ "account": "boss" })).unwrap();
+        let mut m = Manage { login: 3, me: Some(me()), sending: Some(Op::GhToken), notice: Some((NoticeKind::Info, "x".into())), ..Manage::default() };
+        m = m.ended(None, 100);
+        assert!((m.login, m.busy(), m.left.len()) == (4, false, 1) && m.notice.is_some() && m.me.is_none());
+        // 같은 일을 새 로그인에서 또 보냈어도 섞이지 않는다
+        assert!(m.take_left(4, &Op::GhToken).is_none());
+        let l = m.take_left(3, &Op::GhToken).unwrap();
+        m.left.push(l);
+        m.waiting = Some((Op::OwnerAdd("acme".into()), 100));
+        m.me = Some(me());
+        m = m.ended(Some("만료".into()), 200);
+        assert_eq!((m.left.len(), m.login), (2, 5));
+        assert!(m.left_outcome(&ev("gh_token_changed", json!({ "account": "amy" }))).is_none(), "다른 관리자의 일");
+        assert_eq!(m.left_outcome(&ev("gh_token_changed", json!({ "account": "boss" }))), Some((Op::GhToken, true)));
+        assert_eq!(m.left_outcome(&ev("admin_rejected", json!({ "account": "boss" }))), Some((Op::OwnerAdd("acme".into()), false)));
+        assert!(m.left.is_empty() && m.ended(None, 0).left.is_empty());
+    }
+
+    /// 서명 창을 오래 띄워 두면 기한이 지난 승인을 보내지 않는다. 기한은 승인을 만든 때부터 센다.
+    #[test]
+    fn late_approvals_are_not_sent() {
+        let job = ApproveJob { purpose: ApproveFor::Renew, payload: String::new(), issued: 1000, what: String::new(), target: String::new(), server: String::new() };
+        assert!(!job.too_late(1000) && !job.too_late(1269));
+        assert!(job.too_late(1270) && job.too_late(1300));
     }
 
     /// 자료 하나를 읽었다고 다른 자료의 오류까지 지우지 않고, 읽힌 자료의 오류는 남기지 않는다.

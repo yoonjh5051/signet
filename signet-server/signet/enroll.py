@@ -20,18 +20,18 @@ from . import collect
 from . import stacks
 
 ENROLL = f"{c.VAR}/enroll"
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\Z")
 ALLOWED = f"{c.ETC}/allowed_signers"
 TOKENS = f"{c.ETC}/ops-tokens"
 PENDING = f"{c.ETC}/pending_signers.json"     # 받았지만 아직 허락하지 않은 키(root 600)
 REVOKED = f"{c.ETC}/revoked_signers"          # 폐기한 키. 검증이 이 키의 서명을 거부한다
 MAX_SIGNERS = 8
 MAX_PENDING = 8
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
 KEY_TYPES = ("ssh-ed25519", "sk-ssh-ed25519@openssh.com")
-KEY_RE = re.compile(r"^AAAA[A-Za-z0-9+/]{40,700}={0,2}$")
-HEX64 = re.compile(r"^[0-9a-f]{64}$")
-IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}$")
+KEY_RE = re.compile(r"^AAAA[A-Za-z0-9+/]{40,700}={0,2}\Z")
+HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
+IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
 
 
 def read_request(path):
@@ -247,6 +247,10 @@ def apply(req):
                + f"지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=name, fingerprint=fp, ip=ip,
                account=who, replaced=dup or None)
         return
+    # 기다리는 키의 이름이나 계정을 바꾸는 요청은 받지 않는다. 승인은 지문에 하므로, 관리자가 이름을 보고 승인하는 사이에
+    # 다른 이름(어느 스택의 허용 서명자 등)으로 바뀌면 보지 않은 것을 허락하게 된다. 남의 요청의 토큰을 밀어내지도 못한다.
+    if any(p.get("key") == key and (p.get("principal"), p.get("account")) != (name, who) for p in pending()):
+        raise ValueError(f"이 키는 다른 이름이나 계정으로 이미 승인을 기다리고 있습니다. 그 요청을 거부한 뒤 다시 등록해 주세요. 지문은 {fp}입니다.")
     items = [p for p in pending() if p.get("key") != key]
     cap = c.limits()["pending_signers"]
     if len(items) >= cap:
@@ -461,7 +465,7 @@ def authorize(req, what):
     return who
 
 
-FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
+FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
 
 
 APPROVE_NS = "signet-approve"                  # 승인 서명의 용도(ssh-keygen -Y sign -n). 커밋 서명(git)과 섞이지 않는다

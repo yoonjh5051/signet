@@ -4,7 +4,7 @@
 //!
 //! 스레드 둘이 돈다: 1분마다 상태를 받는 쪽과, `/events` 를 long-poll 로 기다리는 쪽.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,8 @@ pub struct Shared {
     pub refresh: AtomicBool,
     /// 방금 등록한 키가 서버의 승인을 기다리는 중. 그동안은 401 을 받아도 30초마다 다시 묻는다.
     pub awaiting_approval: AtomicBool,
+    /// 이 PC 의 키를 마지막으로 등록한 때(초). 서버가 늦게 반영할 수 있어 한동안은 401 을 받아도 다시 묻는다.
+    pub enrolled_at: AtomicI64,
     /// 주 창이 보이는지. 배포 기록은 화면에만 쓰이므로 창이 숨어 있으면 받지 않는다.
     pub visible: AtomicBool,
 }
@@ -35,7 +37,7 @@ impl Shared {
     pub fn new(base: String, cursor: Option<String>) -> Arc<Shared> {
         // 서버 주소가 없으면 토큰도 없다.
         let token = if base.is_empty() { None } else { cred::load_token(&base) };
-        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false), visible: AtomicBool::new(false) })
+        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false), enrolled_at: AtomicI64::new(0), visible: AtomicBool::new(false) })
     }
     /// 서버 주소를 바꾼다 (첫 실행 안내에서 입력받았을 때). 그 주소의 토큰을 다시 읽는다.
     pub fn set_base(&self, base: &str) {
@@ -51,6 +53,10 @@ impl Shared {
         *self.token.lock().unwrap() = token;
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
+    /// 401 이라도 곧 통할 수 있는가: 승인을 기다리는 중이거나, 등록한 지 얼마 되지 않았다.
+    fn may_pass_soon(&self) -> bool {
+        self.awaiting_approval.load(Ordering::SeqCst) || settling(self.enrolled_at.load(Ordering::SeqCst), now_unix())
+    }
     pub fn request_refresh(&self) {
         self.refresh.store(true, Ordering::SeqCst);
     }
@@ -63,6 +69,11 @@ impl Shared {
     fn target(&self) -> (String, Option<String>, u64) {
         (self.base.lock().unwrap().clone(), self.token.lock().unwrap().clone(), self.generation.load(Ordering::SeqCst))
     }
+}
+
+/// 등록한 지 10분이 지나지 않았는가. 시계를 되돌렸으면(미래의 시각) 아니라고 본다.
+fn settling(enrolled_at: i64, now: i64) -> bool {
+    (0..600).contains(&(now - enrolled_at))
 }
 
 /// `d` 동안 쉬되, 토큰이 바뀌거나 새로 고침 요청이 오면 바로 깬다.
@@ -86,8 +97,10 @@ pub fn start(shared: Arc<Shared>) {
 }
 
 fn status_loop(shared: Arc<Shared>) {
+    // 401 을 받은 때의 세대. 그 토큰이 통하기 시작하면 같이 쉬던 알림 쪽도 깨운다.
+    let mut denied = None;
     loop {
-        let (base, token, generation) = shared.target();
+        let (base, token, mut generation) = shared.target();
         let Some(token) = token else {
             nap(&shared, generation, Duration::from_secs(3600), false);
             continue;
@@ -95,6 +108,7 @@ fn status_loop(shared: Arc<Shared>) {
         let status = http::get_json::<Status>(&base, "/status", &token, 20_000);
         let ok = status.is_ok();
         let unauthorized = matches!(status, Err(ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined));
+        let declined = matches!(status, Err(ApiError::SignerDeclined));
         match status {
             // 서버가 401 의 까닭을 알려 준다 (명세 v0.11 끝 항목). 앱을 다시 켜도 대기를 이어 가고, 거부되면 멈춘다.
             Err(ApiError::SignerPending) => shared.awaiting_approval.store(true, Ordering::SeqCst),
@@ -102,8 +116,15 @@ fn status_loop(shared: Arc<Shared>) {
             _ => {}
         }
         post(Msg::Status(status.map(Box::new)));
+        if unauthorized {
+            denied = Some(generation);
+        }
         if ok {
             shared.awaiting_approval.store(false, Ordering::SeqCst);
+            // 그사이 토큰이나 주소가 바뀌었으면 이미 깨어났다.
+            if denied.take() == Some(generation) && shared.generation.compare_exchange(generation, generation + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                generation += 1;
+            }
             if let Ok(s) = http::get_json::<SignerList>(&base, "/signers", &token, 20_000) {
                 post(Msg::Signers(s.signers));
                 post(Msg::PendingSigners(s.pending));
@@ -115,19 +136,19 @@ fn status_loop(shared: Arc<Shared>) {
                 }
             }
         }
-        if unauthorized && shared.awaiting_approval.load(Ordering::SeqCst) {
-            // 서버에서 승인하면 같은 토큰이 통하기 시작한다.
+        if unauthorized && !declined && shared.may_pass_soon() {
+            // 서버에서 승인하거나 등록을 반영하면 같은 토큰이 통하기 시작한다.
             nap(&shared, generation, Duration::from_secs(30), true);
         } else if unauthorized {
-            // 토큰이 바뀔 때까지 다시 묻지 않는다.
-            nap(&shared, generation, Duration::from_secs(86400), false);
+            // 토큰이 바뀌거나 사람이 새로 고칠 때까지 다시 묻지 않는다.
+            nap(&shared, generation, Duration::from_secs(86400), true);
         } else {
             nap(&shared, generation, Duration::from_secs(if ok { 60 } else { 30 }), true);
         }
     }
 }
 
-/// `/events` 가 401 이었을 때 다시 묻기까지. 승인을 기다리는 중이면 같은 토큰이 곧 통하므로 30초마다 묻고,
+/// `/events` 가 401 이었을 때 다시 묻기까지. 승인이나 반영을 기다리는 중이면 같은 토큰이 곧 통하므로 30초마다 묻고,
 /// 아니면 토큰이 바뀔 때까지 묻지 않는다. `awaiting` 은 `/status` 쪽이 적어서 앱을 켠 직후에는 아직 꺼져 있을 수 있다.
 /// 서버가 이 응답에서 바로 알려 준 까닭을 먼저 본다.
 fn denied_wait(e: &ApiError, awaiting: bool) -> Duration {
@@ -172,7 +193,7 @@ fn events_loop(shared: Arc<Shared>) {
                 }
             }
             Err(e @ (ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined)) => {
-                let wait = denied_wait(&e, shared.awaiting_approval.load(Ordering::SeqCst));
+                let wait = denied_wait(&e, shared.may_pass_soon());
                 post(Msg::EventsFailed(e));
                 nap(&shared, generation, wait, false);
             }
@@ -280,6 +301,7 @@ pub fn enroll(shared: Arc<Shared>, username: String, password: Secret, otp: Opti
                 }
                 let pending = a.approval.as_deref() == Some("pending");
                 shared.awaiting_approval.store(pending, Ordering::SeqCst);
+                shared.enrolled_at.store(now_unix(), Ordering::SeqCst);
                 shared.set_token(Some(token.clone()));
                 post(Msg::Enroll(EnrollResult::Accepted { name, replaces: a.replaces == Some(true) }));
                 if pending {
@@ -329,6 +351,7 @@ pub fn enroll_error_text(code: &str) -> String {
         "otp_setup_required" => OTP_SETUP_TEXT.into(),
         "forbidden" => "이 계정은 서명 키를 등록할 권한이 없습니다.".into(),
         "invalid_key" => "등록할 수 없는 키입니다. ed25519 키만 등록할 수 있습니다.".into(),
+        "key_pending" => "이 키는 다른 이름이나 계정으로 이미 승인을 기다리고 있습니다. 처음 보낸 이름으로 다시 등록하거나, 관리자에게 그 요청을 거부해 달라고 하세요.".into(),
         "key_revoked" => "서버에서 폐기한 키입니다. 새 서명 키를 만들어 등록하세요.".into(),
         "invalid_name" => "기기 이름은 영문, 숫자, . _ - 만 쓸 수 있습니다 (32자 이내).".into(),
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
@@ -353,11 +376,14 @@ pub enum SessionResult {
 
 /// 로그인해서 관리 세션을 받는다 (`POST /session`, 별도 스레드).
 /// 비밀번호와 OTP 는 저장하지 않고, 요청을 보낸 뒤 바로 지운다.
-/// `manage` 면 관리 화면이 받는다 (`Msg::ManageSession`), 아니면 스택 요청 창이 받는다.
-pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: Option<String>, manage: bool) {
+/// `manage` 에 로그인 번호가 있으면 관리 화면이 받는다 (`Msg::ManageSession`), 아니면 스택 요청 창이 받는다.
+pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: Option<String>, manage: Option<u64>) {
     std::thread::spawn(move || {
         let (base, device_token, _) = shared.target();
-        let reply = if manage { Msg::ManageSession } else { Msg::Session };
+        let reply = |result| match manage {
+            Some(login) => Msg::ManageSession { login, result },
+            None => Msg::Session(result),
+        };
         let req = SessionRequest { username: &username, password: password.expose(), otp: otp.as_deref() };
         let mut body = match serde_json::to_vec(&req) {
             Ok(b) => b,
@@ -371,7 +397,7 @@ pub fn login(shared: Arc<Shared>, username: String, password: Secret, mut otp: O
         drop(password);
         // 스택 요청 창은 OTP 를 켜는 세션으로 할 일이 없다. 세션을 바로 끝내고 OTP 를 켜라고 알린다.
         if let Ok(SessionOutcome::Accepted(a)) = &outcome {
-            if !manage && a.otp_setup_required == Some(true) {
+            if manage.is_none() && a.otp_setup_required == Some(true) {
                 if let Some(s) = a.session.as_deref() {
                     let _ = http::post_with_session(&base, "/session/end", s, b"{}");
                 }
@@ -660,6 +686,23 @@ pub fn manage_error_text(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 등록을 늦게 반영하는 서버: 한동안은 다시 묻고, 그 뒤에는 멈춘다.
+    #[test]
+    fn retries_for_a_while_after_enrolling() {
+        assert!(settling(1000, 1000) && settling(1000, 1599));
+        assert!(!settling(1000, 1600) && !settling(1000, 999) && !settling(0, now_unix()));
+    }
+
+    /// 새로 고침은 401 로 쉬던 상태 조회를 깨운다.
+    #[test]
+    fn refresh_wakes_a_denied_loop() {
+        let s = Shared::new(String::new(), None);
+        s.request_refresh();
+        let t = Instant::now();
+        nap(&s, s.generation.load(Ordering::SeqCst), Duration::from_secs(5), true);
+        assert!(t.elapsed() < Duration::from_secs(2));
+    }
 
     #[test]
     fn denied_events_retry() {

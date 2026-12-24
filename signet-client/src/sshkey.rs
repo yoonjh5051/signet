@@ -88,7 +88,8 @@ fn with_askpass(mut cmd: Command, nonce: &str) -> Command {
         .env("SSH_ASKPASS_REQUIRE", "force")
         .env(NONCE_ENV, nonce)
         // 에이전트에 올라가 있는 키로 암호 없이 서명되는 일이 없게 한다.
-        .env_remove("SSH_AUTH_SOCK");
+        // 변수를 지우면 Windows 의 ssh-keygen 은 기본 에이전트 파이프를 찾아간다. 없는 곳을 가리켜 둔다.
+        .env("SSH_AUTH_SOCK", "none");
     cmd
 }
 

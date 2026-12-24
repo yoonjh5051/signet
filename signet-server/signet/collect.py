@@ -123,13 +123,23 @@ def updates():
     return v
 
 
+BAN_KEEP = 900          # 초
+
+
 def banned(last=()):
-    """막은 주소들. 묻지 못했으면(fail2ban 이 다시 시작하는 중 등) last 를 그대로: 비우면 다음에 전부 새로 막은 것이 된다."""
+    """막은 주소들. 묻지 못했으면(fail2ban 이 다시 시작하는 중 등) BAN_KEEP 동안은 last 를 그대로 둔다.
+
+    더 오래 묻지 못하면 비운다(fail2ban 을 껐거나 sshd 감옥을 없앤 서버). 이미 풀린 주소를 계속 보여 주지 않는다.
+    """
     rc, out = ask(["fail2ban-client", "status", "sshd"], 10)
     if rc == 127:                       # 쓰지 않는 서버
         return []
     m = re.search(r"Banned IP list:[ \t]*(.*)", out) if rc == 0 else None
-    return sorted(m.group(1).split()) if m else sorted(last)
+    if m:
+        now = sorted(m.group(1).split())
+        c.cache_put("banned", now)
+        return now
+    return sorted(last) if c.cache_get("banned", BAN_KEEP)[1] else []
 
 
 def backups(cfg):
@@ -183,7 +193,7 @@ def watch_pub(repo):
         return None
 
 
-URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?(/[\x21-\x7e]{0,200})?$")
+URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(:\d{1,5})?(/[\x21-\x7e]{0,200})?\Z")
 
 
 def approval(name, st, dep, tip, sig=None):
@@ -421,6 +431,9 @@ def main():
     os.makedirs(c.STATE, mode=0o750, exist_ok=True)
     prev = c.read_json(f"{c.STATE}/status.json", {}) or {}
     first = not prev
+    ban_seen = c.cache_get("banned", BAN_KEEP)[0]           # 마지막으로 물어서 안 목록. 새로 막은 것을 이것과 견준다
+    if not isinstance(ban_seen, list):
+        ban_seen = (prev.get("host") or {}).get("ssh_banned") or []
     gh_probe()
 
     st = {
@@ -447,7 +460,7 @@ def main():
             "updates": updates(),
             "cert_expires_at": cert_expiry(cfg),
             "ups": ups(cfg),
-            "ssh_banned": banned((prev.get("host") or {}).get("ssh_banned") or []),
+            "ssh_banned": banned(ban_seen),
         },
         "backups": backups(cfg),
     }
@@ -465,8 +478,7 @@ def main():
         if nu.get("status") == "online" and pu.get("status") == "on_battery":
             c.emit("ups_restored", "info", "전원 복구", charge(nu))
 
-        pb = set((prev.get("host") or {}).get("ssh_banned") or [])
-        for ip in sorted(set(st["host"]["ssh_banned"]) - pb):
+        for ip in sorted(set(st["host"]["ssh_banned"]) - set(ban_seen)):
             c.emit("ssh_ban", "warning", "SSH 접근 차단", f"{ip}에서 온 접속을 차단했습니다.", ip=ip)
 
         if st["host"]["reboot_required"] and not (prev.get("host") or {}).get("reboot_required"):

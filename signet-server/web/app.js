@@ -9,7 +9,7 @@
   var API = "/ops/v1";
   var root = document.getElementById("app");
   var S = { me: null, tab: "overview", status: null, deploys: null, events: [], signers: null, accounts: null, repos: null,
-            open: null, detail: {}, cursor: "", live: false, asking: null, busy: {}, err: null, unseen: 0 };
+            open: null, detail: {}, cursor: "", live: false, asking: null, busy: {}, err: null, unseen: 0, lost: {} };
   var timers = { status: 0, events: 0 };
 
   // ── 작은 도구 ──
@@ -107,7 +107,7 @@
     if (!S.me) return;
     login++;
     S.me = null; S.status = null; S.deploys = null; S.events = []; S.cursor = "";
-    S.signers = null; S.detail = {}; S.open = null; S.unseen = 0; S.err = null; S.live = false;
+    S.signers = null; S.detail = {}; S.open = null; S.unseen = 0; S.err = null; S.live = false; S.lost = {};
     clearTimeout(timers.status); clearTimeout(timers.events);
     draw();
   }
@@ -153,26 +153,28 @@
       if (!S.me) return;
       var first = !S.status;
       if (res.ok) { S.status = res.data; S.err = null; }
-      else if (res.status === 503) { S.err = "상태를 불러오는 중입니다."; }
+      else S.err = res.status === 503 ? "상태를 불러오는 중입니다." : "상태를 불러오지 못했습니다. " + word(res);
       if ((S.tab === "overview" || first) && !S.asking) draw();
     }).catch(function () { S.err = "서버에 연결할 수 없습니다."; if (S.tab === "overview") draw(); })
       .then(function () { timers.status = setTimeout(loadStatus, 30000); });
   }
   function loadDeploys() {
     api("GET", "/deploys?limit=50").then(function (res) {
-      if (res.ok) { S.deploys = res.data.deploys || []; if (S.tab === "deploys") draw(); }
-    });
+      S.lost.deploys = !res.ok;
+      if (res.ok) S.deploys = res.data.deploys || [];
+    }).catch(function () { S.lost.deploys = true; }).then(function () { if (S.me && S.tab === "deploys") draw(); });
   }
   function loadSigners() {
     api("GET", "/signers").then(function (res) {
-      if (res.ok) { S.signers = res.data; if (S.tab === "signers") draw(); }
-    });
+      S.lost.signers = !res.ok;
+      if (res.ok) S.signers = res.data;
+    }).catch(function () { S.lost.signers = true; }).then(function () { if (S.me && S.tab === "signers") draw(); });
   }
   function loadDetail(id) {
     api("GET", "/deploys/" + encodeURIComponent(id)).then(function (res) {
       S.detail[id] = res.ok ? res.data : { error: true };
-      if (S.tab === "deploys" && S.open === id) draw();
-    });
+    }).catch(function () { S.detail[id] = { error: true }; })
+      .then(function () { if (S.me && S.tab === "deploys" && S.open === id) draw(); });
   }
   // 알림: 탭 하나에 연결 하나. 처음에는 최근 것을 한 번 받고, 그다음부터 새 것을 기다린다.
   function pollEvents(first) {
@@ -204,7 +206,8 @@
     }).catch(function () {
       S.live = false;
       if (S.tab === "events") draw();
-      timers.events = setTimeout(pollEvents, 8000);
+      // 처음 것을 받지 못했으면 다시 처음 것을 받는다. 위치 없이 이어 물으면 서버는 지난 알림을 주지 않는다
+      timers.events = setTimeout(function () { pollEvents(!S.cursor); }, 8000);
     });
   }
 
@@ -280,6 +283,7 @@
         h("div", null, h("h1", { text: "개요" }),
           h("p", { class: "sub", text: "스택 " + stacks.length + "개 · 마지막 갱신 " + ago(s.generated_at) })),
         null),
+      S.err ? h("div", { class: "notice bad", text: S.err }) : null,
       issues.length ? h("div", { class: "notice" + (trouble.length || unhealthy.length || stacks.some(function (x) { return x.watch_error; }) ? " bad" : "") },
         h("b", { text: "주의 " + issues.length + "건" }), h("ul", null, issues.map(function (t) { return h("li", { text: t }); }))) : null,
       h("dl", { class: "stats" },
@@ -319,10 +323,15 @@
     return out;
   }
 
+  // 아직 받지 못한 목록의 자리. 실패했으면 그렇게 적는다(빈 채로 두면 끝나지 않는 것처럼 보인다)
+  function blank(what) {
+    return h("div", { class: "panel" }, S.lost[what] ? h("div", { class: "empty" }, h("b", { text: "불러오지 못했습니다" }), "메뉴를 다시 누르면 다시 받습니다.")
+      : [h("div", { class: "skeleton" }), h("div", { class: "skeleton" })]);
+  }
   function deploysView() {
     var list = S.deploys;
     var head = [h("h1", { text: "배포 기록" }), h("p", { class: "sub", text: "최근 50건" })];
-    if (!list) return head.concat(h("div", { class: "panel" }, h("div", { class: "skeleton" }), h("div", { class: "skeleton" })));
+    if (!list) return head.concat(blank("deploys"));
     if (!list.length) return head.concat(h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "배포 기록 없음" }))));
     var rows = [];
     list.forEach(function (d) {
@@ -354,6 +363,7 @@
   }
   function toggle(id) {
     S.open = S.open === id ? null : id;
+    if (S.open && S.detail[id] && S.detail[id].error) S.detail[id] = null;      // 실패한 것은 다시 열 때 다시 받는다
     if (S.open && !S.detail[id]) loadDetail(id);
     try { history.replaceState(null, "", "#deploys" + (S.open ? "/" + encodeURIComponent(S.open) : "")); } catch (e) { /* 괜찮다 */ }
     draw();
@@ -363,6 +373,7 @@
     var head = h("div", { class: "head-row" },
       h("div", null, h("h1", { text: "알림" })),
       h("span", { class: "live" + (S.live ? "" : " off"), text: S.live ? "실시간" : "재연결 중" }));
+    if (!S.cursor) return [head, h("div", { class: "panel" }, h("div", { class: "skeleton" }), h("div", { class: "skeleton" }))];     // 아직 한 번도 받지 못했다
     if (!S.events.length) return [head, h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "알림 없음" })))];
     return [head, h("div", { class: "panel" }, h("ul", { class: "events" }, S.events.map(function (e) {
       return h("li", null, h("span", { class: "dot " + (e.severity || "info"), title: e.severity || "" }),
@@ -374,7 +385,7 @@
   function signersView() {
     var head = [h("h1", { text: "서명 키" })];
     var d = S.signers;
-    if (!d) return head.concat(h("div", { class: "panel" }, h("div", { class: "skeleton" })));
+    if (!d) return head.concat(blank("signers"));
     var out = head.slice(), pend = d.pending || [], list = d.signers || [];
     function table(third, rows) {
       return h("div", { class: "panel" }, h("table", { class: "stack" },

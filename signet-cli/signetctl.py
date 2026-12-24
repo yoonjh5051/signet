@@ -33,8 +33,8 @@ import urllib.request
 from urllib.parse import quote, urlsplit
 
 VERSION = "0.1.0"
-TOKEN_RE = re.compile(r"^sgt_[A-Za-z0-9_-]{20,100}$")
-NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+TOKEN_RE = re.compile(r"^sgt_[A-Za-z0-9_-]{20,100}\Z")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
 KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+/=]{40,1000}(?: .*)?$")
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
@@ -59,6 +59,7 @@ ERRORS = {
     "not_ready": "서버가 아직 첫 수집 전입니다. 잠시 뒤에 다시 해 주세요.",
     "invalid_key": "서버가 받지 않는 키입니다. ssh-ed25519 나 sk-ssh-ed25519 공개 키만 됩니다.",
     "key_name": "이 키는 다른 이름으로 등록돼 있습니다. 처음 등록할 때 쓴 이름을 --name 에 적어 주세요.",
+    "key_pending": "이 키는 다른 이름이나 계정으로 이미 승인을 기다리고 있습니다. 처음 보낸 이름으로 다시 하거나, 관리자에게 그 요청을 거부해 달라고 한 뒤 다시 해 주세요.",
     "key_revoked": "서버에서 폐기한 키라 다시 등록할 수 없습니다. 새 키를 만들어(ssh-keygen -t ed25519) 등록해 주세요.",
     "signature_required": "이미 등록된 키라서 그 키로 서명해야 합니다. 다시 해 주세요.",
     "invalid_name": "이름 형식이 올바르지 않습니다.",
@@ -147,6 +148,7 @@ def check_base(url):
     try:
         u = urlsplit(url)
         u.port                  # 포트가 숫자가 아니면 여기서 ValueError 다
+        (u.hostname or "").encode("idna")       # 이름 사이가 빈 주소(a..com)는 보낼 때 가서야 틀린다. UnicodeError 도 ValueError 다
     except ValueError:
         raise Fail("서버 주소를 읽을 수 없습니다. https://<도메인>/ops/v1 꼴로 적어 주세요.") from None
     if u.scheme not in ("https", "http") or not u.hostname or u.username or u.password or u.query or u.fragment:
@@ -181,6 +183,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPENER = urllib.request.build_opener(NoRedirect)
+# 이 PC 자신(시험용 가짜 창구)에게 보내는 것은 평문이다. http_proxy 가 있어도 프록시로 내보내지 않는다
+LOCAL_OPENER = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
 
 
 def call(base, method, path, body=None, bearer=None, timeout=30):
@@ -196,12 +200,12 @@ def call(base, method, path, body=None, bearer=None, timeout=30):
     if bearer:
         req.add_header("Authorization", f"Bearer {bearer}")
     try:
-        with OPENER.open(req, timeout=timeout) as r:
+        with (LOCAL_OPENER if urlsplit(base).hostname in LOOPBACK else OPENER).open(req, timeout=timeout) as r:
             status, raw = r.status, r.read(4 << 20)
     except urllib.error.HTTPError as e:
         try:
             got = json.loads(e.read(65536).decode("utf-8"))
-        except (ValueError, OSError):
+        except (ValueError, OSError, http.client.HTTPException):      # 본문이 오다 끊겨도 상태 코드는 안다
             got = {}
         finally:
             e.close()
@@ -228,8 +232,15 @@ def view(path, timeout=30):
     base, token, cfg = settings()
     # 토큰을 다시 받다가 확인하지 못하고 끝났으면(cmd_enroll) 새 토큰이 따로 적혀 있다. 쓰던 것이 통하지 않을 때 그것을 써 본다
     new = cfg.get("next")
-    if os.environ.get("SIGNET_TOKEN") or not isinstance(new, dict) or new.get("server") != base \
-            or not TOKEN_RE.match(str(new.get("token"))):
+    if os.environ.get("SIGNET_TOKEN") or not isinstance(new, dict) or not TOKEN_RE.match(str(new.get("token"))):
+        new = None
+    elif new.get("server") != base:
+        # 다른 서버로 옮기던 중이다. 그쪽이 새 토큰을 받아 주면 그때 옮긴다. 주소를 정해 불렀으면 그 서버만 본다.
+        # 하루가 지나면 그만 묻는다(닿지 않는 서버를 명령마다 기다리지 않게)
+        at = new.get("at") if isinstance(new.get("at"), (int, float)) else 0
+        got = None if os.environ.get("SIGNET_SERVER") or time.time() - at > 86400 else moved(new, path, timeout)
+        if got is not None:
+            return got
         new = None
     if not token and not new:
         raise Fail("조회 토큰이 없습니다. 먼저  signetctl enroll …  로 이 기기를 등록해 주세요.")
@@ -244,8 +255,28 @@ def view(path, timeout=30):
     try:
         got = call(base, "GET", path, bearer=new["token"], timeout=timeout)[1]
     except Api as e:
-        raise (refused or e) from None
-    save_config(new)
+        if refused and e.status == 401 and e.error == "unauthorized":
+            raise refused from None             # 둘 다 모르는 토큰이다
+        if e.status in (403, 404) and e.error:  # 토큰은 통했다(통하지 않으면 401 이 먼저다)
+            promote(new)
+        raise
+    promote(new)
+    return got
+
+
+def promote(new):
+    """따로 적어 둔 새 토큰이 통했다. 쓰던 설정을 그것으로 바꾼다."""
+    save_config({k: v for k, v in new.items() if k != "at"})
+
+
+def moved(new, path, timeout):
+    """다른 서버에서 다시 받은 토큰(확인하기 전에 끝난 것)을 써 본다. 통하면 그 서버로 바꾸고 답을, 아니면 None."""
+    try:
+        got = call(check_base(str(new.get("server"))), "GET", path, bearer=new["token"], timeout=min(timeout, 10))[1]
+    except (Api, Fail):
+        return None
+    promote(new)
+    print(f"(등록한 서버를 {clean(new['server'])} 로 바꿨습니다.)", file=sys.stderr)
     return got
 
 
@@ -412,8 +443,17 @@ def cmd_deploys(a):
     table(["id", "스택", "결과", "커밋", "끝난 때", "서명자", "제목"], rows)
 
 
+def mark(ok):
+    """단계의 결과. 출력이 ✓ 를 적지 못하는 코드 페이지면(한국어 Windows 에서 파일로 보낼 때) 둘 다 ? 가 되므로 글자로 적는다."""
+    try:
+        "✓✗".encode(sys.stdout.encoding or "utf-8")
+    except (UnicodeError, LookupError):
+        return "성공" if ok else "실패"
+    return "✓" if ok else "✗"
+
+
 def cmd_deploy(a):
-    if not re.match(r"^[A-Za-z0-9._-]{1,80}$", a.id):
+    if not re.match(r"^[A-Za-z0-9._-]{1,80}\Z", a.id):
         raise Fail("배포 id 가 올바르지 않습니다(signetctl deploys 의 첫 칸).")
     try:
         d = view(f"/deploys/{quote(a.id, safe='')}")
@@ -430,7 +470,7 @@ def cmd_deploy(a):
         print(f"사유: {clean(d['reason'])}")
     for s in d.get("steps") or []:
         if isinstance(s, dict):
-            print(f"  {'✓' if s.get('ok') else '✗'} {clean(s.get('name'))} ({s.get('seconds')}초)")
+            print(f"  {mark(s.get('ok'))} {clean(s.get('name'))} ({s.get('seconds')}초)")
     if isinstance(d.get("log"), str) and d["log"]:
         print()
         print(clean(d["log"], keep_newlines=True).rstrip("\n"))
@@ -576,7 +616,7 @@ def cmd_enroll(a):
 
     print(f"등록 요청을 보냈습니다: {a.name} · {clean(got.get('fingerprint') or '')}")
     if renew:                                   # 확인하기 전에 끊겨도 잃지 않게 옆에 적어 둔다(view 가 본다)
-        save_config(dict({"server": base}, **{**old, "next": cfg}))
+        save_config(dict({"server": base}, **{**old, "next": dict(cfg, at=int(time.time()))}))
     else:                                       # 토큰만 다시 받을 때는 통하는 것을 본 뒤에 바꾼다
         keep()
     if got.get("approval") == "pending":
@@ -660,7 +700,7 @@ def operate(path, body, user=None):
 
 
 def stack_name(name):
-    if not re.match(r"^[a-z0-9][a-z0-9-]{0,31}$", name):
+    if not re.match(r"^[a-z0-9][a-z0-9-]{0,31}\Z", name):
         raise Fail("스택 이름이 올바르지 않습니다(signetctl status 의 첫 칸).")
     return name
 
@@ -694,7 +734,7 @@ def decide(a, action):
         raise Fail(f"그런 스택이 없습니다: {name}")
     ap = st.get("approval") or {}
     commit = ap.get("commit")
-    if st.get("state") != "waiting_approval" or not (isinstance(commit, str) and re.match(r"^[0-9a-f]{40}$", commit)):
+    if st.get("state") != "waiting_approval" or not (isinstance(commit, str) and re.match(r"^[0-9a-f]{40}\Z", commit)):
         raise Fail(f"{name} 스택에는 승인을 기다리는 커밋이 없습니다.")
     verb = "승인" if action == "approve" else "거부"
     sig = st.get("signature") or {}

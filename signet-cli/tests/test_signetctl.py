@@ -323,6 +323,88 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("배포 기록이 없습니다", err)
 
+    def test_new_token_answers_are_shown_as_they_are(self):
+        """새 토큰이 통했는데 다른 까닭으로 실패했으면 그 까닭을 보인다. 옛 토큰의 401 로 다시 등록하라고 하지 않는다."""
+        new = {"server": self.base, "token": TOKEN, "name": "dev-pc"}
+        saved = {"server": self.base, "token": "sgt_" + "o" * 43, "next": dict(new, at=1)}
+        cli.save_config(saved)
+        code, _, err = self.run_cli("deploy", "1797682463-nope")
+        self.assertEqual(code, 1)
+        self.assertIn("배포 기록이 없습니다", err)
+        self.assertEqual(json.loads(read(self.cfg)), new)              # 통한 토큰이다
+        cli.save_config(dict(saved, next=dict(new, token="sgt_" + "n" * 43)))
+        self.assertIn("통하지 않습니다", self.run_cli("status")[2])      # 둘 다 모르는 토큰
+        self.state["token_error"] = "signer_pending"
+        self.assertIn("승인을 기다리고", self.run_cli("status")[2])
+        self.state.pop("token_error")
+        orig = cli.call
+        self.addCleanup(setattr, cli, "call", orig)
+
+        def call(base, method, path, body=None, bearer=None, timeout=30):
+            if bearer == TOKEN:
+                raise cli.Api(503, "not_ready")
+            return orig(base, method, path, body, bearer, timeout)
+        cli.call = call
+        cli.save_config(saved)
+        self.assertIn("첫 수집 전", self.run_cli("status")[2])
+        self.assertEqual(json.loads(read(self.cfg)), saved)
+
+    def test_renewal_at_another_server(self):
+        """다른 서버에서 토큰을 다시 받다가 확인하지 못했다. 그쪽이 받아 주면 옮기고, 아니면 쓰던 서버를 계속 쓴다."""
+        other = self.base.replace("127.0.0.1", "localhost")
+        new = {"server": other, "token": TOKEN, "name": "dev-pc"}
+        saved = {"server": self.base, "token": TOKEN, "name": "old", "next": dict(new, token="sgt_" + "n" * 43, at=int(cli.time.time()))}
+        cli.save_config(saved)
+        self.assertEqual(self.run_cli("status")[0], 0)                  # 아직 통하지 않는다
+        self.assertEqual(json.loads(read(self.cfg)), saved)
+        saved["next"]["token"] = TOKEN
+        cli.save_config(saved)
+        os.environ["SIGNET_SERVER"] = self.base
+        self.assertEqual(self.run_cli("status")[0], 0)                  # 주소를 정해 부르면 그 서버만
+        self.assertEqual(json.loads(read(self.cfg)), saved)
+        os.environ.pop("SIGNET_SERVER")
+        cli.save_config(dict(saved, next=dict(saved["next"], at=1)))    # 하루가 지났다
+        self.run_cli("status")
+        self.assertEqual(json.loads(read(self.cfg))["server"], self.base)
+        cli.save_config(saved)
+        code, _, err = self.run_cli("status")
+        self.assertEqual((code, json.loads(read(self.cfg))), (0, new))
+        self.assertIn(other, err)
+
+    def test_cut_error_body(self):
+        """프록시가 오류 본문을 보내다 끊어도 상태 코드로 다룬다(--follow 가 죽지 않게)."""
+        self.enrolled()
+
+        class Cut(io.BytesIO):
+            def read(self, *a):
+                raise cli.http.client.IncompleteRead(b"")
+
+        class Opener:
+            def open(self, req, timeout=None):
+                raise cli.urllib.error.HTTPError(req.full_url, 502, "x", {}, Cut())
+        self.addCleanup(setattr, cli, "LOCAL_OPENER", cli.LOCAL_OPENER)
+        cli.LOCAL_OPENER = Opener()
+        code, _, err = self.run_cli("status")
+        self.assertEqual(code, 1)
+        self.assertIn("502", err)
+
+    def test_this_pc_is_not_reached_through_a_proxy(self):
+        """http_proxy 가 있어도 이 PC 의 평문 창구로 가는 토큰을 프록시에 내주지 않는다."""
+        import subprocess
+        self.enrolled()
+        env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "no_proxy")}
+        env.update(http_proxy="http://127.0.0.1:9", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        r = subprocess.run([sys.executable, cli.__file__, "status"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
+    def test_step_marks_survive_the_code_page(self):
+        """✓ 를 적지 못하는 출력(한국어 Windows 에서 파일로 보낼 때)에서도 된 단계와 안 된 단계가 갈린다."""
+        for enc, want in (("cp949", ("성공", "실패")), ("utf-8", ("✓", "✗"))):
+            with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding=enc)):
+                got = cli.mark(True), cli.mark(False)
+            self.assertEqual(got, want)
+
     def test_no_server_and_bad_token(self):
         code, _, err = self.run_cli("status")
         self.assertEqual(code, 1)
@@ -352,7 +434,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(cli.check_base("http://127.0.0.1:8787/ops/v1"), "http://127.0.0.1:8787/ops/v1")
         for bad in ("https://[::1/ops/v1", "https://example.com:abc/ops/v1", "https://example.com:99999/ops/v1", "http://example.com/ops/v1", "https://example.com", "https://user:pw@example.com/ops/v1",
                     "ftp://example.com/ops/v1", "https://example.com/ops/v1?x=1", "example.com/ops/v1",
-                    "http://127.0.0.1.example.com/ops/v1"):
+                    "http://127.0.0.1.example.com/ops/v1", "https://example..com/ops/v1", "https://" + "a" * 64 + ".com/ops/v1"):
             with self.assertRaises(cli.Fail, msg=bad):
                 cli.check_base(bad)
 

@@ -1,6 +1,7 @@
 """배포 시험: 임시 저장소·임시 배포 폴더에서 판정과 파일 반영을 실제로 돌려 본다."""
 import json
 import os
+import shutil
 import subprocess
 import time
 import types
@@ -319,10 +320,68 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("--no-env-resolution", calls[0][0])
         self.assertEqual(json.loads(cfg[deploy.RAW])["services"]["web"]["env_file"], [{"path": "/srv/other/.env"}])
-        self.assertTrue(all(cmd[:4] == ["docker", "compose", "--profile", "*"] and e == env for cmd, e in calls))
+        # 검사할 때만 더 넘기는 것: 원격 파일을 읽지 않게 한다. 결과에는 이미 풀려 있어 올릴 때와 다르지 않다
+        remote = {"COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false"}
+        self.assertTrue(all(cmd[:4] == ["docker", "compose", "--profile", "*"] and e == {**env, **remote} for cmd, e in calls))
         c.run = lambda cmd, **kw: ((1, "", "unknown flag: --no-env-resolution") if "--no-env-resolution" in cmd
                                    else (0, '{"services": {}}', ""))
         self.assertTrue(deploy.compose_config("s", self.st)[0][deploy.ENV_FILE_UNSEEN])   # 옛 compose: 못 봤다고 남긴다
+
+    def test_compose_files_and_outside_reads(self):
+        """compose 가 읽을 파일을 먼저 본다. 밖을 읽으면 config 를 부르지 않는다(root 로 읽어 기록에 샐 수 있다)."""
+        self.addCleanup(setattr, c, "run", c.run)
+        dd = os.path.realpath(self.st["deploy_dir"])
+        for fn, text in (("compose.yaml", "include: [../x.yaml]\n"), ("p.yaml", "a: 1\n"),
+                         (".env", "A=1\nCOMPOSE_FILE='p.yaml:/srv/q.yaml'  # 둘\n")):
+            with open(f"{dd}/{fn}", "w") as f:
+                f.write(text)
+        self.assertEqual(deploy.compose_files(dd), [f"{dd}/compose.yaml", f"{dd}/p.yaml", "/srv/q.yaml"])
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            return 0, json.dumps({"services": {}, "x-f0": {"include": [{"path": "../x.yaml"}]}}), ""
+        c.run = fake
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertIsNone(cfg)
+        self.assertIn("밖의 파일 ../x.yaml", err)
+        self.assertEqual([("-f" in x, "--profile" in x) for x in calls], [(True, False)])
+        c.run = lambda cmd, **kw: (0, '{"services": {}}', "")                   # x- 항목을 돌려주지 않는 옛 compose
+        self.assertIn("올려야", deploy.compose_config("s", self.st)[1])
+        with open(f"{dd}/.env", "w") as f:
+            f.write("COMPOSE_FILE=${X}.yaml\n")
+        self.assertIn("변수", deploy.compose_config("s", self.st)[1])
+
+    @unittest.skipUnless(shutil.which("docker", path=c.GIT_ENV["PATH"]), "docker compose 가 있어야 한다")
+    def test_outside_reads_with_real_compose(self):
+        """compose 가 실제로 어떻게 읽는지. 결과만 보면 다른 스택의 값이 경로 없이 들어 있다."""
+        dd = os.path.realpath(self.st["deploy_dir"])
+        if c.run(["docker", "compose", "version"], env=deploy.compose_env())[0] != 0:
+            self.skipTest("docker compose 가 없다")
+        out = os.path.dirname(dd) + "/other-stack"
+        os.makedirs(out)                        # 임시 폴더 안이라 tearDown 이 같이 지운다
+
+        def put(p, text):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+        put(f"{out}/.env", "DB_PASSWORD=secret\n")
+        put(f"{out}/c.yaml", "services: {db: {image: pg}}\n")
+        put(f"{dd}/sub/i.yaml", "include: [../j.yaml]\nservices: {i: {image: i}}\n")
+        put(f"{dd}/j.yaml", "services: {j: {image: j}}\n")
+        s = "services: {w: {image: w}}\n"
+        put(f"{dd}/compose.yaml", "include: [sub/i.yaml]\n" + s)
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertEqual((err, sorted(cfg["services"])), (None, ["i", "j", "w"]))
+        for bad in ("include: [../other-stack/c.yaml]\n" + s, '"incl\\u0075de": [../other-stack/c.yaml]\n' + s,
+                    "!!binary aW5jbHVkZQ==: [../other-stack/c.yaml]\n" + s, s + "---\ninclude: [../other-stack/c.yaml]\n",
+                    "include: [{path: j.yaml, env_file: ../other-stack/.env}]\n" + s,
+                    "x-a: &a {extends: {file: ../other-stack/c.yaml, service: db}}\nservices: {w: {<<: *a}}\n",
+                    "services: {w: {image: w, label_file: ../other-stack/.env}}\n"):
+            put(f"{dd}/compose.yaml", bad)
+            cfg, err = deploy.compose_config("s", self.st)
+            self.assertIsNone(cfg, bad)
+            self.assertIn("밖의 파일", err)
 
     def test_dollar_paths_are_checked_as_docker_uses_them(self):
         """compose 는 $ 를 $$ 로 적어 낸다. 정책 검사는 docker 가 실제로 여는 경로를 봐야 한다."""
@@ -801,6 +860,55 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((d["result"], d["deployed_commit"], d.get("partial")), ("succeeded", e, None))
         self.assertFalse(os.path.exists(f"{self.d}/dest/compose.yaml"))
         self.assertTrue(os.path.exists(f"{self.d}/dest/docker-compose.yml"))
+
+    def test_unfinished_link_is_not_followed(self):
+        """끝나지 못한 배포가 폴더를 서버의 자료 폴더로 가는 링크로 바꿔 두었다. 다음 배포는 그 너머를 지우지 않는다."""
+        live = f"{self.d}/live"
+        os.makedirs(f"{live}/sub")
+        with open(f"{live}/app.db", "w") as f:
+            f.write("live")
+        a = self.commit({"data/app.db": "old", "data/sub/x": "x"})
+        self.tick(), c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        sh("git", "rm", "-q", "-r", "data", cwd=self.w)
+        os.symlink(live, f"{self.w}/data")
+        b = self.commit({})
+        orig = deploy.run_script
+        self.addCleanup(setattr, deploy, "run_script", orig)
+
+        def off(*x, **k):
+            raise KeyboardInterrupt
+        deploy.run_script = off
+        with self.assertRaises(KeyboardInterrupt):
+            self.tick()
+        self.assertTrue(os.path.islink(f"{self.d}/dest/data"))
+        self.assertEqual(self.tick()["partial"], [b])
+        deploy.run_script = orig
+        e = self.commit({"a.txt": "1"})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", e))
+        self.assertEqual(open(f"{live}/app.db").read(), "live")
+        self.assertTrue(os.path.isdir(f"{live}/sub"))
+
+    def test_leftovers_of_several_commits_in_one_folder(self):
+        """끝나지 못한 커밋 여럿이 같은 폴더에 파일을 남겼고, 새 커밋에서 그 폴더가 파일이 됐다."""
+        import shutil
+        shutil.rmtree(f"{self.d}/dest")
+        os.makedirs(f"{self.d}/dest")
+        c.write_json(deploy.dstate_path("s"), {})
+        self.script("echo '::step:: 하나'; exit 3")
+        a = self.commit({"d/x": "x"})
+        self.tick()
+        b = self.commit({"d/z": "z"}, rm=("d/x",))
+        open(f"{self.d}/dest/d/x", "w").close()                         # 앞 정리가 끝나지 않은 채 남은 것
+        d = self.tick()
+        c.write_json(deploy.dstate_path("s"), dict(d, partial=[a, b]))
+        open(f"{self.d}/dest/d/x", "w").close()
+        sh("git", "rm", "-q", "-r", "d", cwd=self.w)
+        self.script("true")
+        e = self.commit({"d": "file"})
+        d = self.tick()
+        self.assertEqual((d["result"], d.get("deployed_commit")), ("succeeded", e), d)
+        self.assertEqual(open(f"{self.d}/dest/d").read(), "file")
 
     def test_log_masks_values_with_comments(self):
         with open(f"{self.d}/dest/.env", "w") as f:

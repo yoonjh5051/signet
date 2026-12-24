@@ -328,6 +328,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 | 400 | `{"error": "invalid_key"}` / `invalid_name` / `bad_request` | 입력 확인 |
 | 400 | `{"error": "key_name", "name": "dev-pc"}` (0.15.6) | 이 키는 서버에 다른 이름으로 허용돼 있다. `name` 이 그 이름이다. 그 이름으로 다시 보낸다. 토큰은 만들어지지 않았다 |
 | 400 | `{"error": "key_revoked"}` (0.15.7) | 서버에서 폐기한 키다. 다시 등록할 수 없다. 새 키를 만들어 등록한다. 토큰은 만들어지지 않았다 |
+| 400 | `{"error": "key_pending"}` (0.15.8) | 이 키는 다른 이름이나 다른 계정으로 이미 승인을 기다리고 있다. 처음 보낸 이름과 계정으로 다시 보내거나, 관리자가 그 요청을 거부한 뒤 보낸다. 토큰은 만들어지지 않았다 |
 | 400 | `{"error": "signature_required"}` (v0.13) | 이미 허용된 키인데 `approval` 이 없다. 그 키로 `token_renew` 에 서명해 다시 보낸다 |
 | 403 | `{"error": "forbidden"}` | `viewer` 계정. 서명 키는 `deployer` 이상만 등록한다 |
 | 403 | `{"error": "otp_setup_required"}` | OTP 를 확인하지 않은 요청인데 그 계정에 OTP 가 필요하다(`admin` 계정, 또는 OTP 필수인 서버). 앱에서 OTP 를 켠 뒤 코드를 넣어 다시 보낸다(6.14) |
@@ -599,7 +600,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - 아래는 `admin` 만(`403 forbidden`). 서버가 `[ops] remote_admin = false` 면 `404`.
   - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "pw"?, "role"?, "repos"?, "approval"?}`. 자기 계정의 `role`·`remove`·`passwd`·`clear_otp` 는 `400 self`(v0.13, 자기 비밀번호는 `/manage/password`). `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부). 형식 오류는 `400 bad_request`(`op` 없음), `400 invalid_name`(모르는 `op` 이나 이름), `400 invalid_role`, `400 invalid_repo`, `400 weak_password` 다.
   - v0.13 부터 **`approval` 필요**: `add`(`role` 도 꼭 보낸다), `role` 을 `admin` 으로, 다른 admin 이나 어느 스택의 `approvers` 에 든 계정의 `passwd`·`clear_otp`.
-  - 서명이 비밀번호에 묶이는 `add`·`passwd` 는 앱이 비밀번호를 scrypt 로 계산해 `pw` 로 보낸다: `{"salt": "<16진 32~128자>", "hash": "<16진 64자>", "n": 16384|32768|65536|131072, "r": 8, "p": 1}`. 계산: 비밀번호를 NFC 로 정규화한 UTF-8, 소금은 16진 글자의 바이트가 아니라 16진을 푼 바이트, 결과 32바이트. 비밀번호는 10자 이상이어야 한다. `pw` 가 형식에 맞으면 창구는 그것을 그대로 싣고, 아니면 `password` 로 계산한다(서명 없이 되는 경우).
+  - 서명이 비밀번호에 묶이는 `add`·`passwd` 는 앱이 비밀번호를 scrypt 로 계산해 `pw` 로 보낸다: `{"salt": "<16진 32~128자>", "hash": "<16진 64자>", "n": 16384|32768|65536, "r": 8, "p": 1}`. 계산: 비밀번호를 NFC 로 정규화한 UTF-8, 소금은 16진 글자의 바이트가 아니라 16진을 푼 바이트, 결과 32바이트. 비밀번호는 10자 이상이어야 한다. `pw` 가 형식에 맞으면 창구는 그것을 그대로 싣고, 아니면 `password` 로 계산한다(서명 없이 되는 경우).
   - `POST /manage/github` `{"op": "token", "token"}` 또는 `{"op": "owner_add"|"owner_remove", "owner"}`. **`owner_add` 는 `approval` 필요.** 토큰 형식이 아니면 `400 invalid_token`, 소유자 이름이 아니면 `400 invalid_name`.
   - `POST /manage/settings` `{"key": "require_otp", "value": true|false}`. **`value: false` 는 `approval` 필요.** `signer_approval` 은 `true` 면 `200 {"status": "ok"}`(바뀌는 것 없음), `false` 면 `400 fixed`(v0.13).
   - `POST /manage/signers/approve` `{"action": "approve"|"reject", "fingerprint"}`. **`approve` 는 `approval` 필요.**
@@ -763,6 +764,9 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 사건 `admin_rejected`·`stack_rejected`·`approval_rejected` 에 요청한 계정 `account` 가 붙는다(0.15.3). 앱은 이것과 `stack` 으로 다른 사람의 요청이 거부된 것을 가려낸다. 없으면(옛 서버) 가려내지 않는다.
 - 계정을 지우면 그 계정이 보낸 승인 대기 중인 키 등록 요청도 버린다(0.15.4). 요청마다 `signer_declined` 사건이 나고, 그 토큰의 `401` 은 `signer_declined` 다.
 - 새 커밋을 받지 못하는 스택에 `/status` 의 `stacks[].watch_error` 가 붙고, 사건 `watch_failed`·`watch_recovered` 가 난다(0.15.6). 받는 역할은 배포 사건과 같다.
+- 승인을 기다리는 키를 다른 이름이나 계정으로 다시 등록하면 `POST /signers` 가 `400 key_pending` 으로 답한다(0.15.8). 전에는 `202` 로 받아 기다리던 요청의 이름과 계정을 바꿨다.
+- 비밀번호 기록 `pw` 의 `n` 에서 `131072` 를 뺐다(0.15.8). 창구가 그 기록으로 로그인을 확인하지 못했다.
+- 창구는 본문의 길이가 분명하지 않은 요청(`Transfer-Encoding`, 둘 이상이거나 숫자가 아닌 `Content-Length`)에 `400` 으로 답하고 연결을 닫는다(0.15.8).
 - 폐기한 키로 등록하면 `POST /signers` 가 `400 key_revoked` 로 답한다(0.15.7). 전에는 `202` 로 받고 뒤에서 버렸다. 서버 검사에서 거부된 다른 등록의 토큰도 `401 signer_declined` 를 받는다. `signer_rejected` 에 `principal`·`account` 가 붙는다.
 - `POST /manage/signers/remove` 가 `fingerprint` 를 받는다(0.15.7). 이름만 보내면 그 이름의 키가 하나일 때만 뺀다. 전에는 이름이 같은 키를 모두 폐기했다.
 - 저장소 범위를 정한 계정에도 `stack_added`·`stack_removed` 가 온다(0.15.7). 사건의 `repo` 가 범위 안일 때다.

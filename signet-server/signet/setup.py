@@ -288,7 +288,7 @@ def add_stack(argv):
         raise Fail("브랜치 이름이 올바르지 않습니다.")
     if a.url and not collect.URL_RE.match(a.url):        # 수집 부품이 이 꼴만 앱과 웹 화면에 내보낸다
         raise Fail("--url 은 https:// 로 시작하는 주소입니다.")
-    if a.ci and not re.match(r"^[A-Za-z0-9._-]{1,100}$", a.ci):
+    if a.ci and not re.match(r"^[A-Za-z0-9._-]{1,100}\Z", a.ci):
         raise Fail("--ci 는 워크플로 파일 이름입니다(예: ci.yml).")
     if a.host == c.GIT_HOST:
         a.host = None
@@ -502,7 +502,12 @@ def check(argv):
     elif tip and sig_ok and tip != old:
         tmp = deploy.stage_commit(repo_dir, f"zcheck-{os.getpid()}-{name}", tip, None, _Quiet())
         if tmp:
-            for fn in deploy.PROTECT:
+            for fn in deploy.PROTECT:                      # 커밋에 든 같은 이름은 배포되지 않는다(링크일 수도 있다)
+                p = f"{tmp}/{fn}"
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p)
+                elif os.path.lexists(p):
+                    os.unlink(p)
                 if os.path.isfile(f"{dd}/{fn}") and not os.path.islink(f"{dd}/{fn}"):
                     shutil.copy2(f"{dd}/{fn}", f"{tmp}/{fn}")
             look, src = tmp, f"끝 커밋 {tip[:7]}"

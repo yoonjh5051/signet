@@ -23,7 +23,7 @@ import time
 import unicodedata
 
 FILE = "/etc/signet/accounts.json"
-NAME_RE = re.compile(r"^[a-z][a-z0-9._-]{0,31}$")
+NAME_RE = re.compile(r"^[a-z][a-z0-9._-]{0,31}\Z")
 PW_MIN, PW_MAX = 10, 256
 SCRYPT = {"n": 2 ** 15, "r": 8, "p": 1}
 MAXMEM = 96 * 1024 * 1024
@@ -66,7 +66,7 @@ def can(role, what):
     """그 역할이 what("signer" | "redeploy" | "stacks")을 할 수 있는가."""
     need = NEEDS.get(what)
     return need is not None and role in ROLES and ROLES.index(role) >= ROLES.index(need)
-REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}\Z")
 
 
 # 알림을 받을 가장 낮은 역할. "그 알림을 받고 할 수 있는 일이 있는 사람"에게만 보낸다.
@@ -127,13 +127,13 @@ def sees(rec, repo):
     return sc is None or (isinstance(repo, str) and repo.lower() in sc)
 
 
-SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}$")
+SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}\Z")
 
 
 def valid_pw_record(rec):
     """앱이 계산해 넘긴 비밀번호 해시(서명이 비밀번호에 묶이는 요청)를 받아도 되는지. 창구가 감당할 크기만 받는다."""
     try:
-        return (isinstance(rec, dict) and rec["n"] in (2 ** 14, 2 ** 15, 2 ** 16, 2 ** 17)
+        return (isinstance(rec, dict) and rec["n"] in (2 ** 14, 2 ** 15, 2 ** 16)       # 2^17 은 MAXMEM 을 넘어 로그인할 수 없다
                 and rec["r"] == 8 and rec["p"] == 1
                 and isinstance(rec["salt"], str) and re.fullmatch(r"(?:[0-9a-f]{2}){16,64}", rec["salt"])
                 and isinstance(rec["hash"], str) and re.fullmatch(r"[0-9a-f]{64}", rec["hash"]) is not None)

@@ -153,8 +153,9 @@ impl App {
         if matches!(self.conn, Conn::Connecting | Conn::Offline(_)) {
             self.conn = Conn::Online;
         }
-        if let Some(c) = cursor {
-            self.state.cursor = Some(c);
+        let reset = cursor.is_some_and(|c| self.state.set_cursor(c));
+        if reset {
+            self.selected.remove(&View::Events);
         }
         if events.is_empty() {
             self.state.save();
@@ -172,17 +173,18 @@ impl App {
                 self.enroll_declined();
             }
         }
-        if backlog && events.len() > 3 {
-            // 꺼져 있던 동안의 사건은 하나씩 알리지 않고 요약한다.
+        if (backlog || reset) && events.len() > 3 {
+            // 꺼져 있던 동안의 사건과, 새로 시작된 기록에서 한꺼번에 온 것은 하나씩 알리지 않고 요약한다.
+            let when = if backlog { "꺼져 있는 동안" } else { "새로 시작된 서버 기록의" };
             let critical = events.iter().filter(|e| e.severity == Severity::Critical).count();
             let warning = events.iter().filter(|e| e.severity == Severity::Warning).count();
             let level = if critical > 0 { Level::Critical } else if warning > 0 { Level::Warning } else { Level::Info };
             let text = format!("긴급 {critical}건 · 주의 {warning}건 · 기타 {}건", events.len() - critical - warning);
             // 긴급이 있으면 앱의 알림 창으로만 알린다. Windows 알림까지 띄우면 같은 내용이 두 번 보인다.
             if critical > 0 {
-                self.raise_alert(Alert { title: format!("꺼져 있는 동안 긴급 알림 {critical}건"), detail: text, nav: None, tab: None });
+                self.raise_alert(Alert { title: format!("{when} 긴급 알림 {critical}건"), detail: text, nav: None, tab: None });
             } else {
-                self.tray.notify(&format!("꺼져 있는 동안 알림 {}건", events.len()), &text, level);
+                self.tray.notify(&format!("{when} 알림 {}건", events.len()), &text, level);
             }
         } else {
             for (i, e) in events.iter().enumerate() {
