@@ -974,7 +974,7 @@ sudo signet list-accounts
 | `signet passwd <이름>` | 비밀번호를 바꿉니다 |
 | `signet set-otp <이름>` | OTP를 켭니다. 다시 실행하면 새 키로 바뀝니다 (폰을 바꿨을 때) |
 | `signet clear-otp <이름>` | OTP를 끕니다 |
-| `signet remove-account <이름>` | 계정을 지웁니다 |
+| `signet remove-account <이름>` | 계정과, 그 계정이 등록한 기기의 조회 토큰을 지웁니다 |
 | `signet list-accounts` | 계정과 역할, OTP 상태를 보여 줍니다 |
 
 - 계정이 하나라도 있으면 창구가 앱의 요청(`POST /ops/v1/signers`, `/session`, `/stacks`, `/manage/*` …)과 웹 화면의 로그인을 직접 받습니다. 하나도 없으면 창구는 조회(GET)만 받고 나머지에는 404로 답합니다. 창구를 다시 시작할 필요는 없습니다.

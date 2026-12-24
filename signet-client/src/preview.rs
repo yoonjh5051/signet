@@ -421,7 +421,7 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
 
     // 잠금 해제 창, 긴급 알림 창 (각자 크기의 작은 창).
     app.vault.lock();
-    app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false });
+    app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false, signing: false });
     shot_with(gfx, 440, 336, theme, dir, "app-unlock", |ui| crate::dialogs::prompt(ui, &app));
     app.prompt = None;
     app.alerts.push(Alert {

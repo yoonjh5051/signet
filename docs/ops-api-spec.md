@@ -242,7 +242,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `deploy_observed` | info | `stack`, `commit` | 배포본 커밋이 바뀜 (관찰 모드 스택) |
 | `stack_added` | critical | `stack`, `repo`, `ip`, `deploy_key` | 스택 추가 또는 복구 (6절) |
 | `stack_removed` | critical | `stack`, `repo`, `ip` | 스택 제외 |
-| `stack_rejected` | warning | | 스택 요청 거부 — `detail` 에 사유 |
+| `stack_rejected` | warning | `stack`, `account` | 스택 요청 거부 — `detail` 에 사유. `account` 는 요청한 계정이고, 둘 다 요청에서 읽지 못하면 없다 |
 | `deploy_started` | info | `stack`, `commit`, `deploy_id` | signet 이 배포를 시작 |
 | `deploy_succeeded` | info | `stack`, `commit`, `deploy_id` | 배포 완료 |
 | `deploy_failed` | critical | `stack`, `commit`, `deploy_id` | 배포 단계 실패 — `detail` 앞머리에 사유. 배포 도중 서버가 꺼졌으면 제목이 `배포 중단`, 기록의 `failed_step` 이 `중단` |
@@ -585,7 +585,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - 이 둘은 `admin` 이 아니거나 서버가 `[ops] remote_admin = false` 면 `403 forbidden` 이다.
 - 대기 중인 서명 키는 `GET /signers` 의 `pending[]`, GitHub 토큰 상태는 `/status` 의 `github` 에 있다(조회 토큰으로 읽는다).
 
-쓰기는 아래에 따로 적은 것 말고는 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유). root 부품이 계정·역할을 다시 본다.
+쓰기는 아래에 따로 적은 것 말고는 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유, `account` 에 요청한 계정). root 부품이 계정·역할을 다시 본다.
 
 - `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`(틀린 시도는 로그인과 같이 세고, 쌓이면 `429 rate_limited`), `400 weak_password`(10자 미만 또는 200자 초과).
 - `POST /manage/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(`qr` 은 0/1 문자열의 줄들. 키는 10분 동안 창구의 메모리에만 있다). `{"op": "confirm", "code"}` → `202`. 코드가 틀리면 `400 otp_invalid`. 이미 켠 계정이 새것으로 바꾸는 `begin` 은 OTP 로 로그인한 세션에서만(`403 otp_setup_required`). 켠 뒤에는 다시 로그인해야 OTP 를 확인한 세션이 된다.
@@ -753,6 +753,7 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 스택 설정 `approval` 에 `"merges"` 가 늘었다. GitHub 병합으로 받은 배포만 승인을 기다린다(6.11). `/status` 의 `stacks[].approval` 에 `scope`(`all`·`merges`)가 붙고, `merges` 스택의 `required` 는 끝 커밋에 따라 바뀐다.
 - `commit_seen` 이 병합으로 받은 커밋이면 `warning` 이고, PR 번호 `pr` 이 붙을 수 있다.
 - 계정의 비밀번호나 OTP 가 바뀌면 그 전에 로그인한 세션(`sgs_`·`sgw_`)은 끝난다(0.15.2). 응답은 만료와 같다(`session_required`, 웹은 `unauthorized`). `/manage/password`·`/manage/otp` 로 자기 것을 바꾼 그 세션은 이어진다.
+- 사건 `admin_rejected`·`stack_rejected`·`approval_rejected` 에 요청한 계정 `account` 가 붙는다(0.15.3). 앱은 이것과 `stack` 으로 다른 사람의 요청이 거부된 것을 가려낸다. 없으면(옛 서버) 가려내지 않는다.
 
 v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.
 

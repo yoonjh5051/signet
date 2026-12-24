@@ -65,6 +65,14 @@ def ensure_watch_key(repo):
         return " ".join(f.read().split()[:2])
 
 
+def clear_removed(name):
+    """설정에 없는 스택의 제외 표시를 지운다. 남아 있으면 같은 이름으로 새로 추가한 스택이 말없이 빠진다."""
+    try:
+        os.unlink(f"{c.STACKS_D}/{name}.removed")
+    except FileNotFoundError:
+        pass
+
+
 def add(req):
     name, repo, branch = req.get("name"), req.get("repo"), req.get("branch") or "main"
     template = req.get("template") or "compose"
@@ -115,6 +123,7 @@ def add(req):
     os.makedirs(c.STACKS_D, mode=0o755, exist_ok=True)
     st = {"repo": repo, "branch": branch, "deploy_dir": dd, "mode": "enforce",
           "template": template, "added_at": c.now(), "added_from": _ip(req)}
+    clear_removed(name)
     c.write_json(f"{c.STACKS_D}/{name}.json", st, 0o644)
     c.emit("stack_added", "critical", f"{name} 스택 추가",
            f"{_by(req)} {repo}의 {branch} 브랜치를 추가했습니다.", stack=name, repo=repo, ip=_ip(req),
