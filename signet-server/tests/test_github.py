@@ -96,10 +96,6 @@ class GithubTokenTest(unittest.TestCase):
         self.assertEqual(self.calls, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LookupTest(unittest.TestCase):
     """GitHub 의 답을 읽는 부분."""
 
@@ -248,3 +244,6 @@ class TokenOwnerTest(unittest.TestCase):
         open(c.GH_OWNER_FILE, "w").write("octocat\n")                    # 0.13 이전의 한 줄 형식
         self.assertEqual((c.gh_owner(), c.trusted_gh_owner(), c.owners({})), ("octocat", "octocat", ["octocat"]))
 
+
+if __name__ == "__main__":
+    unittest.main()

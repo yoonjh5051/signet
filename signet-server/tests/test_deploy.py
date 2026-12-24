@@ -456,7 +456,7 @@ class DeployTest(unittest.TestCase):
         self.addCleanup(lambda: setattr(c, "STACKS_D", old))
         c.STACKS_D = f"{self.d}/etc/stacks.d"
         os.makedirs(c.STACKS_D, exist_ok=True)
-        open(f"{c.STACKS_D}/s.toml", "w").write(f'repo = "o/r"\ndeploy_dir = "{self.d}/dest"\n{extra}')
+        open(f"{c.STACKS_D}/s.toml", "w").write(f'repo = "o/r"\ndeploy_dir = "{self.d}/dest"\nmode = "enforce"\n{extra}')
 
     toml = ""
 
@@ -640,6 +640,7 @@ class DeployTest(unittest.TestCase):
         b = self.commit({"a.txt": "2"})
         self.st["ci_workflow"] = "ci.yml"
         state = ["pending"]
+        self.addCleanup(setattr, c, "ci_workflow_state", c.ci_workflow_state)      # 되돌리지 않으면 다른 파일의 시험이 이것을 부른다
         c.ci_workflow_state = lambda repo, wf, sha: state[0]
         d = self.tick()
         self.assertEqual((d.get("result"), d["waiting"]["ci"]), (None, "pending"))
