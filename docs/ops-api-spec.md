@@ -752,6 +752,7 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 
 - 스택 설정 `approval` 에 `"merges"` 가 늘었다. GitHub 병합으로 받은 배포만 승인을 기다린다(6.11). `/status` 의 `stacks[].approval` 에 `scope`(`all`·`merges`)가 붙고, `merges` 스택의 `required` 는 끝 커밋에 따라 바뀐다.
 - `commit_seen` 이 병합으로 받은 커밋이면 `warning` 이고, PR 번호 `pr` 이 붙을 수 있다.
+- 계정의 비밀번호나 OTP 가 바뀌면 그 전에 로그인한 세션(`sgs_`·`sgw_`)은 끝난다(0.15.2). 응답은 만료와 같다(`session_required`, 웹은 `unauthorized`). `/manage/password`·`/manage/otp` 로 자기 것을 바꾼 그 세션은 이어진다.
 
 v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.
 
