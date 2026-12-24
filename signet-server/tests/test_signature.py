@@ -283,6 +283,40 @@ class MergeSignatureTest(unittest.TestCase):
         self.assertNotEqual(s["status"], "valid")
         self.assertEqual(s["note"], "병합을 다시 계산하지 못함")
 
+    def test_rollback_does_not_take_a_parent_signed_with_a_dropped_key(self):
+        """되돌리기: 병합이 합친 커밋을 서명한 키를 그 뒤에 뺐으면 그 병합으로 되돌리지 못한다.
+
+        되돌릴 배포본은 지금 배포본의 조상이라, 평소의 "이미 배포된 내용" 규칙을 그대로 쓰면 늘 통과한다.
+        """
+        self.two_branches(feat_key="you")
+        m = self.merge("feat")
+        self.git("switch", "-q", "-c", "next")
+        f2 = self.commit({"d.txt": "next"})
+        self.git("switch", "-q", "main")
+        m2 = self.merge("next")                        # 서명 없는 병합이 이어진 이력
+        tip = self.commit({"e.txt": "tip"})
+
+        def back(sha):
+            return verify.stack_signature(self.repo, sha, self.st, tip, strict=True)
+        self.assertEqual((back(m)["status"], back(m2)["status"]), ("valid", "valid"))
+        with open(verify.ALLOWED) as f:
+            keep = f.read()
+        with open(verify.ALLOWED, "w") as f:
+            f.writelines(ln for ln in keep.splitlines(True) if not ln.startswith("you "))
+        self.assertEqual(self.sig(m, base=tip)["status"], "valid")     # 새 배포에서는 이미 배포된 내용이다
+        s = back(m)
+        self.assertNotEqual(s["status"], "valid")
+        self.assertIn("부모", s["note"])
+        self.assertEqual(back(m2)["status"], "valid")                  # 합친 커밋(f2)과 앞선 병합(서명 없음)은 그대로 받는다
+        self.assertEqual(back(m2)["merge"]["head"], f2)
+        self.assertEqual(back(tip)["status"], "valid")
+        # 스택의 서명자에서 뺀 것도 같다
+        with open(verify.ALLOWED, "w") as f:
+            f.write(keep)
+        st = dict(self.st, signers=["me"])
+        self.assertEqual(verify.stack_signature(self.repo, m, st, tip)["status"], "valid")
+        self.assertNotEqual(verify.stack_signature(self.repo, m, st, tip, strict=True)["status"], "valid")
+
     def test_not_a_merge(self):
         u = self.commit({"a.txt": "1"}, None)
         self.assertIsNone(verify.merge_signature(self.repo, u, self.st, None, {}))

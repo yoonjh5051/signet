@@ -85,21 +85,22 @@ def _plain_signature(repo, sha, st):
     return sig
 
 
-def stack_signature(repo, sha, st, base=None, memo=None):
+def stack_signature(repo, sha, st, base=None, memo=None, strict=False):
     """스택에서 이 커밋을 받을 수 있는가. 배포·검증·사전 확인·되돌리기가 모두 이것을 쓴다.
 
     서명은 유효하지만 그 스택에 허락된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 까닭을 적는다.
     principal 과 fingerprint 는 그대로 둔다(누가 서명했는지는 보여야 한다).
 
     accept_merges 를 끄지 않은 스택이면(기본 켜짐), 서명으로 받지 못한 커밋이 GitHub 병합 커밋인지 본다(merge_signature).
-    base: 지금 배포본(없으면 None). memo: 한 실행 안에서 판정을 기억해 둘 dict.
+    base: 지금 배포본(없으면 None). memo: 한 실행 안에서 판정을 기억해 둘 dict(strict 가 다른 판정과 섞어 쓰지 않는다).
+    strict: 되돌리기. 병합이 합친 두 커밋 가운데 지금은 받지 않는 키로 서명한 것이 있으면 받지 않는다(merge_signature).
     """
     memo = {} if memo is None else memo
     sig = _signed(repo, sha, st, memo)
     if sig["status"] == "valid" or not accepts_merges(st):
         return dict(sig)
     memo.pop("budget", None)            # 병합의 수와 시간은 판정 하나마다 센다
-    m = merge_signature(repo, sha, st, base, memo)
+    m = merge_signature(repo, sha, st, base, memo, strict=strict)
     if m is None:                       # 병합 커밋이 아니다
         return dict(sig)
     if m["status"] == "valid":
@@ -152,7 +153,7 @@ def _deployed_content(repo, p, base):
     return rc == 0
 
 
-def merge_signature(repo, sha, st, base, memo, depth=0):
+def merge_signature(repo, sha, st, base, memo, depth=0, strict=False):
     """GitHub 병합 커밋을 서버가 다시 계산해 받을 수 있는지 본다(명세 9절 v0.14, 서버 README "GitHub에서 병합하기").
 
     반환: 병합 커밋이 아니면 None. 받으면 {"status": "valid", ..., "via": "merge", "merge": {"base", "head"}},
@@ -160,6 +161,10 @@ def merge_signature(repo, sha, st, base, memo, depth=0):
     받는 조건: 부모가 정확히 둘이고, 둘 다 믿을 수 있는 커밋(허용 키의 서명, 이미 배포된 내용,
     이 규칙으로 받을 수 있는 병합)이며, 적어도 하나는 서명으로 믿게 된 것이고,
     git merge-tree 로 다시 계산한 병합의 트리가 그 커밋의 트리와 같다.
+
+    strict(되돌리기): SSH 로 서명했지만 지금은 받지 않는 키의 부모는 "이미 배포된 내용"으로 받아 주지 않는다.
+    되돌릴 배포본은 지금 배포본의 조상이라, 그러지 않으면 폐기한 키로 서명한 쪽이 늘 그 조건으로 통과한다.
+    서명이 없거나 GitHub 가 서명한 부모(이어진 병합)는 그대로 받는다.
     """
     k = ("merge", sha)
     if k in memo:
@@ -191,10 +196,10 @@ def merge_signature(repo, sha, st, base, memo, depth=0):
         if sig["status"] == "valid":
             signed.append((p, sig))
             continue
-        if _deployed_content(repo, p, base):
+        if not (strict and sig.get("kind") == "ssh") and _deployed_content(repo, p, base):
             continue
         if depth < MERGE_DEPTH:
-            m = merge_signature(repo, p, st, base, memo, depth + 1)
+            m = merge_signature(repo, p, st, base, memo, depth + 1, strict)
             if m is not None and m["status"] == "valid":
                 signed.append((p, m))
                 continue
