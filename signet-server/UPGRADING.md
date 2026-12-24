@@ -8,6 +8,12 @@ cd signet-server && sudo ./install.sh --require-signed
 sudo signet doctor
 ```
 
+## 0.15.12
+
+`.env`에 `COMPOSE_FILE`을 적지 않은 서버는 손볼 필요가 없습니다. systemd 유닛과 설정은 바뀌지 않고, 앱도 다시 빌드할 필요가 없습니다.
+
+`COMPOSE_FILE`이 하위 폴더의 파일(예: `deploy/compose.yaml`)을 가리키는 스택은 올린 직후 `sudo signet check <이름>`을 돌려 보세요. `include`·`extends`·`label_file`의 상대 경로를 이제 compose처럼 맨 처음 파일이 있는 폴더에서 찾습니다. 배포 폴더 밖을 읽는 것이 새로 걸리면 `[stacks.<이름>.allow]`의 `binds`에 적습니다.
+
 ## 0.15.11
 
 대부분의 서버는 손볼 필요가 없습니다. systemd 유닛과 설정은 바뀌지 않고, 앱도 다시 빌드할 필요가 없습니다.

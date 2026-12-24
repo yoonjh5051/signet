@@ -149,6 +149,24 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(self.reads(plain, start=("compose.yaml", f"{out}/c.yaml")))
         self.assertEqual(self.reads(plain, start=("compose.yaml", f"{out}/c.yaml"), binds=[out]), [])
 
+    def test_paths_start_from_the_first_file(self):
+        """COMPOSE_FILE 이 하위 폴더를 가리키면 상대 경로의 기준은 배포 폴더가 아니라 맨 처음 파일의 폴더다."""
+        out = os.path.dirname(self.dd) + "/other"
+        os.makedirs(out), os.makedirs(f"{self.dd}/sub")
+        with open(f"{out}/c.yaml", "w") as f:
+            f.write("{}")
+        os.symlink(f"{out}/c.yaml", f"{self.dd}/sub/c.yaml")       # 배포 폴더에는 같은 이름의 평범한 파일이 있다
+        plain = {"c.yaml": {"services": {}}, "z.yaml": {"services": {}}, "sub/z.yaml": {"services": {}}}
+        for body in ({"include": ["c.yaml"]}, {"services": {"w": {"extends": {"file": "c.yaml", "service": "w"}}}},
+                     {"services": {"w": {"label_file": "c.yaml"}}}):
+            files = {**plain, "sub/m.yaml": body, "m.yaml": body}
+            self.assertTrue(self.reads(files, start=("sub/m.yaml",)), body)
+            self.assertTrue(self.reads(files, start=("sub/z.yaml", "m.yaml")), body)
+            self.assertEqual(self.reads(files, start=("z.yaml", "sub/m.yaml")), [], body)
+            self.assertEqual(self.reads(files, start=("sub/m.yaml",), binds=[out]), [], body)
+        # 배포 폴더 안의 상위 폴더로 가는 것은 막지 않는다
+        self.assertEqual(self.reads({**plain, "sub/m.yaml": {"include": ["../c.yaml"]}}, start=("sub/m.yaml",)), [])
+
     def test_yaml_is_wrapped_as_a_whole(self):
         """줄 하나라도 담긴 곳을 빠져나오면 그 줄은 검사하지 않은 것이 된다."""
         got = policy.wrap_yaml("\ufeffa: 1\r\n--- {b: 2}\n---x: 3\n...\n# c")
