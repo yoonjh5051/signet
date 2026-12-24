@@ -40,6 +40,28 @@ class SetupTest(unittest.TestCase):
         t4 = setup.set_key(t3, "accounts", "web_requests", "true")      # 없는 표는 끝에 만든다
         self.assertIs(tomllib.loads(t4)["accounts"]["web_requests"], True)
 
+    def test_set_key_over_many_lines(self):
+        """여러 줄에 걸친 값도 통째로 바꾼다. 배열 안의 줄을 표 머리글로 보지 않는다."""
+        t = ('[ops]  # 창구\nnets = [\n  ["a"],   # 하나\n]\ntrusted_proxies = [\n  "172.20.0.5",   # 프록시\n  "172.20.0.6",\n]\n'
+             'listen = "a:1"\n\n[host]\ndisks = ["/"]\n')
+        out = setup.set_key(t, "ops", "trusted_proxies", '["1.2.3.4"]')
+        self.assertEqual(tomllib.loads(out), {"ops": {"nets": [["a"]], "trusted_proxies": ["1.2.3.4"], "listen": "a:1"},
+                                              "host": {"disks": ["/"]}})
+        self.assertIn("# 창구", out)
+        self.assertEqual(tomllib.loads(setup.set_key(t, "ops", "listen", '"b:2"'))["ops"]["listen"], "b:2")
+
+    def test_listen_is_ipv4_only(self):
+        """창구는 IPv4 로만 듣는다. IPv6 주소를 적으면 서비스가 뜨지 못하므로 받지 않는다."""
+        for ok in ("127.0.0.1:3300", "172.20.0.1:65535"):
+            self.assertTrue(setup.valid_listen(ok), ok)
+        for bad in ("[::1]:3300", "::1:3300", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "1.2.3:80", ":3300", "127.0.0.1:"):
+            self.assertFalse(setup.valid_listen(bad), bad)
+        before = open(f"{self.d}/etc/projects.toml").read()
+        for argv in (["--proxy", "host", "--listen", "[::1]:3300"], ["--proxy", "container", "--proxy-ip", "fd00::5"]):
+            with self.assertRaises(setup.Fail):
+                setup.init(argv)
+        self.assertEqual(open(f"{self.d}/etc/projects.toml").read(), before)
+
     def test_stack_file(self):
         os.makedirs(c.STACKS_D)
         with open(f"{c.STACKS_D}/blog.toml", "w") as f:

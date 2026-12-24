@@ -127,6 +127,18 @@ fn status_loop(shared: Arc<Shared>) {
     }
 }
 
+/// `/events` 가 401 이었을 때 다시 묻기까지. 승인을 기다리는 중이면 같은 토큰이 곧 통하므로 30초마다 묻고,
+/// 아니면 토큰이 바뀔 때까지 묻지 않는다. `awaiting` 은 `/status` 쪽이 적어서 앱을 켠 직후에는 아직 꺼져 있을 수 있다.
+/// 서버가 이 응답에서 바로 알려 준 까닭을 먼저 본다.
+fn denied_wait(e: &ApiError, awaiting: bool) -> Duration {
+    let pending = match e {
+        ApiError::SignerPending => true,
+        ApiError::SignerDeclined => false,
+        _ => awaiting,
+    };
+    Duration::from_secs(if pending { 30 } else { 86400 })
+}
+
 fn events_loop(shared: Arc<Shared>) {
     let mut backoff = 5u64;
     // 앱을 켠 뒤 첫 응답은 꺼져 있던 동안의 사건일 수 있다.
@@ -160,9 +172,9 @@ fn events_loop(shared: Arc<Shared>) {
                 }
             }
             Err(e @ (ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined)) => {
+                let wait = denied_wait(&e, shared.awaiting_approval.load(Ordering::SeqCst));
                 post(Msg::EventsFailed(e));
-                let wait = if shared.awaiting_approval.load(Ordering::SeqCst) { 30 } else { 86400 };
-                nap(&shared, generation, Duration::from_secs(wait), false);
+                nap(&shared, generation, wait, false);
             }
             Err(e) => {
                 post(Msg::EventsFailed(e));
@@ -636,5 +648,22 @@ pub fn manage_error_text(code: &str) -> String {
         "forbidden" => "이 계정으로는 할 수 없습니다 (admin 전용).".into(),
         "not_found" => "서버가 앱의 관리 요청을 받지 않게 설정돼 있습니다 (remote_admin = false).".into(),
         other => stack_error_text(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denied_events_retry() {
+        let secs = |e, awaiting| denied_wait(&e, awaiting).as_secs();
+        // 앱을 켠 직후: 상태 조회가 아직 답을 받지 못했어도 승인 대기면 곧 다시 묻는다
+        assert_eq!(secs(ApiError::SignerPending, false), 30);
+        assert_eq!(secs(ApiError::SignerPending, true), 30);
+        assert_eq!(secs(ApiError::SignerDeclined, true), 86400);
+        // 까닭을 알려 주지 않는 옛 서버
+        assert_eq!(secs(ApiError::Unauthorized, true), 30);
+        assert_eq!(secs(ApiError::Unauthorized, false), 86400);
     }
 }

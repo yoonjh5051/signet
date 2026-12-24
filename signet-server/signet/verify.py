@@ -283,7 +283,8 @@ def process(name, st, cfg):
         "ci": c.ci_state(st, tip), "processed_at": c.now(),
     }
     os.makedirs(f"{c.STATE}/stacks", mode=0o750, exist_ok=True)
-    c.write_json(f"{c.STATE}/stacks/{name}.json", state)
+    with c.Lock("stacks"):                  # 수집 부품이 옛 커밋의 CI 결과로 덮어쓰지 않게(collect.stacks)
+        c.write_json(f"{c.STATE}/stacks/{name}.json", state)
 
     short = f"{tip[:7]} {subject[:80]}"
     tail = " (관찰 모드)" if mode == "observe" else ""

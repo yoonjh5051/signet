@@ -123,6 +123,72 @@ class DeployTest(unittest.TestCase):
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("rejected", "이력"))
 
+    def put(self, files):
+        """이전 배포가 남긴 파일."""
+        for n, body in files.items():
+            os.makedirs(os.path.dirname(f"{self.d}/dest/{n}"), exist_ok=True)
+            with open(f"{self.d}/dest/{n}", "w") as f:
+                f.write(body)
+
+    def test_renamed_files_do_not_stay(self):
+        """이름을 바꾼 파일의 옛 이름은 지운다. 남으면 docker 가 옛 compose.yaml 을 먼저 쓴다. 되돌릴 때도 같다."""
+        body = "services:\n" + "  # 줄\n" * 40
+        a = self.commit({"a.txt": "1", "compose.yaml": body})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.put({"a.txt": "1", "compose.yaml": body})
+        dest = f"{self.d}/dest"
+        self.commit({"docker-compose.yml": body}, rm=("compose.yaml",))
+        self.script("test ! -e compose.yaml; test -f docker-compose.yml; false")
+        self.assertEqual(self.tick()["result"], "failed")
+        self.assertEqual((os.path.exists(f"{dest}/compose.yaml"), os.path.exists(f"{dest}/docker-compose.yml")), (True, False))
+        self.commit({"a.txt": "2"})
+        self.script("test ! -e compose.yaml; test -f docker-compose.yml")
+        self.assertEqual(self.tick()["result"], "succeeded")
+        self.assertEqual((os.path.exists(f"{dest}/compose.yaml"), os.path.exists(f"{dest}/docker-compose.yml")), (False, True))
+
+    def test_file_and_directory_swap(self):
+        """같은 경로가 파일에서 폴더로, 폴더에서 파일로 바뀌어도 배포되고, 실패하면 되돌아간다."""
+        old = {"a.txt": "1", "conf": "f", "sub/deep/x": "x", "sub/y": "y"}
+        a = self.commit(old)
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.put(old)
+        dest = f"{self.d}/dest"
+        sh("git", "rm", "-q", "-r", "conf", "sub", cwd=self.w)
+        b = self.commit({"conf/new": "n", "sub": "file"})
+        self.script("false")
+        d = self.tick()
+        self.assertIn("이전 배포본으로 되돌림", d["reason"])
+        for n, body in old.items():
+            self.assertEqual(open(f"{dest}/{n}").read(), body)
+        self.script("true")
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", b))
+        self.assertEqual((open(f"{dest}/conf/new").read(), open(f"{dest}/sub").read()), ("n", "file"))
+
+    def test_directory_with_other_files_is_not_wiped(self):
+        """파일로 바뀐 폴더에 저장소에 없는 자료가 있으면 지우지 않고 실패한다."""
+        a = self.commit({"a.txt": "1", "sub/y": "y"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.put({"a.txt": "1", "sub/y": "y", "sub/data": "keep"})
+        sh("git", "rm", "-q", "-r", "sub", cwd=self.w)
+        self.commit({"sub": "file"})
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"]), ("failed", "파일 동기화"))
+        self.assertEqual((open(f"{self.d}/dest/sub/data").read(), open(f"{self.d}/dest/sub/y").read()), ("keep", "y"))
+
+    def test_directory_replaced_by_link(self):
+        """폴더 이름을 바꾸고 옛 이름을 링크로 남긴 커밋: 옛 경로를 지우다 링크 너머의 새 파일을 지우지 않는다."""
+        a = self.commit({"a.txt": "1", "conf/x": "x"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.put({"a.txt": "1", "conf/x": "x"})
+        sh("git", "mv", "conf", "config", cwd=self.w)
+        os.symlink("config", f"{self.w}/conf")
+        self.commit({})
+        self.assertEqual(self.tick()["result"], "succeeded")
+        self.assertTrue(os.path.islink(f"{self.d}/dest/conf"))
+        self.assertEqual(open(f"{self.d}/dest/config/x").read(), "x")
+
     def test_script_failure_and_observe(self):
         a = self.commit({"a.txt": "1"})
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})

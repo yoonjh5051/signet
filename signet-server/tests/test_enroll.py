@@ -212,6 +212,26 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(open(enroll.TOKENS).read(), "b" * 64 + " pc2 amy\n" + "c" * 64 + " pc3\n")
         self.assertEqual(enroll.drop_account_tokens("nobody"), [])
 
+    def test_removed_account_loses_pending_requests(self):
+        """지운 계정이 보낸 등록 요청은 버린다. 같은 이름의 새 계정을 만들어도 옛 기기가 그 범위를 얻지 못한다."""
+        self.first()
+        ks = []
+        for n in ("k2", "k3"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/{n}"], check=True)
+            ks.append(open(f"{self.d}/{n}.pub").read().split()[1])
+        enroll.apply(dict(self.req, principal="old-pc", key=ks[0], token_sha256="b" * 64, account="dan"))
+        enroll.apply(dict(self.req, principal="amy-pc", key=ks[1], token_sha256="c" * 64, account="amy"))
+        self.assertEqual(enroll.drop_account_pending("dan"), ["old-pc"])
+        self.assertEqual([p["principal"] for p in enroll.pending()], ["amy-pc"])
+        with self.assertRaises(ValueError):
+            enroll.approve("old-pc")
+        w = json.load(open(enroll.waiting_path()))                        # 그 PC 의 앱은 거부됐다고 안다
+        self.assertEqual((w["pending"], list(w["declined"])), (["c" * 64], ["b" * 64]))
+        self.assertEqual(self.events()[-1], "signer_declined")
+        n = len(self.events())
+        self.assertEqual(enroll.drop_account_pending("nobody"), [])
+        self.assertEqual(len(self.events()), n)
+
     def test_add_signer_command(self):
         """signet add-signer: 서버에서 공개 키를 바로 넣는다. 줄로도, .pub 파일로도 받는다."""
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.d}/k2"], check=True)

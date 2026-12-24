@@ -80,7 +80,9 @@ if [[ ! -s $SIGNERS ]]; then
 fi
 SIGNED=none
 if "${G[@]}" rev-parse HEAD >/dev/null 2>&1; then
-  if "${G[@]}" status --porcelain -- . 2>/dev/null | grep -q .; then
+  # 출력을 다 받아서 본다. grep -q 로 이으면 먼저 끝난 grep 때문에 git 이 실패한 것이 되고(pipefail), 바뀐 파일이
+  # 아주 많을 때 깨끗하다고 볼 수 있다. git 이 답하지 못해도 깨끗하다고 보지 않는다.
+  if ! CHANGES=$("${G[@]}" status --porcelain -- . 2>/dev/null) || [[ -n $CHANGES ]]; then
     SIGNED=dirty
   elif "${G[@]}" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-commit HEAD >/dev/null 2>&1; then
     SIGNED=valid
@@ -142,7 +144,7 @@ rm -rf $LIB/signet.old; [[ -d $LIB/signet ]] && mv $LIB/signet $LIB/signet.old
 mv $LIB/signet.new $LIB/signet; rm -rf $LIB/signet.old
 
 COMMIT=$("${G[@]}" rev-parse HEAD 2>/dev/null || echo unknown)
-DIRTY=$("${G[@]}" status --porcelain -- . 2>/dev/null | grep -q . && echo true || echo false)
+DIRTY=$([[ $SIGNED == dirty ]] && echo true || echo false)
 TAG=$("${G[@]}" describe --tags --exact-match HEAD 2>/dev/null || true)
 printf '{"version": "%s", "tag": "%s", "commit": "%s", "dirty": %s, "signed": %s, "installed_at": "%s"}\n' \
   "$VERSION" "$TAG" "$COMMIT" "$DIRTY" "$([[ $SIGNED == valid ]] && echo true || echo false)" "$(date -u +%FT%TZ)" > $LIB/VERSION.json

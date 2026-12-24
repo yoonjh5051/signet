@@ -139,6 +139,20 @@ def drop_account_tokens(account):
     return gone
 
 
+def drop_account_pending(account):
+    """지운 계정이 보낸 등록 요청을 버린다. 두면 같은 이름의 새 계정을 만든 뒤 승인했을 때 옛 기기가 그 계정의 범위로 조회한다."""
+    items = pending()
+    gone = [p for p in items if p.get("account") == account]
+    if gone:
+        _save_pending([p for p in items if p not in gone])
+        publish(declined=gone)
+        for p in gone:
+            c.emit("signer_declined", "warning", f"서명 키 요청 취소: {p.get('principal')}",
+                   f"요청한 {account} 계정이 없어져 요청을 버렸습니다. 지문은 {p.get('fingerprint')}입니다.",
+                   principal=p.get("principal"), fingerprint=p.get("fingerprint"))
+    return [str(p.get("principal")) for p in gone]
+
+
 def waiting_path():
     return f"{c.STATE}/.signer-tokens.json"
 

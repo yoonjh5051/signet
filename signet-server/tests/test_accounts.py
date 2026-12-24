@@ -1005,6 +1005,21 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(ask(since="2000000", wait=0)[0], ids)             # 서버 기록이 초기화됨
         self.assertEqual(ask(since="abc", wait=0)[0], ids)                 # 번호가 아니면 처음부터
 
+    def test_filtered_events_do_not_hold_back_the_rest(self):
+        """볼 수 없는 사건이 한 묶음을 넘게 이어져도, 그 뒤의 볼 수 있는 사건을 기다리지 않고 준다."""
+        with open(f"{serve.STATE}/events.jsonl", "w") as f:
+            for i in range(1, 251):
+                f.write(json.dumps({"id": f"{i:06d}", "type": "deploy_failed", "severity": "critical",
+                                    "stack": "web" if i in (241, 242) else "other"}) + "\n")
+
+        def ask(since):
+            got = {}
+            serve.H.events(types.SimpleNamespace(send=lambda code, obj: got.update(obj), seen={"web"}, full=True),
+                           {"since": since, "wait": "0"})
+            return [e["id"] for e in got["events"]], got["cursor"]
+        self.assertEqual(ask("000000"), (["000241", "000242"], "000250"))
+        self.assertEqual(ask("000242"), ([], "000250"))                    # 볼 것이 없어도 위치는 끝으로 간다
+
     def test_throttle(self):
         admin.add_account("alice", PW)
         b = {"username": "alice", "password": "wrong password", "name": "pc", "public_key": KEY}
