@@ -322,7 +322,8 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(json.loads(cfg[deploy.RAW])["services"]["web"]["env_file"], [{"path": "/srv/other/.env"}])
         # 검사할 때만 더 넘기는 것: 원격 파일을 읽지 않게 한다. 결과에는 이미 풀려 있어 올릴 때와 다르지 않다
         remote = {"COMPOSE_EXPERIMENTAL_GIT_REMOTE": "false", "COMPOSE_EXPERIMENTAL_OCI_REMOTE": "false"}
-        self.assertTrue(all(cmd[:4] == ["docker", "compose", "--profile", "*"] and e == {**env, **remote} for cmd, e in calls))
+        self.assertTrue(all(cmd[:3] == ["docker", "compose", "--env-file"] and cmd[4:6] == ["--profile", "*"]
+                            and e == {**env, **remote} for cmd, e in calls))
         c.run = lambda cmd, **kw: ((1, "", "unknown flag: --no-env-resolution") if "--no-env-resolution" in cmd
                                    else (0, '{"services": {}}', ""))
         self.assertTrue(deploy.compose_config("s", self.st)[0][deploy.ENV_FILE_UNSEEN])   # 옛 compose: 못 봤다고 남긴다
@@ -335,7 +336,11 @@ class DeployTest(unittest.TestCase):
                          (".env", "A=1\nCOMPOSE_FILE='p.yaml:/srv/q.yaml'  # 둘\n")):
             with open(f"{dd}/{fn}", "w") as f:
                 f.write(text)
-        self.assertEqual(deploy.compose_files(dd), [f"{dd}/compose.yaml", f"{dd}/p.yaml", "/srv/q.yaml"])
+        self.assertEqual(deploy.compose_files(dd, deploy.read_dotenv(dd)), [f"{dd}/p.yaml", "/srv/q.yaml"])
+        self.assertEqual(deploy.compose_files(dd), [f"{dd}/compose.yaml"])
+        self.assertEqual(deploy.compose_files(f"{dd}/none"), [f"{dd}/none/compose.yaml"])   # compose 가 상위 폴더에서 찾지 않게
+        with open(f"{dd}/.env", "w") as f:
+            f.write("A=1\n")
         calls = []
 
         def fake(cmd, **kw):
@@ -351,6 +356,97 @@ class DeployTest(unittest.TestCase):
         with open(f"{dd}/.env", "w") as f:
             f.write("COMPOSE_FILE=${X}.yaml\n")
         self.assertIn("변수", deploy.compose_config("s", self.st)[1])
+
+    def test_dotenv_is_read_once(self):
+        """.env 는 한 번 읽은 사본으로 검사하고 올린다. 링크는 따라가지 않는다(다른 스택의 .env 를 가리킬 수 있다)."""
+        self.addCleanup(setattr, c, "run", c.run)
+        dd = self.st["deploy_dir"]
+        path = f"{dd}/.env"
+        if os.path.exists(path):
+            os.unlink(path)
+        self.assertEqual(deploy.read_dotenv(dd), b"")
+        with open(path, "wb") as f:
+            f.write(b"A=1\n")
+        seen = []
+
+        def fake(cmd, **kw):
+            copy = cmd[cmd.index("--env-file") + 1]
+            with open(copy, "rb") as f:
+                seen.append((copy, f.read(), os.stat(copy).st_mode & 0o777))
+            with open(path, "wb") as f:                 # 검사하는 사이에 컨테이너가 바꿨다
+                f.write(b"COMPOSE_PROJECT_NAME=other\n")
+            return 0, '{"name": "s", "services": {}}', ""
+        c.run = fake
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertEqual((err, cfg[deploy.ENV_RAW]), (None, b"A=1\n"))
+        self.assertEqual({x[1:] for x in seen}, {(b"A=1\n", 0o600)})
+        self.assertFalse(any(os.path.exists(x[0]) for x in seen))
+        with open(path, "wb") as f:
+            f.write(b"x" * ((1 << 20) + 1))
+        self.assertIn("너무 큼", deploy.compose_config("s", self.st)[1])
+        os.unlink(path)
+        with open(f"{self.d}/other.env", "w") as f:
+            f.write("DB_PASSWORD=x\n")
+        os.symlink(f"{self.d}/other.env", path)
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertIsNone(cfg)
+        self.assertIn("링크", err)
+        os.unlink(path)
+        os.mkdir(path)
+        self.assertIsNone(deploy.compose_config("s", self.st)[0])
+
+    def test_rollback_evicts_containers_in_the_way(self):
+        """지금 컨테이너가 옛 설정의 경로를 쓰기로 물고 있으면 되돌리기는 그것을 지우고 다시 본다. 평소 배포는 막는다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        log = types.SimpleNamespace(w=lambda *_: None)
+        self.st["template"] = "compose"
+        self.st["allow"] = {}
+        dd = self.st["deploy_dir"]
+        os.makedirs(f"{dd}/data")
+        up, gone, svc = ["web", "side"], [], {"image": "x", "volumes": [{"type": "bind", "source": f"{dd}/data/in", "target": "/in"}]}
+        own = ["side"]                                  # web 은 같은 폴더에서 다른 이름으로 띄운 것이다
+        mounts = {"web": f"{dd}/data", "side": f"{dd}/elsewhere"}
+
+        def fake(cmd, **kw):
+            if cmd[1] == "ps":
+                if "{{.Names}}" in cmd:                 # 이 프로젝트의 컨테이너
+                    return 0, "\n".join(own), ""
+                if "--no-trunc" not in cmd:             # project_conflict: 이 이름을 쓰는 다른 스택은 없다
+                    return 0, "", ""
+                return 0, "".join(f"{x}\t{deploy.checked_path('s')}\t/x\n" for x in up), ""
+            if cmd[1] == "rm":
+                gone.append(cmd[-1])
+                up.remove(cmd[-1])
+                return 0, "", ""
+            if "inspect" in cmd:
+                return 0, json.dumps([{"Name": "/" + cmd[-1], "Mounts": [{"Type": "bind", "RW": True, "Source": mounts[cmd[-1]]}]}]), ""
+            return 0, json.dumps({"name": "s", "services": {"web": svc}}), ""
+        c.run = fake
+        self.assertIsNotNone(deploy.policy_check("s", self.st, log))
+        self.assertEqual(gone, [])
+        svc["privileged"] = True                        # 되돌릴 설정 자체가 허락되지 않으면 돌던 것을 건드리지 않는다
+        self.assertIsNotNone(deploy.policy_check("s", self.st, log, back=True))
+        self.assertEqual(gone, [])
+        del svc["privileged"]
+        self.assertIsNotNone(deploy.policy_check("s", self.st, log, back=True))
+        self.assertEqual(gone, [])                      # 되돌리기가 다시 만들지 않는 것은 지우지 않는다
+        own.append("web")
+        dp = {"before": [{"service": "none", "run": "x"}], "after": []}
+        self.assertIsNotNone(deploy.policy_check("s", self.st, log, dp, back=True))
+        self.assertIsNotNone(deploy.policy_check("s", self.st, log, back=True, hold=lambda p: []))
+        self.assertEqual(gone, [])                      # 어차피 막힐 것이거나 붙잡아 두지 못했으면 지우지 않는다
+        held = []
+        self.assertIsNone(deploy.policy_check("s", self.st, log, back=True, hold=lambda p: held.append((p, list(gone))) or [1]))
+        self.assertEqual((held, gone), ([("s", [])], ["web"]))      # 붙잡아 둔 다음에 지운다
+
+    def test_snapshot_without_a_checked_config(self):
+        """정책 검사에서 막힌 뒤에는 검사한 설정이 없다. 그래도 지금 컨테이너의 이미지를 붙잡아 둔다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        self.assertFalse(os.path.exists(deploy.checked_path("s")))
+        c.run = lambda cmd, **kw: (0, "c1\n" if cmd[1] == "ps" else "app:1\tsha256:aa\n" if cmd[1] == "inspect" else "", "")
+        log = types.SimpleNamespace(w=lambda *_: None)
+        self.assertEqual(deploy.snapshot_containers("s", self.st, log, "s"), [("app:1", "sha256:aa", "signet-rollback/s:0")])
+        self.assertEqual(deploy.snapshot_containers("s", self.st, log, None), [])
 
     @unittest.skipUnless(shutil.which("docker", path=c.GIT_ENV["PATH"]), "docker compose 가 있어야 한다")
     def test_outside_reads_with_real_compose(self):
@@ -382,6 +478,37 @@ class DeployTest(unittest.TestCase):
             cfg, err = deploy.compose_config("s", self.st)
             self.assertIsNone(cfg, bad)
             self.assertIn("밖의 파일", err)
+        # .env 를 compose 와 다르게 읽더라도, 합치는 것은 검사한 그 파일들뿐이다
+        put(f"{dd}/compose.yaml", s)
+        for env in ('COMPOSE_FILE=compose.yaml:../other-stack/c.yaml\nX="\nCOMPOSE_FILE=compose.yaml\n"\n',
+                    "\ufeffCOMPOSE_FILE=compose.yaml:../other-stack/c.yaml\n",
+                    'COMPOSE_FILE="compose.yaml:\\0056\\0056/other-stack/c.yaml"\n'):
+            put(f"{dd}/.env", env + "COMPOSE_PATH_SEPARATOR=:\n")
+            cfg, err = deploy.compose_config("s", self.st)
+            self.assertNotIn("db", (cfg or {}).get("services", {}), env)
+        os.unlink(f"{dd}/.env")
+        # 기본으로 고르는 파일과 순서가 compose 와 같다
+        for fn in deploy.DEFAULT_FILES + deploy.DEFAULT_OVERRIDES:
+            put(f"{dd}/{fn}", f"services: {{w: {{image: w, environment: [\"{'O' if 'override' in fn else 'F'}={fn}\"]}}}}\n")
+        for fn in deploy.DEFAULT_FILES:
+            mine = deploy.compose_config("s", self.st)[0]["services"]
+            rc, theirs, err = c.run(["docker", "compose", "config", "--format", "json"], cwd=dd, env=deploy.compose_env())
+            self.assertEqual((rc, json.loads(theirs or "{}").get("services")), (0, mine), err)
+            os.unlink(f"{dd}/{fn}"), os.unlink(f"{dd}/{deploy.DEFAULT_OVERRIDES[deploy.DEFAULT_FILES.index(fn)]}")
+        # 서버에만 있는 override 도 같다: 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있다
+        put(f"{dd}/compose.yaml", s)
+        put(f"{dd}/compose.override.yaml", "include: [{path: j.yaml, env_file: ../other-stack/.env}]\n")
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertIsNone(cfg)
+        self.assertIn("밖의 파일", err)
+        os.unlink(f"{dd}/compose.override.yaml")
+        # 검사한 뒤에 .env 가 바뀌어도 올릴 때의 프로젝트 이름은 검사한 그 이름이다
+        cfg, err = deploy.compose_config("s", self.st)
+        self.assertIsNone(err)
+        deploy.keep_checked("s", cfg[deploy.RAW], cfg[deploy.ENV_RAW])
+        put(f"{dd}/.env", "COMPOSE_PROJECT_NAME=other-stack\n")
+        rc, got, err = deploy.docker("s", self.st, "compose", "config", "--format", "json")
+        self.assertEqual((rc, json.loads(got)["name"]), (0, cfg["name"]), err)
 
     def test_dollar_paths_are_checked_as_docker_uses_them(self):
         """compose 는 $ 를 $$ 로 적어 낸다. 정책 검사는 docker 가 실제로 여는 경로를 봐야 한다."""
@@ -1034,6 +1161,7 @@ class DeployTest(unittest.TestCase):
         os.makedirs(f"{work}/bin")
         with open(f"{work}/compose.yaml", "w") as f:
             f.write("services:\n  web:\n    image: x\n")
+        open(f"{work}/checked.env", "w").close()
         with open(f"{work}/bin/docker", "w") as f:    # 부른 인자를 적고, 빌드에서 실패한다
             f.write('#!/bin/sh\necho "$*" >> "$HOME/docker.log"\ncase "$*" in *build*) exit 1;; esac\nexit 0\n')
         os.chmod(f"{work}/bin/docker", 0o755)
@@ -1044,7 +1172,7 @@ class DeployTest(unittest.TestCase):
             except FileNotFoundError:
                 pass
             env = dict(deploy.compose_env(), PATH=f"{work}/bin:{deploy.compose_env()['PATH']}", HOME=work, DEPLOY_DIR=work,
-                       SIGNET_COMPOSE_FILE=f"{work}/compose.yaml",
+                       SIGNET_COMPOSE_FILE=f"{work}/compose.yaml", SIGNET_ENV_FILE=f"{work}/checked.env", SIGNET_PROJECT="tpl",
                        SIGNET_PRUNE_FILTER="label=com.docker.compose.project=tpl")
             if later:
                 env["SIGNET_PRUNE_LATER"] = "1"
@@ -1064,11 +1192,11 @@ class DeployTest(unittest.TestCase):
         os.makedirs(f"{work}/bin")
         with open(f"{work}/compose.yaml", "w") as f:
             f.write("services:\n  web:\n    image: x\n    privileged: true\n")      # 검사 뒤에 바뀐 파일
-        with open(f"{work}/bin/docker", "w") as f:    # 부른 인자와 COMPOSE_FILE 을 적는다
-            f.write('#!/bin/sh\necho "${COMPOSE_FILE:-없음} $*" >> "$HOME/docker.log"\n'
+        with open(f"{work}/bin/docker", "w") as f:    # 부른 인자와 COMPOSE_FILE, 프로젝트 이름을 적는다
+            f.write('#!/bin/sh\necho "${COMPOSE_FILE:-없음} ${COMPOSE_PROJECT_NAME:-없음} $*" >> "$HOME/docker.log"\n'
                     'case "$*" in *"config --services"*) echo web;; esac\nexit 0\n')
         os.chmod(f"{work}/bin/docker", 0o755)
-        checked = f"{self.d}/checked.json"
+        checked, dotenv = f"{self.d}/checked.json", f"{self.d}/checked.env"
         base = dict(deploy.compose_env(), PATH=f"{work}/bin:{deploy.compose_env()['PATH']}", HOME=work, DEPLOY_DIR=work,
                     SIGNET_WAIT_TIMEOUT="30")
         p = subprocess.run(["/bin/bash", tpl], env=base, cwd=work, capture_output=True, text=True, timeout=60)
@@ -1078,14 +1206,22 @@ class DeployTest(unittest.TestCase):
         p = subprocess.run(["/bin/bash", tpl], env=dict(base, SIGNET_COMPOSE_FILE=checked), cwd=work,
                            capture_output=True, text=True, timeout=60)
         self.assertNotEqual(p.returncode, 0)                  # 파일이 없다
+        base.update(SIGNET_PROJECT="tpl2", SIGNET_ENV_FILE=dotenv)
         open(checked, "w").write('{"name": "tpl2", "services": {"web": {"image": "x"}}}')
         p = subprocess.run(["/bin/bash", tpl], env=dict(base, SIGNET_COMPOSE_FILE=checked), cwd=work,
                            capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(p.returncode, 0)                  # 검사할 때의 .env 사본이 없다
+        self.assertFalse(os.path.exists(f"{work}/docker.log"))
+        open(dotenv, "w").close()
+        p = subprocess.run(["/bin/bash", tpl], env=dict(base, SIGNET_COMPOSE_FILE=checked), cwd=work,
+                           capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        calls = open(f"{work}/docker.log").read().splitlines()
-        compose = [x for x in calls if " compose " in f" {x.split(' ', 1)[1]} "]
+        calls = [x.split(" ", 2) for x in open(f"{work}/docker.log").read().splitlines()]
+        compose = [x[2] for x in calls if x[2].startswith("compose ")]
         self.assertGreaterEqual(len(compose), 4)
-        self.assertEqual({x.split(" ", 1)[0] for x in calls}, {checked})    # 모든 docker 호출이 검사한 설정을 본다
+        self.assertTrue(all(x.startswith(f"compose --env-file {dotenv} ") for x in compose), compose)
+        # 모든 docker 호출이 검사한 설정과 이름을 본다
+        self.assertEqual({(x[0], x[1]) for x in calls}, {(checked, "tpl2")})
 
     def test_policy_keeps_what_it_checked(self):
         """정책 검사를 통과하면 검사한 설정의 원문을 root 600 으로 남기고, 통과하지 못하면 예전 것도 지운다.
@@ -1108,13 +1244,18 @@ class DeployTest(unittest.TestCase):
         path = deploy.checked_path("s")
         self.assertEqual((open(path).read(), os.stat(path).st_mode & 0o777), (text, 0o600))
         self.assertTrue(all("COMPOSE_FILE" not in env for _, env in runs))     # 검사는 배포 폴더의 파일을 읽는다
+        dotenv = deploy.checked_env_path("s")
+        self.assertEqual(os.stat(dotenv).st_mode & 0o777, 0o600)
         runs.clear()
         deploy.docker("s", self.st, "compose", "up", "-d")
         deploy.docker("s", self.st, "image", "inspect", "x")
         self.assertEqual([env.get("COMPOSE_FILE") for _, env in runs], [path, None])
+        # 배포 폴더의 .env 를 다시 읽지 않고, 거기 적힌 이름이 검사한 이름을 이기지도 못한다
+        self.assertEqual(runs[0][0], ["docker", "compose", "--env-file", dotenv, "up", "-d"])
+        self.assertEqual((runs[0][1]["COMPOSE_PROJECT_NAME"], runs[0][1]["COMPOSE_PATH_SEPARATOR"]), ("s", ":"))
         text = '{"name": "s", "services": {"web": {"image": "x", "privileged": true}}}'
         self.assertIsNotNone(deploy.policy_check("s", self.st, log))
-        self.assertFalse(os.path.exists(path))
+        self.assertFalse(os.path.exists(path) or os.path.exists(dotenv))
         self.assertEqual(deploy.docker("s", self.st, "compose", "up", "-d")[0], 1)    # 검사한 설정이 없으면 올리지 않는다
 
     def test_held_writes(self):

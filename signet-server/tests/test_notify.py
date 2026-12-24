@@ -85,6 +85,39 @@ class NotifyTest(unittest.TestCase):
             self.assertEqual(notify.main(), 0)
             check(self.got[-1][1], self.got[-1][0])
 
+    def test_redirect_and_broken_answer_are_failures(self):
+        """다른 주소로 넘기는 답과 HTTP 가 아닌 답은 실패다. 보낸 것으로 알고 커서를 넘기면 그 알림은 사라진다."""
+        import socket
+        notify.main()
+        c.emit("x", "critical", "사건", "")
+        at = open(f"{notify.DIR}/cursor").read()
+        hook = f"http://127.0.0.1:{self.srv.server_address[1]}/hook"
+        s = socket.socket()
+        self.addCleanup(s.close)
+        s.bind(("127.0.0.1", 0))
+        s.listen(8)
+        answer = [b""]
+
+        def serve():
+            while True:
+                try:
+                    conn = s.accept()[0]
+                except OSError:
+                    return
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(answer[0])
+        threading.Thread(target=serve, daemon=True).start()
+        self.conf("discord", url=f"http://127.0.0.1:{s.getsockname()[1]}/")
+        for text in (f"HTTP/1.1 302 Found\r\nLocation: {hook}\r\nContent-Length: 0\r\n\r\n", "garbage\r\n\r\n"):
+            answer[0] = text.encode()
+            self.assertEqual(notify.main(), 1, text)
+            self.assertFalse(json.load(open(f"{notify.DIR}/health.json"))["ok"])
+            self.assertEqual(open(f"{notify.DIR}/cursor").read(), at)
+            with self.assertRaises(ValueError):
+                notify.test()
+        self.assertEqual(self.got, [])
+
     def test_event_numbers_past_six_digits(self):
         with open(c.EVENTS, "w") as f:
             f.write(json.dumps({"id": "999999", "at": c.now(), "severity": "critical", "type": "x", "title": "앞"}) + "\n")

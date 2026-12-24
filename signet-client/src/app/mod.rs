@@ -93,6 +93,8 @@ pub enum ScrollId {
     Page,
     /// 스택 등록 창의 저장소 목록.
     Repos,
+    /// 되돌리기 창의 배포본 목록.
+    Targets,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -301,6 +303,8 @@ pub struct Prompt {
     pub busy: bool,
     /// 이 창에서 넣은 암호로 커밋에 서명하는 중이다. 창 없이 하는 서명이 끝난 것과 가려낸다.
     pub signing: bool,
+    /// 암호를 보낼 때의 `Vault::locks`. 확인이 끝나기 전에 잠갔으면 풀지 않는다.
+    pub locks: u64,
 }
 
 /// git 서명 설정 (global).

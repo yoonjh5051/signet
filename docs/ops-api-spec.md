@@ -294,7 +294,7 @@ PC 의 앱이 **서버의 계정**으로 자기 공개 키를 등록하고, 조�
 
 계정은 signet 계정이다. 서버 관리자가 `signet add-account <이름>` 으로 만들거나, admin 계정이 앱에서 서명한 승인을 붙여 만든다(6.14). 서버의 다른 웹 로그인 계정과는 별개다. 서버에 계정이 하나도 없으면 이 절과 6절의 `POST` 는 모두 `404 not_found` 다.
 
-요청 (`Content-Type: application/json`, 본문 4KB 이하):
+요청 (`Content-Type: application/json`, 본문 16KB 이하. 0.15.9 까지는 4KB):
 
 ```json
 {
@@ -593,9 +593,9 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 - 이 둘은 `admin` 이 아니거나 서버가 `[ops] remote_admin = false` 면 `403 forbidden` 이다.
 - 대기 중인 서명 키는 `GET /signers` 의 `pending[]`, GitHub 토큰 상태는 `/status` 의 `github` 에 있다(조회 토큰으로 읽는다).
 
-쓰기는 아래에 따로 적은 것 말고는 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유, `account` 에 요청한 계정). root 부품이 계정·역할을 다시 본다.
+쓰기는 아래에 따로 적은 것 말고는 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유, `account` 에 요청한 계정. 요청한 본인에게는 역할과 상관없이 온다). root 부품이 계정·역할을 다시 본다.
 
-- `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`(틀린 시도는 로그인과 같이 세고, 쌓이면 `429 rate_limited`), `400 weak_password`(10자 미만 또는 200자 초과). root 부품이 현재 비밀번호를 다시 확인한다(0.15.9). `POST /manage/otp` 의 `confirm` 도 같다.
+- `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`(틀린 시도는 로그인과 같이 세고, 쌓이면 `429 rate_limited`), `400 weak_password`(10자 미만 또는 200자 초과). root 부품이 현재 비밀번호를 다시 확인한다(0.15.9). `POST /manage/otp` 의 `confirm` 도 같다. `begin` 뒤에 비밀번호가 바뀌었으면 `confirm` 은 `400 bad_request` 다(0.15.10). `begin` 부터 다시 한다.
 - `POST /manage/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(`qr` 은 0/1 문자열의 줄들. 키는 10분 동안 창구의 메모리에만 있다). `{"op": "confirm", "code"}` → `202`. 코드가 틀리면 `400 otp_invalid`. 이미 켠 계정이 새것으로 바꾸는 `begin` 은 OTP 로 로그인한 세션에서만(`403 otp_setup_required`). 켠 뒤에는 다시 로그인해야 OTP 를 확인한 세션이 된다.
 - 아래는 `admin` 만(`403 forbidden`). 서버가 `[ops] remote_admin = false` 면 `404`.
   - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "pw"?, "role"?, "repos"?, "approval"?}`. 자기 계정의 `role`·`remove`·`passwd`·`clear_otp` 는 `400 self`(v0.13, 자기 비밀번호는 `/manage/password`). `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부). 형식 오류는 `400 bad_request`(`op` 없음), `400 invalid_name`(모르는 `op` 이나 이름), `400 invalid_role`, `400 invalid_repo`, `400 weak_password` 다.
@@ -764,6 +764,9 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 사건 `admin_rejected`·`stack_rejected`·`approval_rejected` 에 요청한 계정 `account` 가 붙는다(0.15.3). 앱은 이것과 `stack` 으로 다른 사람의 요청이 거부된 것을 가려낸다. 없으면(옛 서버) 가려내지 않는다.
 - 계정을 지우면 그 계정이 보낸 승인 대기 중인 키 등록 요청도 버린다(0.15.4). 요청마다 `signer_declined` 사건이 나고, 그 토큰의 `401` 은 `signer_declined` 다.
 - 새 커밋을 받지 못하는 스택에 `/status` 의 `stacks[].watch_error` 가 붙고, 사건 `watch_failed`·`watch_recovered` 가 난다(0.15.6). 받는 역할은 배포 사건과 같다.
+- `POST /manage/otp` 의 `confirm` 이, `begin` 뒤에 비밀번호가 바뀌었으면 `400 bad_request` 로 답한다(0.15.10). 전에는 `202` 로 받고 뒤에서 거부했다.
+- 사건 `admin_rejected` 는 요청한 본인에게 역할·저장소 범위와 상관없이 온다(0.15.10). 전에는 `admin` 에게만 갔다.
+- 요청 본문을 16KB 까지 받는다(0.15.10). 전에는 4KB 였다.
 - 승인을 기다리는 키를 다른 이름이나 계정으로 다시 등록하면 `POST /signers` 가 `400 key_pending` 으로 답한다(0.15.8). 전에는 `202` 로 받아 기다리던 요청의 이름과 계정을 바꿨다.
 - 비밀번호 기록 `pw` 의 `n` 에서 `131072` 를 뺐다(0.15.8). 창구가 그 기록으로 로그인을 확인하지 못했다.
 - 창구는 본문의 길이가 분명하지 않은 요청(`Transfer-Encoding`, 둘 이상이거나 숫자가 아닌 `Content-Length`)에 `400` 으로 답하고 연결을 닫는다(0.15.8).

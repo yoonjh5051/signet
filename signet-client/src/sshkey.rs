@@ -133,17 +133,26 @@ pub fn generate(key: &str, comment: &str, nonce: &str) -> Result<(), String> {
     if Path::new(key).exists() || Path::new(&pub_path(key)).exists() {
         return Err("같은 이름의 키 파일이 이미 있습니다".into());
     }
+    let relay = paths::relay_exe();
+    if !relay.is_file() {
+        return Err(format!("암호를 넘기는 프로그램이 없습니다: {}", relay.display()));
+    }
     if let Some(dir) = Path::new(key).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let mut cmd = Command::new(keygen_exe());
     cmd.args(["-q", "-t", "ed25519", "-C", comment, "-f", key]);
     let out = run_hidden(&mut with_askpass(cmd, nonce)).map_err(|e| format!("ssh-keygen을 실행하지 못했습니다: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
+    // ssh-keygen 은 암호를 받지 못해도 암호 없는 키를 만들고 성공으로 끝난다. 그런 키는 남기지 않는다.
+    if has_no_passphrase(key) {
+        let _ = std::fs::remove_file(key);
+        let _ = std::fs::remove_file(pub_path(key));
+        return Err("암호를 넘기지 못해 암호 없는 키가 만들어졌습니다. 그 키는 지웠습니다. 다시 시도하세요".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -159,5 +168,24 @@ mod tests {
         assert!(!same_key("C:/k/a", "C:/k/b"));
         assert!(!same_key("", ""));
         assert!(accepted_type("ssh-ed25519") && !accepted_type("ssh-rsa"));
+    }
+
+    /// 암호를 넘기지 못하면 키를 남기지 않는다: 중계 프로그램이 없을 때와, 있지만 돌지 않을 때.
+    #[test]
+    fn no_key_without_passphrase() {
+        let relay = paths::relay_exe();
+        if relay.exists() || Command::new(keygen_exe()).arg("-?").output().is_err() {
+            eprintln!("건너뜀: {}", relay.display());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("signet-test-{}", crate::util::random_hex(6)));
+        let key = dir.join("key").to_string_lossy().to_string();
+        assert!(generate(&key, "test", "nonce").unwrap_err().contains("프로그램이 없습니다"));
+        std::fs::write(&relay, b"not a program").unwrap();
+        let out = generate(&key, "test", "nonce");
+        let _ = std::fs::remove_file(&relay);
+        let left = Path::new(&key).exists() || Path::new(&pub_path(&key)).exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.is_err() && !left, "{out:?}");
     }
 }

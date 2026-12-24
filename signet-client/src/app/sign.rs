@@ -62,9 +62,8 @@ impl App {
 
     /// 암호 창을 띄운다. 풀려 있을 때는 창 없이 바로 서명하므로, 이 창은 잠금을 풀 때만 뜬다.
     pub(super) fn open_prompt(&mut self, job: Option<Box<SignJob>>, error: Option<String>) {
-        let has_job = job.is_some();
-        self.prompt = Some(Prompt { job, approve: None, error, busy: false, signing: false });
-        self.show_prompt(if has_job { 486.0 } else { 336.0 });
+        self.prompt = Some(Prompt { job, approve: None, error, busy: false, signing: false, locks: 0 });
+        self.show_prompt();
     }
 
     /// 관리 요청에 붙일 승인에 서명하는 창. 풀려 있어도 암호를 묻는다: 승인 하나하나를 사람이 확인하게 한다.
@@ -73,12 +72,12 @@ impl App {
             self.toast("서명 창이 이미 떠 있습니다");
             return;
         }
-        let more = if job.fp.is_some() { crate::dialogs::APPROVE_FP_H } else { 0.0 };
-        self.prompt = Some(Prompt { job: None, approve: Some(Box::new(job)), error: None, busy: false, signing: false });
-        self.show_prompt(486.0 + more);
+        self.prompt = Some(Prompt { job: None, approve: Some(Box::new(job)), error: None, busy: false, signing: false, locks: 0 });
+        self.show_prompt();
     }
 
-    fn show_prompt(&mut self, height: f32) {
+    fn show_prompt(&mut self) {
+        let Some(height) = self.prompt.as_ref().map(crate::dialogs::prompt_height) else { return };
         self.set_edit(WinKind::Prompt, EditId::PromptPass, "");
         if let Some(h) = self.hwnd(WinKind::Prompt) {
             win::place_prompt(h, 440.0, height);
@@ -180,9 +179,11 @@ impl App {
         // 이 서명을 시작한 암호 창. 창 없이 서명하는 사이에 승인 창이나 잠금 해제 창이 떴을 수 있고, 그 창은 건드리지 않는다.
         let from_prompt = self.prompt.as_ref().is_some_and(|p| p.signing);
         if r.code == 0 {
-            // 창 없이 서명하는 사이에 사용자가 잠갔으면 그대로 둔다.
-            if from_prompt && !self.unlocked() {
-                self.vault.unlock(r.secret);
+            // 서명하는 사이에 잠갔으면 그대로 둔다.
+            if let Some(p) = self.prompt.as_ref().filter(|p| p.signing) {
+                if !self.unlocked() {
+                    self.vault.unlock(r.secret, p.locks);
+                }
             }
             self.last_use = now_unix();
             if !from_prompt && self.settings.notify_silent_sign {
@@ -233,6 +234,7 @@ impl App {
         }
         p.busy = true;
         p.error = None;
+        p.locks = self.vault.locks();
         if let Some(job) = &p.approve {
             signing::run_approve(self.settings.key_path.clone(), job.payload.clone(), secret, self.vault.clone());
             self.set_edit(WinKind::Prompt, EditId::PromptPass, "");

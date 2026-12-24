@@ -12,6 +12,8 @@
 #   SIGNET_PRIVATE_LOG   실패했을 때 컨테이너 로그를 쓸 파일(root 만 읽는다). 없으면 배포 기록에 싣는다.
 #   SIGNET_COMPOSE_FILE  정책 검사를 통과한 설정(root 만 읽는다). compose 는 이것만 읽는다. 배포 폴더의
 #                        compose 파일과 .env 는 검사 뒤에 바뀌었을 수 있어서 다시 읽지 않는다.
+#   SIGNET_ENV_FILE      검사할 때 읽은 .env 의 사본(root 만 읽는다). compose 는 배포 폴더의 .env 대신 이것을 읽는다
+#   SIGNET_PROJECT       검사한 설정의 프로젝트 이름. .env 의 COMPOSE_PROJECT_NAME 이 이것을 이기지 못하게 직접 넘긴다
 #   SIGNET_PRUNE_FILTER  끝날 때 정리할 이미지(이 compose 프로젝트가 빌드한 이름 없는 것). 없으면 정리하지 않는다
 #   SIGNET_PRUNE_LATER   있으면 끝날 때 이미지를 정리하지 않는다. 스택을 함께 배포하는 서버에서는 다른 스택이
 #                        빌드하는 중일 수 있어서, 배포 부품이 모두 끝난 뒤에 한 번 정리한다.
@@ -19,11 +21,15 @@ set -euo pipefail
 cd "$DEPLOY_DIR"
 : "${SIGNET_COMPOSE_FILE:?검사한 compose 설정이 없음}"
 [ -f "$SIGNET_COMPOSE_FILE" ] || { echo "검사한 compose 설정이 없음"; exit 1; }
+: "${SIGNET_PROJECT:?검사한 compose 프로젝트 이름이 없음}"
+[ -f "${SIGNET_ENV_FILE:-}" ] || { echo "검사한 .env 가 없음"; exit 1; }
 # docker 는 정해 둔 환경 변수만 들려서 부른다. compose 파일은 환경 변수에 따라 내용이 달라질 수 있어서
 # (${변수:+…}), 정책 검사 때와 지금이 한 글자도 다르지 않아야 한다. 목록은 배포 부품의 compose_env 와 같다.
 # 이 스크립트가 받은 다른 변수(SIGNET_*, DEPLOY_DIR)와 bash 가 붙이는 것(PWD, SHLVL)은 넘어가지 않는다.
 docker() {
+  if [ "$1" = compose ]; then shift; set -- compose --env-file "$SIGNET_ENV_FILE" "$@"; fi
   env -i PATH="$PATH" HOME="$HOME" LANG="$LANG" COMPOSE_FILE="$SIGNET_COMPOSE_FILE" \
+    COMPOSE_PROJECT_NAME="$SIGNET_PROJECT" COMPOSE_PATH_SEPARATOR=: \
     DOCKER_CLI_HINTS="$DOCKER_CLI_HINTS" BUILDKIT_PROGRESS="$BUILDKIT_PROGRESS" COMPOSE_ANSI="$COMPOSE_ANSI" \
     docker "$@"
 }

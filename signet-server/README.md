@@ -454,7 +454,7 @@ sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 | 기본으로 막는 것 | 허락하는 곳 |
 |---|---|
 | 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`·`label_file`, `build.ssh`의 키 파일, `build.cache_from`·`cache_to`의 `type=local`) | `binds` |
-| compose 파일이 합치며 읽는 배포 폴더 밖의 파일 (`include`와 그 `env_file`·`project_directory`, `extends`의 `file`, `label_file`, `.env`의 `COMPOSE_FILE`). 서버에만 있는 override 파일이 읽는 것은 막지 않습니다 | `binds` |
+| compose 파일이 합치며 읽는 배포 폴더 밖의 파일 (`include`와 그 `env_file`·`project_directory`, `extends`의 `file`, `label_file`, `.env`의 `COMPOSE_FILE`). 서버에만 있는 override 파일이 읽는 것도 같습니다 | `binds` |
 | `include`·`extends`에 적은 원격 파일(git·OCI 주소), 이 항목들의 경로에 쓴 변수(`$`)와 `~` | 허락하지 않습니다 |
 | 영문·숫자로 시작하고 영문·숫자·`_`·`.`·`-`만 쓴 이름이 아닌 볼륨과 네트워크의 `name` (`/etc` 같은 이름은 docker가 호스트 경로로 읽습니다) | 허락하지 않습니다 |
 | `cap_add` | `cap_add` |
@@ -486,7 +486,7 @@ networks = ["proxy"]                # external 로 붙이는 네트워크
 
 알아 둘 것이 몇 가지 있습니다.
 
-- 검사를 통과한 설정은 `/var/lib/signet/deploy-home/<스택>.compose.json`(root만 읽음)에 그대로 적어 두고, 빌드부터 배포 후 단계까지 compose는 이 파일만 읽습니다. 검사한 뒤에 배포 폴더의 compose 파일이나 `.env`가 바뀌어도(배포 폴더를 물고 있는 컨테이너가 고쳐 써도) 올라가는 것은 검사한 설정입니다. 이 파일에는 `.env` 값이 풀려 들어가 있고, `env_file`은 경로로 남아 올릴 때 compose가 읽습니다.
+- 검사를 통과한 설정은 `/var/lib/signet/deploy-home/<스택>.compose.json`(root만 읽음)에 그대로 적어 두고, 빌드부터 배포 후 단계까지 compose는 이 파일만 읽습니다. 검사한 뒤에 배포 폴더의 compose 파일이나 `.env`가 바뀌어도(배포 폴더를 물고 있는 컨테이너가 고쳐 써도) 올라가는 것은 검사한 설정입니다. `.env`도 검사할 때 한 번만 읽어 그 사본(`<스택>.env`, root만 읽음)을 쓰므로, 나중에 `COMPOSE_PROJECT_NAME`이 바뀌어도 다른 스택의 컨테이너를 건드리지 않습니다. 그래서 `.env`는 심볼릭 링크가 아닌 보통 파일이어야 합니다. 설정 파일에는 `.env` 값이 풀려 들어가 있고, `env_file`은 경로로 남아 올릴 때 compose가 읽습니다.
 - compose 파일에서 쓸 수 있는 변수는 서버의 `.env`에 적은 것뿐입니다. `SIGNET_COMMIT` 같은 배포 변수는 compose에 넘기지 않습니다. 검사할 때와 올릴 때 파일의 내용이 달라지지 않게 하려는 것입니다.
 - `signet.config.toml`의 `[deploy] before`·`after`에 적은 서비스는 compose 파일에 있는 서비스여야 합니다.
 - `env_file`이 읽는 경로는 `docker compose config --no-env-resolution`을 아는 compose에서만 검사합니다. 모르는 옛 버전이면 배포 기록에 검사하지 못했다고 남깁니다.
@@ -1004,7 +1004,7 @@ sudo signet list-accounts
 - 계정을 지우면 그 계정으로 등록한 기기의 조회 토큰과, 승인을 기다리는 키 등록 요청도 함께 없앱니다.
 - 관리 계정의 요청과 OTP가 필수인 서버의 요청은 root 부품도 OTP를 확인한 세션에서 왔는지 다시 봅니다. OTP 필수 여부는 창구와 root 부품이 같은 값(앱에서 고른 값, 없으면 `[ops] web_require_otp`)으로 봅니다.
 
-창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 믿기로 한 프록시(이 서버 자신과 `[ops] trusted_proxies`에 적은 주소)가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다). 그 밖의 상대가 적어 보낸 값은 쓰지 않고, 붙은 주소를 그대로 봅니다. 프록시가 컨테이너라면 그 주소를 적어 두어야 합니다([창구에 닿는 길](#창구에-닿는-길)).
+창구 앞의 프록시는 `/ops/v1/` 아래를 통째로 창구(`[ops] listen`)로 보내면 됩니다. 창구는 믿기로 한 프록시(이 서버 자신과 `[ops] trusted_proxies`에 적은 주소)가 붙인 `X-Forwarded-For`의 마지막 값을 요청한 쪽 주소로 봅니다(기록과 시도 횟수 제한에 씁니다). 그 밖의 상대가 적어 보낸 값은 쓰지 않고, 붙은 주소를 그대로 봅니다. 프록시가 컨테이너라면 그 주소를 적어 두어야 합니다([창구에 닿는 길](#창구에-닿는-길)). 헤더가 여러 줄이면 모두 이어서 마지막 값을 봅니다.
 
 지키는 것은 이렇습니다.
 
@@ -1195,7 +1195,7 @@ web = true
 - 자기 계정을 지우거나 자기 역할을 바꿀 수 없고, 마지막 `admin` 계정은 지우거나 내릴 수 없습니다.
 - 설정은 "OTP 필수"(기본 꺼짐) 하나입니다. 고른 값은 `/etc/signet/settings.json`에 적히고 `projects.toml`의 `[ops] web_require_otp`보다 먼저 읽습니다. 앱에서 고른 적이 없으면 `web_require_otp`가 웹과 앱 모두의 OTP 필수 값이 됩니다. 새 서명 키의 관리자 승인은 설정이 아니라 늘 켜져 있습니다.
 - **OTP 필수**를 켜면 OTP가 없는 계정은 키 등록과 스택 요청이 `otp_setup_required`로 거절됩니다. 관리 계정은 이 설정과 상관없이 늘 이렇습니다. 앱의 관리 화면에는 로그인되지만 내 계정 탭만 열리고, 거기서 OTP를 켜고 비밀번호를 바꾸는 것만 됩니다. OTP를 켠 뒤 코드를 넣어 다시 로그인하면 나머지가 됩니다. 서버에서 `sudo signet set-otp <계정>`으로 켜도 됩니다(명세 6.1, 6.14).
-- `[ops] remote_admin = false`를 적으면 앱의 관리(계정, GitHub, 서명 키, 설정)를 받지 않습니다. root 부품도 이 값을 다시 보므로 창구가 요청을 내려놓았더라도 반영하지 않습니다. 자기 비밀번호와 자기 OTP는 그대로 됩니다. 예전 이름 `web_admin`도 읽습니다.
+- `[ops] remote_admin = false`를 적으면 앱의 관리(계정, GitHub, 서명 키, 설정)를 받지 않습니다. root 부품도 이 값을 다시 보므로 창구가 요청을 내려놓았더라도 반영하지 않습니다. 자기 비밀번호와 자기 OTP는 그대로 됩니다. 예전 이름 `web_admin`도 읽습니다. `projects.toml`에 오타가 있어 읽지 못할 때도 관리를 받지 않습니다.
 - **같은 이름으로 새 키가 오면 `이름 중복`으로 표시합니다.** 조회 토큰은 기기 이름마다 하나라서, 승인하면 같은 이름의 기존 기기는 조회가 끊기고 다시 등록해야 합니다.
 
 ### 서명한 승인

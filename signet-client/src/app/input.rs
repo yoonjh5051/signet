@@ -115,14 +115,23 @@ impl App {
     }
 
     pub fn session_locked(&mut self) {
-        if self.settings.lock_on_session_lock && self.unlocked() {
-            self.lock();
+        if self.settings.lock_on_session_lock {
+            self.lock_away();
         }
     }
 
     pub fn suspending(&mut self) {
-        if self.settings.lock_on_sleep && self.unlocked() {
+        if self.settings.lock_on_sleep {
+            self.lock_away();
+        }
+    }
+
+    /// 자리를 떠났다. 이미 잠겨 있어도 적어 둔다: 그때 확인하던 암호로 뒤늦게 풀리면 안 된다.
+    fn lock_away(&mut self) {
+        if self.unlocked() {
             self.lock();
+        } else {
+            self.vault.stay_locked();
         }
     }
 
@@ -148,8 +157,9 @@ impl App {
                 p.busy = false;
                 match result {
                     Ok(true) => {
-                        self.vault.unlock(secret);
-                        self.last_use = now_unix();
+                        if self.vault.unlock(secret, p.locks) {
+                            self.last_use = now_unix();
+                        }
                         self.close_prompt();
                         self.update_tray();
                         self.pump_jobs();

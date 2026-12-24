@@ -86,6 +86,21 @@ class VerifyTest(unittest.TestCase):
         self.assertIn("bad", c.read_json(c.verify_failures()))
         self.assertFalse(os.path.exists(verify.running_path()))
 
+    def test_full_disk_does_not_leave_the_marker(self):
+        """보는 스택을 적지 못해도 검증하고 표시를 치운다. 남으면 systemd 가 쉬지 않고 다시 깨운다."""
+        a = self.commit()
+        self.hand()
+        orig = c.write_json
+        self.addCleanup(setattr, c, "write_json", orig)
+
+        def full(path, *x, **k):
+            if path == verify.running_path():
+                raise OSError(28, "No space left on device")
+            return orig(path, *x, **k)
+        c.write_json = full
+        self.assertIn("적지 못함", self.run_verify()[1])
+        self.assertEqual(self.tip(), a)
+
     def test_unreadable_config_waits_before_the_next_round(self):
         """표시가 남아 있어 끝나자마자 다시 깨어난다. 설정을 고칠 때까지 쉬어 가며 돈다."""
         def broken():

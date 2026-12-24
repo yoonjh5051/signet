@@ -510,16 +510,21 @@ def check(argv):
                     os.unlink(p)
                 if os.path.isfile(f"{dd}/{fn}") and not os.path.islink(f"{dd}/{fn}"):
                     shutil.copy2(f"{dd}/{fn}", f"{tmp}/{fn}")
+                elif fn == ".env" and os.path.islink(f"{dd}/{fn}"):      # 배포에서 막힌다. 링크째 두어 여기서도 걸리게 한다
+                    os.symlink(os.readlink(f"{dd}/{fn}"), f"{tmp}/{fn}")
             look, src = tmp, f"끝 커밋 {tip[:7]}"
     try:
         if look and not any(os.path.exists(f"{look}/{fn}") for fn in project.COMPOSE_FILES):
             line(None if look == dd and not tip else False, "compose 파일", f"{src} 에 없음")
         elif look:
-            conf, err = deploy.compose_config(name, dict(st, deploy_dir=look))
+            seen = dict(st, deploy_dir=look)
+            if tmp:                     # 배포 폴더의 절대 경로는 배포할 때 안쪽이다. 임시 폴더를 보는 지금만 바깥으로 보인다
+                seen["allow"] = {**policy.read_allow(st), "binds": [*policy.read_allow(st)["binds"], dd]}
+            conf, err = deploy.compose_config(name, seen)
             if conf is None:
                 line(False, f"compose 설정 ({src})", err)
             else:
-                conf.pop(deploy.RAW, None)
+                conf.pop(deploy.RAW, None), conf.pop(deploy.ENV_RAW, None)
                 if conf.pop(deploy.ENV_FILE_UNSEEN, None):
                     line(None, "env_file", "이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못합니다")
                 allow = policy.read_allow(st)

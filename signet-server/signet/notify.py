@@ -11,6 +11,7 @@
 사건의 내용(제목·설명·시각·서버 이름)이 그 서비스로 나간다. ip 와 지문은 json 형식에만 싣는다.
 """
 import calendar
+import http.client
 import json
 import os
 import sys
@@ -78,10 +79,23 @@ def build(ev, s):
     return json.dumps(body, ensure_ascii=False).encode("utf-8"), {"Content-Type": "application/json; charset=utf-8"}
 
 
+FAILED = (OSError, urllib.error.URLError, http.client.HTTPException, ValueError)     # 보내기의 실패
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """다른 주소로 넘기는 답을 따라가지 않는다. urllib 은 본문을 버리고 GET 으로 바꿔 따라가서, 로그인 화면의
+    200 을 받고도 보낸 것으로 안다. 따라가지 않으면 HTTPError 가 난다."""
+    def redirect_request(self, *a, **k):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def send(ev, s):
     body, hd = build(ev, s)
     req = urllib.request.Request(s["url"], data=body, method="POST", headers={"User-Agent": "signet-notify", **hd})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with OPENER.open(req, timeout=15) as r:
         if not 200 <= r.status < 300:
             raise OSError(f"HTTP {r.status}")
 
@@ -172,7 +186,7 @@ def main():
             send({"id": todo[0][0]["id"], "at": c.now(), "severity": "critical", "type": "events_lost",
                   "title": "알림 일부를 보내지 못함",
                   "detail": f"사건 {lost}건이 알림으로 나가기 전에 기록에서 밀려났습니다. 앱에서 사건 기록을 확인해 주세요."}, s)
-        except (OSError, urllib.error.URLError, ValueError) as e:
+        except FAILED as e:
             health(False, f"{type(e).__name__}: {str(e)[:150]}", 0)
             return 1
         sent += 1
@@ -180,7 +194,7 @@ def main():
         if want:
             try:
                 send(ev, s)
-            except (OSError, urllib.error.URLError, ValueError) as e:
+            except FAILED as e:
                 health(False, f"{type(e).__name__}: {str(e)[:150]}", sent)
                 print(f"알림 실패: {type(e).__name__}: {e}", file=sys.stderr)
                 return 1                          # 커서를 넘기지 않는다. 다음 주기에 이 사건부터 다시 보낸다
@@ -200,7 +214,7 @@ def test():
     try:
         send({"id": "000000", "at": c.now(), "severity": "info", "type": "notify_test",
               "title": "signet 알림 시험", "detail": "이 글이 보이면 알림이 통합니다."}, s)
-    except (OSError, urllib.error.URLError, ValueError) as e:
+    except FAILED as e:
         raise ValueError(f"보내지 못했습니다: {type(e).__name__}: {e}") from None
     return f"시험 알림을 보냈습니다 (형식 {s['format']}, {s['min_severity']} 이상을 보냅니다)."
 

@@ -24,11 +24,13 @@ root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인�
   run.py deploy --stack <이름> --force [--commit <40자>]
 """
 import contextlib
+import glob
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -58,6 +60,8 @@ ROUND_SEC = 30          # 함께 돌릴 때: 긴 배포가 도는 동안 다른 
 SPAWN_WINDOW = 3600     # 함께 돌릴 때: 이만큼 지나면 새 일을 시작하지 않고, 돌던 것이 끝나면 물러난다(다음 주기가 잇는다)
 ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
 RAW = "\0raw"                  # compose_config 가 검사한 설정의 원문을 실어 보내는 열쇠(검사 전에 뺀다)
+ENV_RAW = "\0env"              # 그때 읽은 .env 의 원문(bytes)을 실어 보내는 열쇠
+HELD = "지금 있는 컨테이너 "      # held_writes 가 컨테이너 이름 앞에 붙이는 말
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}\Z")     # 배포 id. 기록 파일 이름으로 쓴다
 
 
@@ -456,6 +460,11 @@ def checked_path(name):
     return f"{HOME}/{name}.compose.json"
 
 
+def checked_env_path(name):
+    """검사할 때 읽은 .env 의 사본(root 600). 올릴 때 compose 는 배포 폴더의 .env 대신 이것을 읽는다."""
+    return f"{HOME}/{name}.env"
+
+
 def as_loaded(v):
     """`compose config` 출력의 값을, 그 출력을 compose 가 다시 읽었을 때의 값으로 바꾼다.
 
@@ -478,22 +487,51 @@ def last_line(err):
     return (err.strip().splitlines() or ["docker compose config 실패"])[-1][:300]
 
 
-def compose_files(dd):
-    """compose 가 배포 폴더에서 여는 파일들. .env 의 COMPOSE_FILE 이 있으면 그것까지. 읽지 못하면 ValueError."""
-    out = [f"{dd}/{fn}" for fn in project.COMPOSE_FILES + project.OVERRIDES if os.path.lexists(f"{dd}/{fn}")]
+def read_dotenv(dd):
+    """배포 폴더의 .env 원문(bytes). 없으면 빈 것. 링크이거나 보통 파일이 아니거나 너무 크면 ValueError.
+
+    배포 폴더를 쓰기로 물린 컨테이너가 .env 를 다른 스택의 .env 로 가는 링크로 바꿀 수 있다. 따라가지 않는다.
+    """
     try:
-        with open(f"{dd}/.env", encoding="utf-8", errors="replace") as f:
-            env = dict(m.groups() for m in re.finditer(
-                r"(?m)^\s*(?:export\s+)?(COMPOSE_FILE|COMPOSE_PATH_SEPARATOR)\s*[=:][ \t]*(.*?)[ \t]*\r?$", f.read()))
-    except OSError:
-        env = {}
+        fd = os.open(f"{dd}/.env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return b""
+    except OSError as e:
+        raise ValueError(f".env 를 읽을 수 없음 (링크가 아닌 보통 파일이어야 함: {e.strerror})") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):      # 폴더는 fdopen 이 받지 않으므로 먼저 본다
+        os.close(fd)
+        raise ValueError(".env 가 보통 파일이 아님")
+    with os.fdopen(fd, "rb") as f:
+        data = f.read((1 << 20) + 1)
+    if len(data) > 1 << 20:
+        raise ValueError(".env 가 너무 큼 (1MB 까지)")
+    return data
+
+
+# compose 가 기본으로 찾는 순서(compose-go 의 DefaultFileNames, DefaultOverrideFileNames). 각각 처음 있는 것 하나만 쓴다
+DEFAULT_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml")
+DEFAULT_OVERRIDES = ("compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml")
+
+
+def compose_files(dd, dotenv=b""):
+    """compose 에 -f 로 넘길 파일들: .env(원문)의 COMPOSE_FILE, 없으면 compose 가 고르는 기본 파일과 override. 읽지 못하면 ValueError.
+
+    고르는 일을 compose 에 맡기지 않고 여기서 정한 것을 그대로 넘긴다. .env 를 읽는 방법이 compose 와 조금이라도
+    다르면(BOM, 여러 줄 값, 이스케이프) 검사한 파일과 다른 파일이 합쳐진다.
+    """
+    env = dict(m.groups() for m in re.finditer(
+        r"(?m)^\s*(?:export\s+)?(COMPOSE_FILE|COMPOSE_PATH_SEPARATOR)\s*[=:][ \t]*(.*?)[ \t]*\r?$",
+        dotenv.decode("utf-8-sig", "replace")))
     val = {k: re.sub(r"\s+#.*$", "", x).strip().strip("'\"") for k, x in env.items()}
     if "$" in "".join(val.values()):
         raise ValueError(".env 의 COMPOSE_FILE 에 변수를 쓸 수 없음")
-    for p in val.get("COMPOSE_FILE", "").split(val.get("COMPOSE_PATH_SEPARATOR") or ":"):
-        if p.strip():
-            out.append(p.strip() if p.strip().startswith("/") else f"{dd}/{p.strip()}")
-    return out
+    out = [p.strip() if p.strip().startswith("/") else f"{dd}/{p.strip()}"
+           for p in val.get("COMPOSE_FILE", "").split(val.get("COMPOSE_PATH_SEPARATOR") or ":") if p.strip()]
+    if out:
+        return out
+    there = [[f"{dd}/{fn}" for fn in names if os.path.exists(f"{dd}/{fn}")] for names in (DEFAULT_FILES, DEFAULT_OVERRIDES)]
+    # 하나도 없으면 없는 이름을 넘겨 오류가 나게 한다. 넘기지 않으면 compose 가 상위 폴더에서 찾는다
+    return (there[0][:1] or [f"{dd}/{DEFAULT_FILES[0]}"]) + there[1][:1]
 
 
 def compose_parse(text):
@@ -522,16 +560,40 @@ def compose_config(name, st):
     경로째 남겨 검사한다. 올릴 때 compose 가 그 파일을 읽는다(그 경로는 정책 검사가 본다).
     이 옵션을 모르는 옛 compose 에서는 풀린 결과를 쓰고, env_file 경로는 보지 못했다고 표시한다.
     검사할 dict 는 docker 가 실제로 쓸 값이고(as_loaded), RAW 는 출력 그대로다.
+
+    .env 도 한 번만 읽어 root 만 쓰는 폴더의 사본으로 넘긴다(ENV_RAW). override 와 .env 도 다른 파일과 똑같이
+    검사한다: 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있어서, 관리자가 쓴 것인지 알 수 없다.
     """
     dd = st["deploy_dir"].rstrip("/")
     try:
-        bad = policy.outside_reads(dd, compose_files(dd), lambda p: not p.startswith(dd + "/") or p[len(dd) + 1:] in PROTECT,
-                                   policy.read_allow(st)["binds"], compose_parse)
+        dotenv = read_dotenv(dd)
+        files = compose_files(dd, dotenv)
+        bad = policy.outside_reads(dd, files, policy.read_allow(st)["binds"], compose_parse)
     except ValueError as e:
         bad = [str(e)]
     if bad:
         return None, " · ".join(bad[:5])[:600]
-    base = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
+    for old in glob.glob(f"{HOME}/.{name}.*.env*"):       # 도중에 죽은 실행이 남긴 사본
+        try:
+            if time.time() - os.lstat(old).st_mtime > 3600:
+                os.unlink(old)
+        except OSError:
+            pass
+    copy = f"{HOME}/.{name}.{os.getpid()}.env"
+    try:
+        write_private(copy, dotenv)
+        cfg, err = _compose_config(st, copy, files)
+    finally:
+        c.discard(copy)
+    if cfg is not None:
+        cfg[ENV_RAW] = dotenv
+    return cfg, err
+
+
+def _compose_config(st, dotenv, files):
+    """compose_config 의 뒷부분. dotenv: .env 대신 읽힐 파일. files: 합칠 파일(-f 가 .env 의 COMPOSE_FILE 을 이긴다)."""
+    base = ["docker", "compose", "--env-file", dotenv, "--profile", "*", *(x for f in files for x in ("-f", f)),
+            "config", "--format", "json"]
     env = dict(compose_env(), COMPOSE_EXPERIMENTAL_GIT_REMOTE="false", COMPOSE_EXPERIMENTAL_OCI_REMOTE="false")
     rc, out, err = c.run(base + ["--no-env-resolution"], cwd=st["deploy_dir"], env=env, timeout=120)
     unseen = False
@@ -579,7 +641,7 @@ def held_writes(name, st):
             continue                    # 묻는 사이에 없어졌다
         try:
             info = json.loads(got)[0]
-            who = "지금 있는 컨테이너 " + str(info.get("Name") or cid[:12]).lstrip("/")
+            who = HELD + str(info.get("Name") or cid[:12]).lstrip("/")
             for m in info.get("Mounts") or []:
                 if not m.get("RW"):
                     continue
@@ -597,36 +659,61 @@ def held_writes(name, st):
     return held
 
 
-def policy_check(name, st, log, dp=None):
+def evict(name, st, cfg, held, log):
+    """되돌릴 때, 옛 설정이 쓰는 경로를 쓰기로 물고 있는 컨테이너를 지운다. 반환: 다시 본 held_writes.
+
+    그 컨테이너는 되돌리려는 배포의 것이라 어차피 새로 만들어진다. 그대로 두면 정책 검사에 걸려 되돌리지 못한다.
+    지운 뒤에 경로를 다시 보므로, 그 전에 링크로 바꿔 두었어도 검사가 본다.
+    이 프로젝트의 것만 지운다. held_writes 는 배포 폴더에서 다른 이름으로 띄운 것도 담는데, 그것은 되돌리기가 다시 만들지 않는다.
+    """
+    allow = policy.read_allow(st)
+    rc, out, _ = c.run(["docker", "ps", "-a", "--filter", f"label={PRUNE_LABEL}={cfg.get('name')}", "--format", "{{.Names}}"],
+                       env=compose_env(), timeout=60)
+    own = set(out.split()) if rc == 0 else set()
+    who = sorted({w for w, p in held if w.removeprefix(HELD) in own and policy.violations(cfg, st["deploy_dir"], allow, [(w, p)])})
+    for w in who:
+        cid = w.removeprefix(HELD)
+        rc, _, err = c.run(["docker", "rm", "-f", cid], env=compose_env(), timeout=120)
+        log.w(f"  되돌릴 설정의 경로를 물고 있는 컨테이너 지움: {cid}" if rc == 0 else f"  컨테이너 {cid} 를 지우지 못함: {last_line(err)}")
+    return held_writes(name, st) if who else held
+
+
+def policy_check(name, st, log, dp=None, back=False, hold=None):
     """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None
 
     dp: 저장소의 [deploy]. 거기 적은 서비스는 검사한 설정 안에 있는 것이어야 한다.
+    back: 이전 배포본으로 되돌리는 중인가(evict).
+    hold(프로젝트): 컨테이너를 지우기 직전에 불러 지금 것을 붙잡아 둔다. 붙잡지 못하면(거짓) 지우지 않는다.
     """
     drop_checked(name)                  # 검사하지 않은 설정이 남아 쓰이지 않게, 통과했을 때만 새로 둔다
     cfg, err = compose_config(name, st)
     if cfg is None:
         log.w(f"compose 설정 오류: {err}")
         return "compose 설정 오류"
-    raw = cfg.pop(RAW, None)
+    raw, dotenv = cfg.pop(RAW, None), cfg.pop(ENV_RAW, b"")
     if cfg.pop(ENV_FILE_UNSEEN, None):
         log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
+    why = project_conflict(name, st, cfg.get("name"))
     held = held_writes(name, st)
-    bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st), held or ())
+    # 검사하지 않은 서비스를 docker compose run 으로 올리지 못하게
+    extra = [f"{it['service']}: [deploy] {when} 에 적은 서비스가 compose 설정에 없음"
+             for when in ("before", "after") for it in (dp or {}).get(when) or [] if it["service"] not in cfg["services"]]
+    allow = policy.read_allow(st)
+    if (back and held and not why and not extra and not policy.violations(cfg, st["deploy_dir"], allow)
+            and policy.violations(cfg, st["deploy_dir"], allow, held) and (hold is None or hold(cfg.get("name")))):
+        held = evict(name, st, cfg, held, log)
+    bad = policy.violations(cfg, st["deploy_dir"], allow, held or ())
     if held is None:
         bad.append("지금 있는 컨테이너가 무엇을 물고 있는지 확인하지 못함 (docker 가 답하지 않음)")
-    why = project_conflict(name, st, cfg.get("name"))
     if why:
         bad.append(why)
-    for when in ("before", "after"):    # 검사하지 않은 서비스를 docker compose run 으로 올리지 못하게
-        for it in (dp or {}).get(when) or []:
-            if it["service"] not in cfg["services"]:
-                bad.append(f"{it['service']}: [deploy] {when} 에 적은 서비스가 compose 설정에 없음")
+    bad += extra
     for b in bad[:40]:
         log.w("  허락되지 않음: " + b)
     if bad:
         log.w(f"  서버의 projects.toml [stacks.{name}.allow] 에 적은 것만 통과한다")
         return f"허락되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
-    keep_checked(name, raw if raw is not None else json.dumps(cfg))
+    keep_checked(name, raw if raw is not None else json.dumps(cfg), dotenv)
     log.w("통과")
     return None
 
@@ -659,17 +746,29 @@ def project_conflict(name, st, project):
     return None
 
 
-def keep_checked(name, text):
-    """검사한 설정을 그대로 적어 둔다. 배포 폴더의 compose 파일과 .env 는 검사 뒤에도 바뀔 수 있다
-    (배포 폴더를 물고 있는 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
-    .env 의 값은 이미 풀려 있고 경로는 절대 경로다. env_file 은 경로째 남아 올릴 때 compose 가 읽는다."""
+def write_private(path, data):
+    """root 만 읽는 파일로 쓴다(600). 다 쓴 뒤에 옮긴다."""
     os.makedirs(HOME, mode=0o700, exist_ok=True)
-    path = checked_path(name)
     tmp = f"{path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:               # .env 의 조각이 남지 않게
+        c.discard(tmp)
+        raise
+
+
+def keep_checked(name, text, dotenv=b""):
+    """검사한 설정을 그대로 적어 둔다. 배포 폴더의 compose 파일과 .env 는 검사 뒤에도 바뀔 수 있다
+    (배포 폴더를 물고 있는 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
+    .env 의 값은 이미 풀려 있고 경로는 절대 경로다. env_file 은 경로째 남아 올릴 때 compose 가 읽는다.
+
+    .env 도 그때의 사본을 둔다. 설정만 남기면 compose 가 올릴 때 배포 폴더의 .env 를 또 읽어, 거기 적힌
+    COMPOSE_PROJECT_NAME 이 검사한 이름을 이긴다(다른 스택의 컨테이너를 바꾼다)."""
+    write_private(checked_env_path(name), dotenv)
+    write_private(checked_path(name), text.encode("utf-8"))
 
 
 def checked_project(name):
@@ -683,10 +782,11 @@ def checked_project(name):
 
 
 def drop_checked(name):
-    try:
-        os.unlink(checked_path(name))
-    except FileNotFoundError:
-        pass
+    for path in (checked_path(name), checked_env_path(name)):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
 
 
 def docker(name, st, *args, timeout=120):
@@ -694,18 +794,22 @@ def docker(name, st, *args, timeout=120):
     if args[:1] == ("compose",):        # 검사한 설정으로만 올린다(정해진 절차의 스택)
         if not os.path.isfile(checked_path(name)):
             return 1, "", "검사한 compose 설정이 없음"
-        env["COMPOSE_FILE"] = checked_path(name)
+        # .env 에 적힌 이름과 구분자가 검사한 것을 이기지 못하게 직접 정한다(templates/compose.sh 의 docker 도 같다)
+        env.update(COMPOSE_FILE=checked_path(name), COMPOSE_PATH_SEPARATOR=":", COMPOSE_PROJECT_NAME=checked_project(name) or "")
+        if os.path.isfile(checked_env_path(name)):          # 0.15.9 까지의 배포본에는 없다
+            args = ("compose", "--env-file", checked_env_path(name), *args[1:])
     return c.run(["docker", *args], cwd=st["deploy_dir"], env=env, timeout=timeout)
 
 
-def snapshot_containers(name, st, log):
-    """되돌릴 수 있게, 지금 도는 컨테이너들의 이미지를 붙잡아 둔다(rollback = true 인 스택).
+def snapshot_containers(name, st, log, project):
+    """되돌릴 수 있게, 이 프로젝트의 지금 컨테이너들의 이미지를 붙잡아 둔다(rollback = true 이거나 컨테이너를 지우기 전).
 
     새로 빌드하면 같은 이름표가 새 이미지로 넘어가고 옛 이미지는 이름 없이 남아 정리 대상이 된다.
     이름표를 하나 더 붙여 두면 지워지지 않는다. 반환: [(원래 이름, 이미지 id, 붙잡은 이름표)]
     """
     snaps = []
-    rc, out, _ = docker(name, st, "compose", "ps", "-aq")
+    # compose ps 는 검사한 설정이 있어야 돈다. 정책 검사에서 막힌 뒤에는 그 파일이 없으므로 이름표로 찾는다
+    rc, out, _ = docker(name, st, "ps", "-aq", "--filter", f"label={PRUNE_LABEL}={project}") if project else (1, "", "")
     for i, cid in enumerate(out.split() if rc == 0 else []):
         rc, o, _ = docker(name, st, "inspect", "-f", "{{.Config.Image}}\t{{.Image}}", cid)
         parts = o.strip().split("\t")
@@ -751,8 +855,9 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
             f.write(body)
         extra = {"SIGNET_OPTIONAL": " ".join(dp["optional"]),
                  "SIGNET_WAIT_TIMEOUT": str(dp["wait_timeout"]),
-                 "SIGNET_COMPOSE_FILE": checked_path(name)}
+                 "SIGNET_COMPOSE_FILE": checked_path(name), "SIGNET_ENV_FILE": checked_env_path(name)}
         project_name = checked_project(name)
+        extra["SIGNET_PROJECT"] = project_name or ""
         if project_name:                   # 끝날 때 이 프로젝트가 빌드한 이름 없는 이미지만 정리한다
             extra["SIGNET_PRUNE_FILTER"] = f"label={PRUNE_LABEL}={project_name}"
         if not OPTS["prune_images"] or not project_name:
@@ -864,7 +969,7 @@ def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
                 t = time.time()
                 log.w("── 컨테이너 되돌림")
                 # 되돌린 파일도 올리기 전에 지금의 허락 목록으로 다시 본다(허락을 거둔 뒤일 수 있다)
-                ok = not policy_check(name, st, log) and restore_containers(name, st, touched["snaps"], log)
+                ok = not policy_check(name, st, log, back=True) and restore_containers(name, st, touched["snaps"], log)
                 steps.append({"name": "컨테이너 되돌림", "seconds": round(time.time() - t), "ok": ok})
             why = (why + " · " if why else f"{step} 단계 실패 · ") + \
                 ("이전 배포본으로 되돌림" if restored else "되돌리지 못함")
@@ -905,12 +1010,18 @@ def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
         if st.get("template"):          # 서버 스크립트를 쓰는 스택은 root 가 직접 쓴 절차라 검사하지 않는다
             t = time.time()
             log.w("── 정책 검사")
-            err = policy_check(name, st, log, dp)
+            back = bool((extra or {}).get("rollback"))
+            keep = st.get("rollback") is True and old and old != tip
+
+            def hold(project):          # 되돌리기에 실패하면 지운 컨테이너를 되살린다(rollback 을 켜지 않은 스택도)
+                touched["snaps"] = touched["snaps"] or snapshot_containers(name, st, log, project)
+                return touched["snaps"]
+            err = policy_check(name, st, log, dp, back=back, hold=hold)
             steps.append({"name": "정책 검사", "seconds": round(time.time() - t), "ok": not err})
             if err:
                 return done("failed", "정책 검사", err)
-            if st.get("rollback") is True and old and old != tip:
-                touched["snaps"] = snapshot_containers(name, st, log)
+            if keep:
+                hold(checked_project(name))
         try:
             ok, step = run_script(name, st, tip, log, steps, dp, did)
         except project.ConfigError as e:

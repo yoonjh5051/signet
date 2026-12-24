@@ -79,6 +79,7 @@ def check(name, st, cfg, fetched):
     if not os.path.isdir(mirror):
         c.run(["git", "init", "-q", "--bare", mirror], env=env)
     if (repo, branch) not in fetched:
+        c.clear_stale_git(mirror)
         # 이 스택의 브랜치만 받는다. 같은 저장소를 쓰는 스택들의 브랜치를 한 번에 받으면, 그중 하나가
         # 저장소에서 지워졌을 때 git 이 전부 실패해 다른 스택의 새 커밋까지 받지 못한다.
         rc, out, err = c.run(["git", "-C", mirror, *LEAN, "fetch", "-q", "--no-tags", "--prune", url, f"+{ref}:{ref}"],
@@ -96,6 +97,8 @@ def check(name, st, cfg, fetched):
             spec = [f"{processed}..{ref}"]
     bundle = f"{c.PENDING}/{name}.bundle"
     tmp = bundle + ".tmp"
+    for left in (tmp, tmp + ".lock"):       # 앞 실행의 git 이 도중에 죽었으면 남는다. 두면 이 스택은 다시 묶지 못한다
+        c.discard(left)
     rc, out, err = c.run(["git", "-C", mirror, *LEAN, "bundle", "create", "-q", tmp] + spec,
                          env=env, timeout=600)
     if rc != 0:
@@ -106,6 +109,16 @@ def check(name, st, cfg, fetched):
                  {"stack": name, "tip": tip, "seen_at": c.now()}, 0o640)
     print(f"[{name}] 새 커밋 {tip[:7]} 넘김")
     return None
+
+
+def in_turn(names):
+    """볼 순서. 앞 실행이 어느 스택을 보다가 죽었으면(유닛의 시간 한도) 그 다음 스택부터 본다.
+
+    늘 처음부터 보면, 오래 걸리는 저장소 하나가 매번 시간을 다 써서 뒤의 스택은 끝내 확인되지 않는다.
+    """
+    at = (c.read_json(c.watch_at(), {}) or {}).get("stack")
+    i = names.index(at) + 1 if at in names else 0
+    return names[i:] + names[:i]
 
 
 def main():
@@ -119,7 +132,12 @@ def main():
         raise
     rc_all = 0
     fetched = set()
-    for name, st in cfg["stacks"].items():
+    for name in in_turn(list(cfg["stacks"])):
+        st = cfg["stacks"][name]
+        try:
+            c.write_json(c.watch_at(), {"stack": name})
+        except OSError as e:
+            print(f"보는 스택을 적지 못함: {e}", file=sys.stderr)
         try:
             err = check(name, st, cfg, fetched)
         except subprocess.TimeoutExpired as e:
@@ -130,6 +148,7 @@ def main():
         if err:
             rc_all = 1
             print(f"[{name}] {err}", file=sys.stderr)
+    c.discard(c.watch_at())
     try:                                # 끝까지 돌았다는 표시. 오래 없으면 수집 부품이 알린다
         c.write_json(c.watch_done(), {"at": c.now()})
     except OSError as e:

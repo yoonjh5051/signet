@@ -273,7 +273,7 @@ fn sample_app(gfx: &mut Gfx, theme: Theme) -> App {
     app.settings.auto_lock_minutes = 60;
     app.settings.lock_on_session_lock = true;
     app.settings.lock_on_sleep = true;
-    app.vault.unlock(Secret::new("preview".into()));
+    app.vault.unlock(Secret::new("preview".into()), 0);
     app.last_use = now - 300;
     // git 은 이 앱의 서명 중계 프로그램을 쓰도록 등록돼 있고, 자동 서명이 켜져 있다.
     let relay = signet::paths::to_git_path(&signet::paths::relay_exe());
@@ -421,9 +421,37 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
 
     // 잠금 해제 창, 긴급 알림 창 (각자 크기의 작은 창).
     app.vault.lock();
-    app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false, signing: false });
+    app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false, signing: false, locks: 0 });
     shot_with(gfx, 440, 336, theme, dir, "app-unlock", |ui| crate::dialogs::prompt(ui, &app));
+    // 높이가 모자란 화면: 창이 줄어도 암호 칸과 단추가 남고, 배포본이 많아도 되돌리기 단추가 남는다.
+    app.prompt = Some(Prompt {
+        job: None,
+        approve: Some(Box::new(crate::manage::ApproveJob {
+            purpose: crate::manage::ApproveFor::Renew,
+            payload: String::new(),
+            issued: 0,
+            what: "서명 키 승인".into(),
+            target: "new-laptop".into(),
+            fp: Some("SHA256:0123456789abcdefghijABCDEFGHIJ0123456789abc".into()),
+            server: "ops.example.com".into(),
+        })),
+        error: Some("암호가 맞지 않습니다.".into()),
+        busy: false,
+        signing: false,
+        locks: 0,
+    });
+    for h in [558, 460, 430] {
+        shot_with(gfx, 440, h, theme, dir, &format!("app-approve-{h}"), |ui| crate::dialogs::prompt(ui, &app));
+    }
     app.prompt = None;
+    let mut d = StackDialog::preview_op(crate::net::StackOp::Rollback, "blog", "", None);
+    d.targets = (0..20)
+        .map(|i| signet::api::RollbackTarget { commit: format!("{i:040x}"), subject: Some(format!("예시 배포본 {i}")), ..Default::default() })
+        .collect();
+    d.target = Some(1);
+    app.stack_dlg = Some(d);
+    shot_with(gfx, 880, 580, theme, dir, "app-rollback-small", |ui| crate::dialogs::stack(ui, &app));
+    app.stack_dlg = None;
     app.alerts.push(Alert {
         title: "blog 배포 거부".into(),
         detail: "서명 없음 · c0740cf 글 목록에 태그 필터 추가".into(),

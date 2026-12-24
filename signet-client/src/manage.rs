@@ -953,6 +953,11 @@ impl App {
             ManagePost::Rejected(code) if code == "session_required" => {
                 self.manage_logout(Some(net::stack_error_text("session_required")));
             }
+            ManagePost::Rejected(code) if op == Op::OtpConfirm && code == "bad_request" => {
+                // 서버에 시작한 설정이 없다(10분이 지났거나 그사이 비밀번호가 바뀌었다). 보이는 QR 은 쓸 수 없다.
+                self.manage.otp_setup = None;
+                self.mg_notice(NoticeKind::Error, "OTP를 켜지 못했습니다. 시간이 지났거나 비밀번호가 바뀌었습니다. 비밀번호부터 다시 입력하세요.");
+            }
             ManagePost::Rejected(code) => {
                 self.mg_notice(NoticeKind::Error, format!("{}: {}", op.label(), net::manage_error_text(&code)));
             }
