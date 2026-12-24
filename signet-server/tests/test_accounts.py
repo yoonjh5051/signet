@@ -1667,7 +1667,7 @@ class AccountsTest(unittest.TestCase):
             serve.report("login", "", f"9.9.{i}.1", 5)
         serve.report("login", "", "2001:4860:4860::1", 5)
         serve.report("otp_locked", "alice", "1.2.3.4", 5)
-        self.assertEqual([r["kind"] for r in self.dropped()], ["login"] * 3 + ["otp_locked"])
+        self.assertEqual(sorted(r["kind"] for r in self.dropped()), ["login"] * 3 + ["otp_locked"])    # 파일 이름은 무작위다
         serve._reported.clear()
         for i in range(3):                                               # 같은 /64 는 한 곳이다
             serve.report("login", "", f"2001:4860:4860::{i + 1}", 5)
