@@ -73,8 +73,9 @@ impl App {
             self.toast("서명 창이 이미 떠 있습니다");
             return;
         }
+        let more = if job.fp.is_some() { crate::dialogs::APPROVE_FP_H } else { 0.0 };
         self.prompt = Some(Prompt { job: None, approve: Some(Box::new(job)), error: None, busy: false, signing: false });
-        self.show_prompt(486.0);
+        self.show_prompt(486.0 + more);
     }
 
     fn show_prompt(&mut self, height: f32) {

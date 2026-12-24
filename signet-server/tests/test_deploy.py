@@ -1117,6 +1117,30 @@ class DeployTest(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         self.assertEqual(deploy.docker("s", self.st, "compose", "up", "-d")[0], 1)    # 검사한 설정이 없으면 올리지 않는다
 
+    def test_held_writes(self):
+        """이 스택의 컨테이너가 쓰기로 물고 있는 호스트 폴더만 모은다. 모르면 통과시키지 않는다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        dd, mine = self.st["deploy_dir"], deploy.checked_path("s")
+        mounts = [{"Type": "bind", "RW": True, "Source": f"{dd}/data"}, {"Type": "bind", "RW": False, "Source": f"{dd}/ro"},
+                  {"Type": "volume", "RW": True, "Name": "v"}, {"Type": "volume", "RW": True, "Name": "plain"}]
+
+        def fake(cmd, **kw):
+            if "ps" in cmd:
+                return 0, f"one\t{mine}\t/x\ntwo\t/a.yml\t{dd}\nother\t/b.yml\t/srv/other\n", ""
+            if "volume" in cmd:
+                return 0, json.dumps([{"Options": {"type": "none", "o": "bind", "device": "/srv/v"} if cmd[-1] == "v" else None}]), ""
+            if "inspect" in cmd:
+                self.assertNotEqual(cmd[-1], "other")
+                return (0, json.dumps([{"Name": "/s-a-1", "Mounts": mounts}]), "") if cmd[-1] == "one" else (1, "", "No such container")
+            return 0, '{"name": "s", "services": {"web": {"image": "x"}}}', ""
+        c.run = fake
+        self.assertEqual(deploy.held_writes("s", self.st), [("지금 있는 컨테이너 s-a-1", f"{dd}/data"), ("지금 있는 컨테이너 s-a-1", "/srv/v")])
+        c.run = lambda cmd, **kw: (1, "", "down")
+        self.assertIsNone(deploy.held_writes("s", self.st))
+        c.run = lambda cmd, **kw: (1, "", "down") if "--no-trunc" in cmd else fake(cmd) if "ps" not in cmd else (0, "", "")
+        self.st["template"] = "compose"
+        self.assertIn("확인하지 못함", deploy.policy_check("s", self.st, types.SimpleNamespace(w=lambda *_: None)))
+
     def test_prune_only_this_project(self):
         """정해진 절차는 검사한 설정의 프로젝트가 빌드한 이미지만 정리한다. [deploy] prune_images = false 면 정리하지 않는다."""
         self.addCleanup(deploy.OPTS.update, dict(deploy.OPTS))

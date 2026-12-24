@@ -25,3 +25,5 @@ MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
 ReadWritePaths=/var/lib/signet/mirror /var/lib/signet/pending
 MemoryMax=1G
+# 메모리가 모자라 git 하나가 죽어도 감시는 이어서 다음 스택을 본다(기본값은 유닛 전체를 멈춘다)
+OOMPolicy=continue

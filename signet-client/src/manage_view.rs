@@ -433,7 +433,7 @@ fn signers_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
             .collect::<Vec<_>>()
             .join(" · ");
             ui.text(Rect::new(x + 18.0, y + 34.0, w - 250.0, 17.0), &who, font(12.0), t.text2);
-            ui.text(Rect::new(x + 18.0, y + 54.0, w - 250.0, 17.0), &short_fp(&p.fingerprint), font(11.5), t.text3);
+            ui.text(Rect::new(x + 18.0, y + 54.0, w - 250.0, 17.0), &p.fingerprint, font(11.5).mono(), t.text2);
             if replaces {
                 ui.text(Rect::new(x + 18.0, y + 80.0, w - 36.0, 18.0), "같은 이름의 기존 기기가 있습니다. 승인하면 그 기기는 조회가 끊깁니다.", font(12.0).semibold(), t.warn);
             }

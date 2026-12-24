@@ -66,7 +66,7 @@ def otp_due(role):
 # OTP 필수인 서버에서 OTP 없이 로그인한 웹 세션이 쓸 수 있는 경로(OTP 를 켜는 데 필요한 것뿐)
 SETUP_GET = ("/web/me",)
 
-_otp_setup = {}        # 계정 → (만료 시각, 아직 저장하지 않은 OTP 키, 확인 시도 수). 메모리에만 둔다
+_otp_setup = {}        # 계정 → (만료 시각, 아직 저장하지 않은 OTP 키, 확인 시도 수, 현재 비밀번호). 메모리에만 둔다
 FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}\Z")
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\Z")
 ROLLBACK = {"on": False}        # [ops] remote_rollback
@@ -267,6 +267,33 @@ def drop(obj):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(obj, ensure_ascii=False) + "\n")
     os.rename(tmp, f"{ENROLL}/{rid}.json")
+
+
+# 현재 비밀번호를 root 부품에 보이는 자리. systemd 가 준 실행 폴더(/run, 메모리에만 있다)다. main 이 정한다.
+PROOF_DIR = {"path": None}
+
+
+def leave_proof(password):
+    """자기 비밀번호·OTP 를 바꾸는 요청에 붙일, 현재 비밀번호의 쪽지. 반환: 쪽지 이름.
+
+    창구가 확인했다는 말만으로는 root 부품이 믿을 수 없다. 창구가 뚫리면 남의 계정을 "자기 것"이라며 바꿀 수 있다.
+    그래서 root 부품이 비밀번호를 직접 맞춰 본다. 원문이 디스크에 남지 않게 메모리의 폴더에 두고, 읽은 쪽이 지운다.
+    """
+    d = PROOF_DIR["path"]
+    if not d:
+        raise OSError("실행 폴더가 없음")
+    now = time.time()
+    for fn in os.listdir(d):                        # 읽히지 않고 남은 것
+        try:
+            if fn.startswith("proof-") and now - os.stat(f"{d}/{fn}").st_mtime > 120:
+                os.unlink(f"{d}/{fn}")
+        except OSError:
+            pass
+    name = f"proof-{secrets.token_hex(16)}"
+    fd = os.open(f"{d}/{name}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(password)
+    return name
 
 
 def web_store_save():
@@ -964,7 +991,10 @@ class H(BaseHTTPRequestHandler):
             rec = pw(text("new"))
             if not rec:
                 return self.send(400, {"error": "weak_password"})
-            req.update(op="passwd", name=who[0], pw=rec)
+            try:
+                req.update(op="passwd", name=who[0], pw=rec, proof=leave_proof(text("current")))
+            except (OSError, UnicodeError):
+                return self.send(500, {"error": "unavailable"})
             self.keep_session(acc.get(who[0]) or {}, pw=rec)
         elif path == "/manage/otp":                   # 자기 OTP 켜기: 역할과 무관하게 누구나
             now = time.time()
@@ -978,7 +1008,7 @@ class H(BaseHTTPRequestHandler):
                 with _lock:
                     for k in [k for k, v in _otp_setup.items() if v[0] <= now]:
                         del _otp_setup[k]
-                    _otp_setup[who[0]] = (now + 600, secret, 0)
+                    _otp_setup[who[0]] = (now + 600, secret, 0, text("current"))
                 uri = accounts.otp_uri(who[0], secret, "Signet")
                 return self.send(200, {"secret": secret, "uri": uri, "qr": qr.make(uri)})
             with _lock:
@@ -986,14 +1016,17 @@ class H(BaseHTTPRequestHandler):
                 if hit and (hit[0] <= now or hit[2] >= 5):
                     hit = _otp_setup.pop(who[0], None) and None
                 if hit:
-                    _otp_setup[who[0]] = (hit[0], hit[1], hit[2] + 1)
+                    _otp_setup[who[0]] = (hit[0], hit[1], hit[2] + 1, hit[3])
             if text("op") != "confirm" or not hit:
                 return self.send(400, {"error": "bad_request"})
             if not accounts.totp_match(hit[1], text("code")):
                 return self.send(400, {"error": "otp_invalid"})
             with _lock:
                 _otp_setup.pop(who[0], None)
-            req.update(op="set_otp", name=who[0], secret=hit[1], code=text("code"))
+            try:
+                req.update(op="set_otp", name=who[0], secret=hit[1], code=text("code"), proof=leave_proof(hit[3]))
+            except (OSError, UnicodeError):
+                return self.send(500, {"error": "unavailable"})
             self.keep_session(acc.get(who[0]) or {}, otp={"secret": hit[1]})
         elif not ADMIN["on"]:
             return self.send(404, {"error": "not_found"})
@@ -1281,6 +1314,10 @@ class H(BaseHTTPRequestHandler):
 
 
 def main():
+    # systemd 유닛의 RuntimeDirectory= 가 주는 폴더. 없으면(손으로 띄웠거나 예전 유닛) 자기 비밀번호·OTP 를 바꾸지 못한다.
+    run_dir = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
+    if run_dir.startswith("/"):
+        PROOF_DIR["path"] = run_dir
     # /etc/signet/projects.toml 의 [ops] listen = "주소:포트". 없으면 이 서버 안에서만 받는다.
     try:
         import tomllib
@@ -1292,8 +1329,7 @@ def main():
         wm = ops.get("web_session_minutes")
         WEB["ttl"] = 60 * (wm if isinstance(wm, int) and not isinstance(wm, bool) and 5 <= wm <= 720 else 60)
         WEB["require_otp"] = ops.get("web_require_otp") is True
-        # systemd 유닛의 RuntimeDirectory= 가 주는 폴더. 없으면(손으로 띄웠거나 예전 유닛) 메모리에만 둔다.
-        run_dir = os.environ.get("RUNTIME_DIRECTORY", "").split(":")[0]
+        # 웹 세션 표도 그 폴더에 둔다. 없으면 메모리에만 둔다.
         if WEB["on"] and ops.get("web_keep_sessions") is not False and run_dir.startswith("/"):
             WEB_STORE["path"] = os.path.join(run_dir, "web-sessions.json")
             n = web_store_load()

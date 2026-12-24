@@ -556,6 +556,47 @@ def compose_config(name, st):
     return cfg, None
 
 
+def held_writes(name, st):
+    """이 스택의 컨테이너(멈춘 것 포함)가 지금 쓰기로 물고 있는 호스트 폴더: [(누가, 경로)]. 알 수 없으면 None."""
+    def ask(*args):
+        rc, out, _ = c.run(["docker", *args], env=compose_env(), timeout=60)
+        return out if rc == 0 else None
+    out = ask("ps", "-a", "--no-trunc", "--filter", f"label={PRUNE_LABEL}", "--format",
+              '{{.ID}}\t{{.Label "com.docker.compose.project.config_files"}}\t{{.Label "com.docker.compose.project.working_dir"}}')
+    if out is None:
+        return None
+    dd = os.path.realpath(st["deploy_dir"])
+    ids = []
+    for line in out.splitlines():
+        cid, _, rest = line.partition("\t")
+        files, _, wd = rest.partition("\t")
+        if checked_path(name) in files.split(",") or (wd and os.path.realpath(wd) == dd):
+            ids.append(cid)
+    held = []
+    for cid in ids:
+        got = ask("inspect", "--type", "container", cid)
+        if got is None:
+            continue                    # 묻는 사이에 없어졌다
+        try:
+            info = json.loads(got)[0]
+            who = "지금 있는 컨테이너 " + str(info.get("Name") or cid[:12]).lstrip("/")
+            for m in info.get("Mounts") or []:
+                if not m.get("RW"):
+                    continue
+                src = m.get("Source") if m.get("Type") == "bind" else None
+                if m.get("Type") == "volume" and m.get("Name"):      # 호스트 폴더를 묶은 이름 붙은 볼륨
+                    vol = ask("volume", "inspect", m["Name"])
+                    if vol is None:
+                        return None
+                    opts = json.loads(vol)[0].get("Options") or {}
+                    src = opts.get("device") if opts.get("type") in (None, "", "none") else None
+                if isinstance(src, str) and src.startswith("/"):
+                    held.append((who, src))
+        except (ValueError, LookupError, AttributeError, TypeError):
+            return None
+    return held
+
+
 def policy_check(name, st, log, dp=None):
     """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None
 
@@ -569,7 +610,10 @@ def policy_check(name, st, log, dp=None):
     raw = cfg.pop(RAW, None)
     if cfg.pop(ENV_FILE_UNSEEN, None):
         log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
-    bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st))
+    held = held_writes(name, st)
+    bad = policy.violations(cfg, st["deploy_dir"], policy.read_allow(st), held or ())
+    if held is None:
+        bad.append("지금 있는 컨테이너가 무엇을 물고 있는지 확인하지 못함 (docker 가 답하지 않음)")
     why = project_conflict(name, st, cfg.get("name"))
     if why:
         bad.append(why)

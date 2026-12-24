@@ -104,6 +104,23 @@ class CollectTest(unittest.TestCase):
             f.write("[1]")
         self.assertEqual(collect.receive_errors(), {})
 
+    def test_watch_that_never_finishes_is_reported(self):
+        """감시가 도중에 죽으면 실패를 적지 못한다. 끝까지 돈 때가 오래됐으면 모든 스택의 실패로 본다."""
+        self.addCleanup(setattr, c, "MIRROR", c.MIRROR)
+        c.MIRROR = self.d
+        ago = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - s))    # noqa: E731
+        with mock.patch.object(collect.time, "clock_gettime", lambda _: 10 ** 6):
+            self.assertEqual(collect.receive_errors(), {})              # 표시가 아직 없다(막 올린 서버)
+            c.write_json(c.watch_done(), {"at": ago(60)})
+            self.assertEqual(collect.receive_errors(), {})
+            c.write_json(c.watch_done(), {"at": ago(3600)})
+            self.assertEqual(list(collect.receive_errors()), ["*"])
+            c.write_json(c.watch_done(), {"at": [1]})
+            self.assertEqual(collect.receive_errors(), {})
+        c.write_json(c.watch_done(), {"at": ago(3600)})
+        with mock.patch.object(collect.time, "clock_gettime", lambda _: 100):
+            self.assertEqual(collect.receive_errors(), {})              # 막 켠 서버
+
     def test_docker_silence_is_not_recovery(self):
         """docker 가 한 번 답하지 못했다고 "정상화"로 알리지 않는다. 그사이 정말 나아졌으면 그때 알린다."""
         bad = {"running": 1, "total": 2, "unhealthy": ["web-api-1"]}

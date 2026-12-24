@@ -91,6 +91,7 @@ DOCKER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 READS = ("include", "extends", "label_file")            # compose 가 합치면서 읽고 결과에는 경로를 남기지 않는 항목
 MAX_FILES = 64                                          # 따라가며 읽는 compose 파일 수
 REMOTE_FILE = re.compile(r"://|^(git@|github\.com/|oci:)")
+# 빌드 경로에 쓸 수 있는 "xx:" 꼴. 모르는 "xx://" 는 받지 않는다(bake 는 cwd:///etc 를 호스트의 /etc 로 읽는다)
 REMOTE_CONTEXT = ("docker-image://", "service:", "target:", "http://", "https://", "git://", "ssh://", "git@")
 
 
@@ -102,6 +103,51 @@ def _inside(path, roots):
         if real == rr or real.startswith(rr.rstrip("/") + "/"):
             return True
     return False
+
+
+def _steps(path):
+    """path 를 열 때 커널이 거쳐 가는 모든 자리. 심볼릭 링크는 링크가 있는 자리와 가리키는 곳을 모두 담는다.
+    링크가 끝없이 이어지면 None."""
+    out, cur, links = [], "", 0
+    todo = [x for x in path.split("/") if x][::-1]
+    while todo:
+        part = todo.pop()
+        if part == ".":
+            continue
+        if part == "..":
+            cur = cur.rpartition("/")[0]
+            continue
+        here = f"{cur}/{part}"
+        out.append(here)
+        try:
+            target = os.readlink(here)
+        except (OSError, ValueError):
+            cur = here
+            continue
+        links += 1
+        if links > 40:
+            return None
+        if target.startswith("/"):
+            cur = ""
+        todo += [x for x in target.split("/") if x][::-1]
+    return out
+
+
+def _passes(path, top):
+    """path 를 여는 길에 top 폴더 안의 자리가 하나라도 있는가(top 자체는 아니다). 판단할 수 없으면 참.
+
+    닿는 곳만 보면 안 된다. 지금은 배포 폴더 안을 가리키는 링크라도, top 에 쓸 수 있는 컨테이너가 바꿔 놓을 수 있다.
+    """
+    for p in {path, os.path.normpath(path)}:         # compose 는 .. 을 글자로 풀고, 커널은 링크를 따라가며 푼다
+        steps = _steps(p)
+        if steps is None or any(s.startswith(top) for s in steps):
+            return True
+    return False
+
+
+def _bad_scheme(v):
+    """빌드 경로가 signet 이 모르는 "xx://" 인가."""
+    return isinstance(v, str) and "://" in v and not v.startswith(REMOTE_CONTEXT + ("oci-layout://",))
 
 
 def _private_ip(v):
@@ -312,8 +358,12 @@ def outside_reads(deploy_dir, files, own, binds, parse):
     return out
 
 
-def violations(cfg, deploy_dir, allow):
-    """compose config(JSON 을 읽은 dict)에서 허락하지 않은 것의 목록. 비어 있으면 통과."""
+def violations(cfg, deploy_dir, allow, held=()):
+    """compose config(JSON 을 읽은 dict)에서 허락하지 않은 것의 목록. 비어 있으면 통과.
+
+    held: 이 스택의 컨테이너가 지금 쓰기로 물고 있는 호스트 폴더 [(누가, 경로)]. 앞 배포의 컨테이너는 검사와
+    교체 사이에도 돌고 있어서, 새 설정에서 뺀 서비스라도 경로를 링크로 바꿔 놓을 수 있다.
+    """
     out = []
     dd = deploy_dir.rstrip("/")
     if not isinstance(cfg, dict) or not isinstance(cfg.get("services"), dict):
@@ -322,7 +372,7 @@ def violations(cfg, deploy_dir, allow):
     caps = {x.upper().removeprefix("CAP_") for x in allow["cap_add"]}
 
     used = []        # 배포 폴더 안에서 docker·compose 가 올릴 때 다시 읽는 경로: (누가, 무엇, 경로)
-    rw = []          # 쓰기로 물리는 바인드의 원본(배포 폴더 안)
+    rw = list(held)  # 쓰기로 물리는 바인드의 원본: (누가, 경로)
 
     def host_path(svc, what, src):
         if isinstance(src, str) and src.startswith("/"):
@@ -398,7 +448,9 @@ def violations(cfg, deploy_dir, allow):
         for n in sorted(set(sn) if isinstance(sn, (dict, list)) else {"default"}):
             net = nets.get(n) if isinstance(nets.get(n), dict) else {}
             ext = net.get("name") or n
-            if net.get("external") and n not in host_nets and ext not in allow["networks"]:
+            # external 을 적지 않아도 이름이 이 프로젝트의 것이 아니면, compose 는 그 이름의 남의 네트워크에 붙인다
+            own = ext == f"{cfg.get('name')}_{n}" or (n not in nets and n == "default")
+            if (net.get("external") or not own) and n not in host_nets and ext not in allow["networks"]:
                 out.append(f"{name}: 바깥 네트워크 {ext} — 허락하려면 allow.networks")
         for n in sorted((set(sn) if isinstance(sn, (dict, list)) else {"default"}) & host_nets):
             if name not in allow["host"]:
@@ -436,7 +488,7 @@ def violations(cfg, deploy_dir, allow):
                 out.append(f"{name}: volumes 형식 오류")
             elif vol.get("type") == "bind":
                 host_path(name, f"→ {vol.get('target')}", vol.get("source"))
-                if not vol.get("read_only") and isinstance(vol.get("source"), str) and _inside(vol["source"], [dd]):
+                if not vol.get("read_only") and isinstance(vol.get("source"), str):
                     rw.append((name, vol["source"]))
             elif vol.get("type") not in MOUNT_TYPES:
                 out.append(f"{name}: 마운트 종류 {vol.get('type')}")
@@ -451,19 +503,24 @@ def violations(cfg, deploy_dir, allow):
         b = svc.get("build")
         if isinstance(b, dict):
             out += _unknown(f"{name}: build", b, BUILD_KEYS)
-            ctx = _local_path(b.get("context") or ".", dd)
+            extra = b.get("additional_contexts") or {}
+            for what, v in [("context", b.get("context")), ("dockerfile", b.get("dockerfile"))] + \
+                    [(f"additional_contexts.{k}", v) for k, v in extra.items()]:
+                if _bad_scheme(v) or (what == "dockerfile" and isinstance(v, str) and "://" in v):
+                    out.append(f"{name}: 빌드 {what} 에 쓸 수 없는 주소 ({v[:120]})")
+            ctx = None if _bad_scheme(b.get("context")) else _local_path(b.get("context") or ".", dd)
             if ctx is not None:
                 used.append((name, "빌드 context", ctx))
             if ctx is not None and not _inside(ctx, [dd]):
                 out.append(f"{name}: 빌드 context 가 배포 폴더 밖 ({ctx})")
-            for k, v in (b.get("additional_contexts") or {}).items():
-                p = _local_path(v, dd)
+            for k, v in extra.items():
+                p = None if _bad_scheme(v) else _local_path(v, dd)
                 if p is not None:
                     used.append((name, f"빌드 additional_contexts.{k}", p))
                 if p is not None and not _inside(p, [dd]):
                     out.append(f"{name}: 빌드 additional_contexts.{k} 가 배포 폴더 밖 ({p})")
             df = b.get("dockerfile")
-            if isinstance(df, str) and df and ctx is not None:      # 원격 컨텍스트의 Dockerfile 은 그 안에 있다
+            if isinstance(df, str) and df and "://" not in df and ctx is not None:      # 원격 컨텍스트의 Dockerfile 은 그 안에 있다
                 p = df if df.startswith("/") else os.path.join(ctx, df)
                 used.append((name, "빌드 dockerfile", p))
                 if not _inside(p, [dd]):
@@ -523,17 +580,18 @@ def violations(cfg, deploy_dir, allow):
             if isinstance(dev, str) and dev.startswith("/") and typ in (None, "", "none"):
                 host_path(f"volumes.{vname}", "driver_opts.device", dev)
                 mode = [o.strip() for o in str(opts.get("o") or "").split(",") if o.strip() in ("ro", "rw")]
-                if mode[-1:] != ["ro"] and _inside(dev, [dd]):      # 둘 다 적으면 뒤의 것이 이긴다
+                if mode[-1:] != ["ro"]:      # 둘 다 적으면 뒤의 것이 이긴다
                     rw.append((f"volumes.{vname}", dev))
             else:
                 out.append(f"volumes.{vname}: driver_opts ({typ}) — 서버에서 직접 만든 볼륨을 external 로 쓸 것")
     # 쓰기로 물린 폴더 아래의 경로: 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면, 다음에 docker 가 그 경로를
     # 읽을 때(재시작, 다음 배포의 빌드) 호스트의 다른 곳을 읽는다. 검사는 지금의 경로만 보므로 미리 막는다.
+    # 지금 이미 링크인 자리도 마찬가지다: 가리키는 곳이 그 폴더 밖이어도 링크 자체를 바꿀 수 있다.
+    # 서버가 허락한 바깥 폴더(allow.binds)도 똑같이 본다.
     for who, src in rw:
         top = os.path.realpath(src).rstrip("/") + "/"
         for svc, what, p in used:
-            rp = os.path.realpath(p)
-            if rp.startswith(top):
+            if _passes(p, top):
                 out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 물고 있는 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
     return out
 

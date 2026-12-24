@@ -28,6 +28,9 @@ WHY = (("Permission denied", "배포 키가 거부됨"),
        ("Host key verification failed", "저장소 서버의 호스트 키를 확인하지 못함"),
        ("Could not resolve", "저장소 서버의 주소를 찾지 못함"),
        ("timed out", "연결 시간 초과"), ("Connection refused", "연결이 거부됨"))
+# 큰 파일이 여럿 든 커밋을 묶을 때 메모리를 정해진 만큼만 쓰게 한다. 큰 파일은 차이를 계산하지 않고 그대로 담는다.
+# 정하지 않으면 유닛의 한도(MemoryMax)를 넘겨 감시 전체가 죽는다.
+LEAN = ["-c", "core.bigFileThreshold=8m", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", "-c", "pack.deltaCacheSize=32m"]
 STUCK = 600                             # 넘긴 커밋을 검증 부품이 이만큼 가져가지 않으면 실패로 본다
 
 
@@ -36,6 +39,10 @@ def why(err):
     text = " ".join(w for w in err.split() if set(w) != {"@"})
     hit = next((ko for mark, ko in WHY if mark in text), None)
     return f"{hit} ({text[:120]})" if hit else text[:180]
+
+
+def killed(rc):
+    return "git 이 도중에 강제로 끝남(메모리 부족일 수 있음)" if rc < 0 or rc > 128 else f"git 이 {rc} 로 끝남"
 
 
 def check(name, st, cfg, fetched):
@@ -74,10 +81,10 @@ def check(name, st, cfg, fetched):
     if (repo, branch) not in fetched:
         # 이 스택의 브랜치만 받는다. 같은 저장소를 쓰는 스택들의 브랜치를 한 번에 받으면, 그중 하나가
         # 저장소에서 지워졌을 때 git 이 전부 실패해 다른 스택의 새 커밋까지 받지 못한다.
-        rc, out, err = c.run(["git", "-C", mirror, "fetch", "-q", "--no-tags", "--prune", url, f"+{ref}:{ref}"],
+        rc, out, err = c.run(["git", "-C", mirror, *LEAN, "fetch", "-q", "--no-tags", "--prune", url, f"+{ref}:{ref}"],
                              env=env, timeout=600)
         if rc != 0:
-            return f"가져오기 실패: {why(err)}"
+            return f"가져오기 실패: {why(err) or killed(rc)}"
         fetched.add((repo, branch))
 
     # 지난번에 넘긴 커밋 이후만 묶는다. 이어지지 않으면(강제 push 등) 전체를 묶는다.
@@ -89,10 +96,10 @@ def check(name, st, cfg, fetched):
             spec = [f"{processed}..{ref}"]
     bundle = f"{c.PENDING}/{name}.bundle"
     tmp = bundle + ".tmp"
-    rc, out, err = c.run(["git", "-C", mirror, "bundle", "create", "-q", tmp] + spec,
+    rc, out, err = c.run(["git", "-C", mirror, *LEAN, "bundle", "create", "-q", tmp] + spec,
                          env=env, timeout=600)
     if rc != 0:
-        return f"묶음 생성 실패: {why(err)}"
+        return f"묶음 생성 실패: {why(err) or killed(rc)}"
     os.chmod(tmp, 0o640)
     os.replace(tmp, bundle)
     c.write_json(f"{c.PENDING}/{name}.json",
@@ -123,6 +130,10 @@ def main():
         if err:
             rc_all = 1
             print(f"[{name}] {err}", file=sys.stderr)
+    try:                                # 끝까지 돌았다는 표시. 오래 없으면 수집 부품이 알린다
+        c.write_json(c.watch_done(), {"at": c.now()})
+    except OSError as e:
+        print(f"끝난 시각을 적지 못함: {e}", file=sys.stderr)
     return rc_all
 
 

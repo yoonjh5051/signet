@@ -63,6 +63,23 @@ class WatchTest(unittest.TestCase):
             os.unlink(f"{c.PENDING}/{fn}")
         return out
 
+    def test_big_files_are_packed_lean(self):
+        """비슷한 큰 파일이 여럿이어도 메모리를 정한 만큼만 쓰게 한다. 끝까지 돌면 그때를 적는다."""
+        calls = []
+        c.run = lambda cmd, **k: (calls.append(cmd), self.run(cmd, **k))[1]
+        self.assertEqual(self.watch(), (0, ""))
+        for what in ("fetch", "bundle"):
+            got = [x for x in calls if what in x]
+            self.assertTrue(got and all("core.bigFileThreshold=8m" in x and "pack.windowMemory=64m" in x for x in got), what)
+        self.assertTrue(c.TS_RE.match(c.read_json(c.watch_done())["at"]))
+
+        def killed(cmd, **k):
+            return (-9, "", "") if "bundle" in cmd else self.run(cmd, **k)
+        c.run = killed
+        self.taken()
+        self.git("commit", "-q", "--allow-empty", "-m", "2")
+        self.assertIn("강제로 끝남", self.watch()[1])
+
     def test_unreadable_config_is_noted(self):
         """감시가 설정을 읽지 못하면 어느 스택도 받지 못한다. 수집이 모든 스택의 실패로 알리게 적어 둔다."""
         def denied():

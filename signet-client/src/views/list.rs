@@ -4,6 +4,7 @@ use signet::api::event_after;
 use signet::util::fmt_relative_str;
 
 use crate::app::{Action, App, AuthIssue, Conn, ScrollId, View};
+use crate::dialogs::short_fp;
 use crate::gfx::{font, glyph, Align, Color, Rect, Tone, Ui};
 
 use super::{folder_name, outcome_tone, severity_look, sig_label};
@@ -94,15 +95,6 @@ pub(super) fn rows_for(app: &App) -> Vec<Row> {
             v
         }
         _ => Vec::new(),
-    }
-}
-
-fn short_fp(fp: &str) -> String {
-    let body = fp.strip_prefix("SHA256:").unwrap_or(fp);
-    if body.len() > 16 {
-        format!("SHA256:{}…{}", &body[..8], &body[body.len() - 6..])
-    } else {
-        fp.to_string()
     }
 }
 

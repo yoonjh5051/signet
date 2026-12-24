@@ -255,7 +255,7 @@ impl App {
                     let payload = api::approval_payload(&server_id, "token_renew", &key.fingerprint, &random_hex(16), &iso_utc(issued + RENEW_TTL_SECS));
                     let target = format!("{name} · {}", crate::dialogs::short_fp(&key.fingerprint));
                     let server = self.server_label();
-                    self.open_approve(ApproveJob { purpose: ApproveFor::Renew, payload, issued, what: "조회 토큰 다시 받기".into(), target, server });
+                    self.open_approve(ApproveJob { purpose: ApproveFor::Renew, payload, issued, what: "조회 토큰 다시 받기".into(), target, fp: None, server });
                 }
             }
         } else {
