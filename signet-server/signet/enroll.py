@@ -283,6 +283,16 @@ def apply(req):
     if was and (was[0], was[1]) != (name, who):
         raise ValueError(f"이 키는 방금 다른 이름이나 계정으로 요청했다가 거부됐습니다. {max(1, round((was[2] - time.time()) / 60))}분 뒤에 "
                          f"다시 등록하거나 같은 이름으로 등록해 주세요. 지문은 {fp}입니다.")
+    if any(p.get("key") == key for p in pending()):
+        # 이미 기다리는 요청을 같은 이름과 계정으로 다시 보낸 것. 창구가 새로 내준 조회 토큰으로만 바꾼다.
+        # 긴급 사건을 다시 내지 않는다. 같은 요청을 되풀이해 진짜 경보를 기록과 알림에서 밀어낼 수 있었다.
+        _save_pending([dict(p, token_sha256=tok, ip=ip) if p.get("key") == key else p for p in pending()])
+        publish()
+        if noisy("pending", "같은 서명 키를 다시 등록하는 요청이"):
+            c.emit("signer_pending", "warning", f"서명 키 승인 대기: {name}",
+                   f"{asked} 승인을 기다리는 키를 다시 요청했습니다. 그 기기의 조회 토큰만 바뀝니다. 지문은 {fp}입니다.",
+                   principal=name, fingerprint=fp, ip=ip, account=who, repeated=True)
+        return
     items = [p for p in pending() if p.get("key") != key]
     cap = c.limits()["pending_signers"]
     if len(items) >= cap:
@@ -438,12 +448,13 @@ def list_signers():
 NOISE_WINDOW, NOISE_MAX = 600, 30
 
 
-def noisy(kind=""):
+def noisy(kind="", what="거부하거나 실패한 요청이"):
     """거부·로그인 실패 사건을 낼 수 있는가(kind 마다 10분에 30건까지). 넘으면 세기만 하고, 그 창에 한 번 긴급 사건을 낸다.
 
     창구가 뚫리면 요청 파일을 얼마든지 내려놓을 수 있다. 그 하나하나가 사건이 되면 사건 기록이 넘쳐
     키 등록 같은 경보가 알림으로 나가기 전에 밀려난다. OTP 실패("otp")는 따로 센다. 로그인 실패를 잔뜩 내서
-    비밀번호가 샌 것을 알리는 경보를 묻지 못하게 하려는 것이다.
+    비밀번호가 샌 것을 알리는 경보를 묻지 못하게 하려는 것이다. 기다리는 키를 다시 등록하는 요청("pending")도
+    따로 센다. 받아들이는 요청이지만 되풀이하면 똑같이 기록이 넘친다.
     """
     now = time.time()
     noise = f"{c.STATE}/.enroll-noise{'-' + kind if kind else ''}.json"          # 부를 때 정한다(시험이 c.STATE 를 옮긴다)
@@ -455,7 +466,7 @@ def noisy(kind=""):
     if not ok and not st.get("told"):
         st["told"] = True
         c.emit("requests_flood", "critical", "거부한 요청이 쏟아짐",
-               f"10분 동안 거부하거나 실패한 요청이 {NOISE_MAX}건을 넘었습니다. 창구가 뚫렸을 수 있습니다. "
+               f"10분 동안 {what} {NOISE_MAX}건을 넘었습니다. 창구가 뚫렸을 수 있습니다. "
                "이 창이 끝날 때까지 나머지는 사건으로 남기지 않습니다.")
     c.write_json(noise, st, 0o600)
     return ok

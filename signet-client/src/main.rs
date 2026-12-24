@@ -39,6 +39,11 @@ fn main() {
         let _ = std::fs::write(signet::paths::data_dir().join("crash.log"), format!("{info}\n"));
     }));
 
+    // 어디서 띄웠든 작업 폴더를 앱이 있는 폴더로 옮긴다. 띄운 곳의 폴더(커밋하던 저장소 등)를 붙잡지 않는다.
+    if let Some(dir) = signet::paths::exe_dir() {
+        let _ = std::env::set_current_dir(dir);
+    }
+
     // 이미 떠 있으면 그 창을 앞으로 가져오고 끝낸다.
     if ipc::tray_running() {
         if !background {

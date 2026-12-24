@@ -717,6 +717,10 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(r.status, 200)
         self.assertTrue(self.web("GET", "/web/me", cookie=r.headers["Set-Cookie"].split(";")[0]).json["otp"])
         self.assertIsNone(dev(r))                                        # 기한을 늘려 주지 않는다
+        # 표가 있어 코드를 묻지 않는 로그인에 아무 코드나 붙여 보내도 새 표를 주지 않는다(표 하나로 끝없이 늘리지 못한다)
+        for code in ("000000", "x", self.code(sec, 1)):
+            r = login(dict(b, otp=code, remember=True), ck)
+            self.assertEqual((r.status, dev(r)), (200, None), code)
         # 비밀번호는 여전히 필요하다. 남의 표, 고친 표, 기한이 지난 표는 통하지 않는다
         self.assertEqual(login(dict(b, password="wrong password"), ck).status, 401)
         name, exp, mac = ck.split("=", 1)[1].rsplit(".", 2)
@@ -1437,6 +1441,61 @@ class AccountsTest(unittest.TestCase):
         self.assertNotIn("repos", a.load()["root1"])
         self.assertNotIn("repos", a.load()["dan"])
         self.assertEqual(names(dc), ["shop", "blog"])
+
+    def test_broken_requests_do_not_break_the_window(self):
+        """읽을 수 없는 요청은 400·404 로 끝난다. 처리하다 죽어 요청 폴더에 빈 파일을 남기지 않는다."""
+        admin.add_account("boss", PW, role="admin")
+        # 짝 없는 대리 문자: JSON 으로는 읽히지만 파일에 적지 못한다
+        for raw in (b'{"username": "boss", "password": "%s", "name": "pc1", "approval": {"payload": "\\ud800", "signature": "s"}}' % PW.encode(),
+                    b'{"username": "\\udfff", "password": "x"}',
+                    b'{"a": ' + b"[" * 6000 + b"]" * 6000 + b"}"):               # 깊게 겹친 JSON
+            for path in ("/signers", "/session"):
+                self.assertEqual(self.post(path, raw=raw), (400, {"error": "bad_request"}), (path, raw[:40]))
+        self.assertEqual(os.listdir(f"{self.d}/enroll"), [])
+        # 창구 안에서 그런 값을 내려놓게 되어도 빈 파일이 남지 않는다
+        with self.assertRaises(OSError):
+            serve.drop({"action": "manage", "name": "\ud800"})
+        self.assertEqual(os.listdir(f"{self.d}/enroll"), [])
+        # 쓰다가 죽어 남은 파일은 치운다. 방금 쓰는 중인 것과 내려놓은 요청은 두고
+        for fn, age in ((".1-old.tmp", 600), (".2-new.tmp", 0), ("3-old.json", 600)):
+            open(f"{self.d}/enroll/{fn}", "w").close()
+            os.utime(f"{self.d}/enroll/{fn}", (time.time() - age,) * 2)
+        serve.sweep()
+        self.assertEqual(sorted(os.listdir(f"{self.d}/enroll")), [".2-new.tmp", "3-old.json"])
+        # 읽을 수 없는 주소
+        for method in ("GET", "POST"):
+            self.assertEqual(self.web(method, "http://[/ops/v1/status", raw_path=True).status, 404, method)
+
+    def test_stack_names_written_by_hand(self):
+        """서버에서 손으로 적은 스택 이름(대문자, 밑줄, 점)도 앱에서 멈추고 다시 배포할 수 있다. 새로 만드는 이름은 좁게 받는다."""
+        admin.add_account("dan", PW, role="deployer")
+        admin.add_account("boss", PW, role="admin")
+        s = self.sess("dan")
+        for path in ("/stacks/pause", "/stacks/resume", "/stacks/redeploy"):
+            self.assertEqual(self.post(path, {"name": "My_App.v2"}, auth=s)[0], 202, path)
+        self.assertEqual([r["name"] for r in self.dropped()], ["My_App.v2"] * 3)
+        for bad in ("../x", "a b", "-x", "a" * 65, ""):
+            self.assertEqual(self.post("/stacks/pause", {"name": bad}, auth=s), (400, {"error": "invalid_name"}), bad)
+        self.assertEqual(self.post("/stacks", {"name": "My_App", "repo": "me/x"}, auth=self.sess("boss")), (400, {"error": "invalid_name"}))
+        self.assertEqual([r for r in self.dropped() if r["action"] != "repos_refresh"], [])     # 로그인이 내려놓는 목록 갱신 요청 말고는 없다
+
+    def test_local_is_not_an_address(self):
+        """서버에서 한 일은 ip 가 "local" 이다. 주소를 가릴 때 저장소 이름 속의 같은 글자까지 지우지 않는다."""
+        import hashlib
+        admin.add_account("dan", PW, role="deployer")
+        open(c.EVENTS, "w").close()
+        c.write_json(f"{c.STATE}/status.json", {"stacks": [{"name": "api", "repo": "octocat/local-api"}]})
+        c.emit("stack_added", "critical", "api 스택 추가", "서버에서 octocat/local-api의 main 브랜치를 추가했습니다.",
+               stack="api", repo="octocat/local-api", ip="local")
+        c.emit("deploy_retry", "warning", "다시 배포", "10.0.0.7에서 dan 계정이 요청했습니다.", stack="api", ip="10.0.0.7", account="dan")
+        tok = "sgt_" + "d" * 40
+        with open(serve.TOKENS, "w") as f:
+            f.write(f"{hashlib.sha256(tok.encode()).hexdigest()} pc-dan dan\n")
+        got = self.web("GET", "/events?tail=1&limit=50", headers={"Authorization": "Bearer " + tok}).json["events"]
+        self.assertEqual([e["detail"] for e in got], ["서버에서 octocat/local-api의 main 브랜치를 추가했습니다.", "dan 계정이 요청했습니다."])
+        self.assertNotIn("ip", json.dumps(got))
+        self.assertEqual([c.is_address(v) for v in ("10.0.0.7", "::1", "local", "?", "", None, 5, True)],
+                         [True, True, False, False, False, False, False, False])
 
     def test_events_by_role(self):
         """알림은 그것으로 할 일이 있는 역할에만 간다. 자기 계정의 일은 본인에게 간다. 모르는 종류는 admin 에게만."""

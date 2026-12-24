@@ -147,6 +147,11 @@ class NotifyTest(unittest.TestCase):
         self.assertNotIn("<!channel>", slack)
         raw = json.loads(notify.build(ev, {"name": "home", "format": "json"})[0])
         self.assertEqual(raw["event"]["ip"], "203.0.113.9")
+        # 서버에서 한 일은 ip 가 "local" 이다. 주소가 아니므로 저장소 이름 속의 같은 글자를 지우지 않는다
+        ev = {"id": "000002", "severity": "critical", "type": "stack_added", "title": "local-api 스택 추가", "ip": "local",
+              "detail": "서버에서 octocat/local-api의 main 브랜치를 추가했습니다."}
+        for fmt in ("discord", "slack", "ntfy"):
+            self.assertIn("octocat/local-api", notify.build(ev, {"name": "home", "format": fmt})[0].decode(), fmt)
 
     def test_critical_events_outlive_the_trim(self):
         """사건 기록을 자를 때도 긴급 사건은 따로 남긴다."""

@@ -150,6 +150,25 @@ class EnrollTest(unittest.TestCase):
             enroll.approve(self.fp, by="x")
         self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
 
+    def test_asking_again_does_not_raise_the_alarm_again(self):
+        """승인을 기다리는 키를 다시 요청해도 긴급 사건은 처음 한 번만 난다. 되풀이해서 진짜 경보를 기록에서 밀어내지 못한다."""
+        accounts.save({"boss": {"pw": {}, "role": "admin"}, "bob": {"pw": {}, "role": "deployer"}})
+        self.addCleanup(setattr, enroll, "NOISE_MAX", enroll.NOISE_MAX)
+        enroll.NOISE_MAX = 5
+        enroll.apply(dict(self.req, account="bob"))
+        first = enroll.pending()[0]["at"]
+        for i in range(12):
+            enroll.apply(dict(self.req, account="bob", token_sha256=f"{i:064x}", ip="203.0.113.7"))
+        evs = [json.loads(l) for l in open(c.EVENTS)]
+        self.assertEqual([(e["type"], e["severity"]) for e in evs],
+                         [("signer_pending", "critical")] + [("signer_pending", "warning")] * 5 + [("requests_flood", "critical")])
+        self.assertTrue(all(e.get("repeated") is True for e in evs[1:6]))
+        self.assertIn("같은 서명 키를 다시 등록하는 요청이 5건을 넘었습니다", evs[-1]["detail"])
+        # 요청은 하나 그대로이고, 그 기기가 방금 받은 조회 토큰으로만 바뀐다
+        self.assertEqual([(p["principal"], p["account"], p["token_sha256"], p["ip"], p["at"]) for p in enroll.pending()],
+                         [("pc1", "bob", f"{11:064x}", "203.0.113.7", first)])
+        self.assertEqual(c.read_json(enroll.waiting_path(), {})["pending"], [f"{11:064x}"])
+
     def test_declined_key_cannot_come_back_under_another_name(self):
         """거부한 요청에 낸 승인이 살아 있는 동안, 같은 키를 다른 이름이나 계정으로 다시 올리지 못한다.
 

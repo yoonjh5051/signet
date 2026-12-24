@@ -187,10 +187,18 @@ impl App {
                 self.focus_edit(m, EditId::Otp);
             }
             net::SessionResult::Rejected(code) => {
+                // OTP 코드만 다시 물을 때는 비밀번호를 남긴다. 그 밖에는 칸에서 지우고 다시 입력받는다(관리 화면과 같다).
+                let otp_only = code == "otp_invalid" || code == "otp_locked";
+                if !otp_only {
+                    self.set_edit(m, EditId::Password, "");
+                }
                 self.stack_error(StackPhase::Login, net::stack_error_text(&code));
-                self.focus_edit(m, if code == "otp_invalid" { EditId::Otp } else { EditId::Password });
+                self.focus_edit(m, if otp_only { EditId::Otp } else { EditId::Password });
             }
-            net::SessionResult::Failed(e) => self.stack_error(StackPhase::Login, format!("로그인하지 못했습니다. {e}")),
+            net::SessionResult::Failed(e) => {
+                self.set_edit(m, EditId::Password, "");
+                self.stack_error(StackPhase::Login, format!("로그인하지 못했습니다. {e}"));
+            }
         }
         self.invalidate(m);
     }

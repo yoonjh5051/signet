@@ -609,7 +609,7 @@ impl App {
         let old_server = settings.server_url.clone();
         if settings.apply_server_lock() {
             if !old_server.is_empty() {
-                signet::cred::delete_token(&old_server);
+                signet::cred::forget_server(&old_server);
             }
             state.cursor = None;
             state.events.clear();

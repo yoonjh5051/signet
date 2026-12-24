@@ -60,7 +60,9 @@ impl App {
             deps::Dep::OpenSsh if d.ssh.health == deps::Health::Missing => {
                 // Windows 기능이라 관리자 권한이 있어야 켤 수 있다. UAC 창이 뜬다.
                 let cmd = format!("-NoProfile -NoExit -Command \"Add-WindowsCapability -Online -Name {}\"", deps::OPENSSH_CAPABILITY);
-                self.deferred.push(Deferred::RunAs("powershell.exe".into(), cmd));
+                // 관리자 권한으로 띄우는 것이라 이름만 주지 않고 Windows 폴더의 것을 전체 경로로 준다.
+                let exe = paths::system_dir().join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+                self.deferred.push(Deferred::RunAs(exe.to_string_lossy().into_owned(), cmd));
                 self.toast("관리자 권한으로 OpenSSH 클라이언트를 켭니다");
             }
             deps::Dep::OpenSsh => {

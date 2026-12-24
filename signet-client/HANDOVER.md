@@ -86,6 +86,10 @@ Windows 트레이에 상주하는 **git 서명 키 관리 에이전트** (Rust).
 README "정한 것들"에 없는 까닭만 적는다.
 
 - **서버 주소 고정.** `SIGNET_SERVER_URL` 이 올바르면(`https://…/ops/v1`) 앱은 그 서버로만 간다(`settings::server_locked`). 주 목적은 사용자가 주소를 입력하거나 고르는 과정을 없애는 것(UX)이다(2026-12-21 사용자). 다른 주소를 넣게 꾀어 키와 계정을 엉뚱한 서버에 등록하게 하는 길이 막히는 것은 덤이다. 서버 목록에서 고르게 하는 것도 같은 까닭으로 만들지 않는다. `SIGNET_HOME` 을 쓰는 시험에서는 풀린다.
+- **조회 토큰에 받은 서버를 적어 둔다**(`cred.rs`, 0.15.13). 빌드의 서버가 바뀌면 주소 없는 이름(`signet:ops-token`)이 다른 서버의 토큰을 가리키게 된다. 서버가 바뀐 것을 알면 두 이름을 다 지우고(`forget_server`), 설정 파일이 없어 알 수 없을 때는 자격 증명의 설명 칸에 적은 주소가 지금 서버와 다르면 쓰지 않는다. 예전 판이 저장한 것에는 주소가 없고, 그것은 받는다.
+- **작업 폴더는 앱이 있는 폴더다**(`main.rs`, 중계의 `start_tray`, 0.15.13). 중계가 띄운 앱이 저장소 폴더를 붙잡지 않게 하려는 것이다. 관리자 권한으로 띄우는 PowerShell 은 `paths::system_dir` 의 전체 경로로 부른다.
+- **암호 창에 잘못 친 암호로는 잠그지 않는다**(`sign.rs`, 0.15.13). 보관해 둔 암호가 틀렸을 때(키가 바뀜)만 잠근다. 확인하는 사이에 잠겨서 풀지 못했으면 창을 닫지 않고 다시 묻는다(`input.rs`).
+- **Modern Standby 기기의 절전 잠금**(`win.rs`, 0.15.13). 그런 기기는 대기에 들어갈 때 `PBT_APMSUSPEND` 를 보내지 않는다고 보고, `GetPwrCapabilities` 의 `AoAc` 가 참이면 화면 상태 알림(`GUID_CONSOLE_DISPLAY_STATE`)을 받아 화면이 꺼질 때 잠근다. 해당 기기에서 확인하지 못했다.
 - **scrypt 를 직접 계산한다.** PBKDF2 는 Windows CNG(`BCryptDeriveKeyPBKDF2`), NFC 는 `NormalizeString` 에 맡기고 Salsa20/8·BlockMix·ROMix 만 직접 했다. 의존성을 늘리지 않으려는 것이다. RFC 7914 값과 서버의 `hashlib.scrypt` 가 낸 값으로 시험한다.
 - **C 런타임 정적 링크**(`.cargo/config.toml` 의 `+crt-static`). 다른 PC 에서 `VCRUNTIME140.dll` 이 없다고 뜬 일이 있었다.
 - **필요한 프로그램 확인**(`src/deps.rs`): git 2.34 이상, OpenSSH 8.1 이상. git 의 SSH 서명과 `ssh-keygen -Y sign` 이 그 판부터 있다.

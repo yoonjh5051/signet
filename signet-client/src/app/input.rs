@@ -159,10 +159,14 @@ impl App {
                     Ok(true) => {
                         if self.vault.unlock(secret, p.locks) {
                             self.last_use = now_unix();
+                            self.close_prompt();
+                            self.update_tray();
+                            self.pump_jobs();
+                        } else {
+                            // 확인하는 사이에 화면이 잠기거나 절전에 들어갔다. 말없이 닫으면 풀린 줄 안다.
+                            p.error = Some("확인하는 사이에 잠겼습니다. 암호를 다시 입력하세요.".into());
+                            self.focus_edit(WinKind::Prompt, EditId::PromptPass);
                         }
-                        self.close_prompt();
-                        self.update_tray();
-                        self.pump_jobs();
                     }
                     Ok(false) => {
                         p.error = Some("암호가 맞지 않습니다.".into());

@@ -1241,6 +1241,42 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(all(x.startswith(f"compose --env-file {dotenv} ") for x in compose), compose)
         # 모든 docker 호출이 검사한 설정과 이름을 본다
         self.assertEqual({(x[0], x[1]) for x in calls}, {(checked, "tpl2")})
+        # 배포 폴더에 기본 이름의 compose 파일이 없어도 된다(.env 의 COMPOSE_FILE 로 다른 파일을 쓰는 스택)
+        os.unlink(f"{work}/compose.yaml")
+        p = subprocess.run(["/bin/bash", tpl], env=dict(base, SIGNET_COMPOSE_FILE=checked), cwd=work,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_step_marks_are_capped(self):
+        """단계 표시 줄은 정해 둔 수까지만 단계로 받는다. 컨테이너 안에서 나온 글이 이 줄을 쏟아 내도 기록이 그만큼 커지지 않는다."""
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        self.commit({"a.txt": "2"})
+        self.script("for i in $(seq 1 300); do echo \"::step:: 단계 $i\"; done")
+        self.assertEqual(self.tick()["result"], "succeeded")
+        rec = [json.loads(l) for l in open(f"{c.STATE}/deploys.jsonl")][-1]
+        self.assertIn(len(rec["steps"]), (deploy.MAX_STEPS, deploy.MAX_STEPS + 1))
+        self.assertTrue(all(s["ok"] for s in rec["steps"]))
+
+    def test_files_named_in_dotenv(self):
+        """.env 의 COMPOSE_FILE 이 가리키는 파일도 compose 가 읽는다. 기본 이름이 아니어도 권한을 같이 본다."""
+        dd = f"{self.d}/dest"
+        self.assertEqual(deploy.named_files(dd), [])
+        open(f"{dd}/.env", "w").write("SECRET=1\nCOMPOSE_FILE=stack.yml:sub/extra.yml\n")
+        self.assertEqual(deploy.named_files(dd), [f"{dd}/stack.yml", f"{dd}/sub/extra.yml"])
+        self.assertEqual(deploy.compose_files(dd, b"A=1\n", named=True), [])
+        if os.geteuid() != 0:
+            self.skipTest("root 로 돌릴 때만")
+        st = {"deploy_dir": dd}
+        os.chown(dd, 0, 0), os.chmod(dd, 0o755), os.makedirs(f"{dd}/sub")
+        for fn in ("stack.yml", "sub/extra.yml"):
+            open(f"{dd}/{fn}", "w").write("services: {}\n")
+        self.assertIsNone(deploy.perm_problem(st))
+        os.chmod(f"{dd}/sub/extra.yml", 0o666)
+        self.assertIn("sub/extra.yml", deploy.perm_problem(st))
+        os.chmod(f"{dd}/sub/extra.yml", 0o644)
+        os.unlink(f"{dd}/stack.yml"), os.symlink("/etc/passwd", f"{dd}/stack.yml")
+        self.assertIn("stack.yml", deploy.perm_problem(st))
 
     def test_policy_keeps_what_it_checked(self):
         """정책 검사를 통과하면 검사한 설정의 원문을 root 600 으로 남기고, 통과하지 못하면 예전 것도 지운다.

@@ -36,6 +36,21 @@ pub fn ssh_dir() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join(".ssh")
 }
 
+/// 이 실행 파일이 있는 폴더.
+pub fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from))
+}
+
+/// Windows 의 System32 폴더.
+pub fn system_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if n > 0 && n < buf.len() {
+        return PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    }
+    std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32")
+}
+
 fn sibling(name: &str) -> PathBuf {
     std::env::current_exe()
         .ok()

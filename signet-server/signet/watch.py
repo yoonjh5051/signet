@@ -111,13 +111,26 @@ def check(name, st, cfg, fetched):
     return None
 
 
-def in_turn(names):
+def last_cut():
+    """앞 실행이 보다가 죽은 스택과, 그 스택에서 잇달아 죽은 횟수. 끝까지 돌았으면 (None, 0)."""
+    at = c.read_json(c.watch_at(), {}) or {}
+    if not isinstance(at, dict) or not isinstance(at.get("stack"), str):
+        return None, 0
+    n = at.get("times")
+    return at["stack"], n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 1
+
+
+def in_turn(names, cut=None):
     """볼 순서. 앞 실행이 어느 스택을 보다가 죽었으면(유닛의 시간 한도) 그 다음 스택부터 본다.
 
     늘 처음부터 보면, 오래 걸리는 저장소 하나가 매번 시간을 다 써서 뒤의 스택은 끝내 확인되지 않는다.
+    끊긴 스택은 맨 뒤로 가는데, 같은 스택에서 두 번 잇달아 끊겼으면 다음 한 번은 그 스택을 맨 먼저 본다.
+    늘 맨 뒤에 두면, 그 스택이 멈춘 것이 아니라 앞의 스택들이 시간을 다 써서 끊긴 것일 때 끝내 확인되지 않는다.
     """
-    at = (c.read_json(c.watch_at(), {}) or {}).get("stack")
-    i = names.index(at) + 1 if at in names else 0
+    at, n = cut if cut is not None else last_cut()
+    if at not in names:
+        return list(names)
+    i = names.index(at) + (n % 2)           # 홀수 번째: 그 다음부터(끊긴 스택이 맨 뒤). 짝수 번째: 그 스택부터
     return names[i:] + names[:i]
 
 
@@ -132,10 +145,11 @@ def main():
         raise
     rc_all = 0
     fetched = set()
-    for name in in_turn(list(cfg["stacks"])):
+    cut = last_cut()
+    for name in in_turn(list(cfg["stacks"]), cut):
         st = cfg["stacks"][name]
         try:
-            c.write_json(c.watch_at(), {"stack": name})
+            c.write_json(c.watch_at(), {"stack": name, "times": cut[1] + 1 if name == cut[0] else 1})
         except OSError as e:
             print(f"보는 스택을 적지 못함: {e}", file=sys.stderr)
         try:

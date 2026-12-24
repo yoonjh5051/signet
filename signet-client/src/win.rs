@@ -11,6 +11,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Power::{GetPwrCapabilities, RegisterPowerSettingNotification, POWERBROADCAST_SETTING, SYSTEM_POWER_CAPABILITIES};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification;
 use windows::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL, WM_MOUSELEAVE};
@@ -575,6 +576,14 @@ unsafe fn handle(hwnd: HWND, kind: WinKind, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 with_app(|app| app.suspending());
                 LRESULT(1)
             }
+            // 화면 상태가 바뀔 때 (PBT_POWERSETTINGCHANGE = 0x8013). Modern Standby 기기에서만 받는다(start_timers).
+            WM_POWERBROADCAST if wp.0 == 0x8013 && lp.0 != 0 => {
+                let s = &*(lp.0 as *const POWERBROADCAST_SETTING);
+                if s.PowerSetting == CONSOLE_DISPLAY_STATE && s.DataLength >= 4 && display_off(std::ptr::read_unaligned(s.Data.as_ptr() as *const u32)) {
+                    with_app(|app| app.suspending());
+                }
+                LRESULT(1)
+            }
             m if m != 0 && m == TASKBAR_CREATED.get() => {
                 // 탐색기가 다시 시작됐다. 트레이 아이콘을 다시 넣는다.
                 with_app(|app| app.tray.readd());
@@ -635,9 +644,9 @@ fn run_deferred() {
                 }
             }
             Deferred::RunAs(exe, params) => {
-                let (e, p) = (wide(&exe), wide(&params));
+                let (e, p, d) = (wide(&exe), wide(&params), wide(&paths::system_dir().to_string_lossy()));
                 unsafe {
-                    ShellExecuteW(Some(owner), w!("runas"), PCWSTR(e.as_ptr()), PCWSTR(p.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+                    ShellExecuteW(Some(owner), w!("runas"), PCWSTR(e.as_ptr()), PCWSTR(p.as_ptr()), PCWSTR(d.as_ptr()), SW_SHOWNORMAL);
                 }
             }
         }
@@ -765,11 +774,24 @@ pub fn place_alert(h: HWND, cw: f32, ch: f32) {
     }
 }
 
+/// 화면 상태 알림의 이름 (GUID_CONSOLE_DISPLAY_STATE). 값: 0 꺼짐, 1 켜짐, 2 어두워짐.
+const CONSOLE_DISPLAY_STATE: windows::core::GUID = windows::core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+
+fn display_off(state: u32) -> bool {
+    state == 0
+}
+
 pub fn start_timers(main: HWND) {
     unsafe {
         SetTimer(Some(main), TIMER_TICK, 15_000, None);
         // 화면 잠금 소식을 받는다 (NOTIFY_FOR_THIS_SESSION = 0).
         let _ = WTSRegisterSessionNotification(main, 0);
+        // Modern Standby(S0 저전력 대기) 기기는 대기에 들어갈 때 PBT_APMSUSPEND 를 보내지 않는다. 화면이 꺼지는 것이
+        // 대기의 시작이라 그 소식을 대신 받는다. 다른 기기에서는 화면만 꺼지는 것이 절전이 아니므로 받지 않는다.
+        let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+        if GetPwrCapabilities(&mut caps) != 0 && caps.AoAc != 0 {
+            let _ = RegisterPowerSettingNotification(HANDLE(main.0), &CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
     }
 }
 
