@@ -224,11 +224,11 @@ def init(argv):
         if tty:
             print("\n첫 관리자 계정을 만듭니다. 앱에서 이 계정으로 로그인합니다.")
             name = input("아이디 [admin]: ").strip() or "admin"
-            admin.add_account(name, role="admin")              # 비밀번호는 두 번 물어 받는다
+            admin.locked(admin.ask_account(name, "admin"))     # 비밀번호는 두 번 물어 받는다
             out.append(f"관리자 계정 {name} 을 만들었습니다.")
         else:
             name, pw = a.admin or "admin", secrets.token_urlsafe(12)
-            admin.add_account(name, pw, role="admin")
+            admin.locked(lambda: admin.add_account(name, pw, role="admin"))
             out.append("관리자 계정을 만들었습니다. 비밀번호는 지금만 보입니다.\n"
                        f"  아이디    {name}\n  비밀번호  {pw}")
         out.append("앱에서 이 계정으로 로그인해 OTP 를 켜고 이 PC 의 서명 키를 등록하세요. 첫 키는 승인 없이 들어갑니다.\n"
@@ -335,6 +335,7 @@ def add_stack(argv):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write("\n".join(body))
+    stacks.clear_removed(a.name)          # 새 파일을 만든 뒤에 지운다. 앱에서 제외한 스택이면 위에서 실패하고 제외는 그대로다
     try:
         c.load_config()
     except Exception as e:

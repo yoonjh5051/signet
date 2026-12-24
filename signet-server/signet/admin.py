@@ -61,7 +61,13 @@ def _need(acc, name):
         raise ValueError(f"{name} 계정이 없습니다.")
 
 
+def _yes(question):
+    return input(question).strip().lower() == "y"
+
+
 CLI = "서버 명령"         # 누가 했는지: 사건 설명 끝에 붙는다
+LAST_ADMIN = ("{} 은 마지막 admin 계정입니다. 내리면 앱에서 스택을 추가·제외할 수 없습니다 "
+              "(서버에서 signet set-role 로 언제든 되돌릴 수 있습니다). 계속할까요? [y/N] ")
 
 
 def _commit(acc, path):
@@ -74,19 +80,19 @@ def _role(role):
     return role
 
 
-def set_role(name, role, path=None, by=CLI, ask=None):
-    """ask: 마지막 admin 을 내릴 때 한 번 더 묻는 함수(True 면 진행). 없으면 묻지 않는다."""
+def drops_last_admin(acc, name, role):
+    """이 역할로 바꾸면 admin 이 하나도 남지 않는가."""
+    return a.role_of(acc[name]) == "admin" and role != "admin" and not any(
+        a.role_of(v) == "admin" for n, v in acc.items() if n != name)
+
+
+def set_role(name, role, path=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
     _role(role)
     old = a.role_of(acc[name])
     if old == role and "role" in acc[name]:
         return f"{name} 계정은 이미 {role} 입니다."
-    if old == "admin" and role != "admin" and not any(
-            a.role_of(v) == "admin" for n, v in acc.items() if n != name):
-        if ask and not ask(f"{name} 은 마지막 admin 계정입니다. 내리면 앱에서 스택을 추가·제외할 수 없습니다 "
-                           f"(서버에서 signet set-role 로 언제든 되돌릴 수 있습니다). 계속할까요? [y/N] "):
-            raise ValueError("취소했습니다.")
     acc[name]["role"] = role
     _commit(acc, path)
     c.emit("account_changed", "warning", f"역할 변경: {name}", f"{c.actor(by)} 역할을 바꿨습니다({old} → {role}).",
@@ -112,18 +118,32 @@ def set_repos(name, repos, path=None, by=CLI):
     return f"{name} 계정에 보이는 저장소: {what}"
 
 
-def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
-    role = _role(role) if role is not None else "admin"      # 서버에서 만드는 계정은 정하지 않으면 admin
+def _check_new(acc, name):
     if not isinstance(name, str) or not a.NAME_RE.match(name):
         raise ValueError("아이디는 영문 소문자로 시작하고, 소문자·숫자·마침표·밑줄·하이픈만 쓸 수 있습니다(32자까지).")
-    acc = a.load(path)
     if name in acc:
         raise ValueError(f"{name} 계정이 이미 있습니다.")
     cap = c.limits()["accounts"]
     if len(acc) >= cap:
         raise ValueError(f"계정은 {cap}개까지 만들 수 있습니다 (늘리려면 [limits] accounts).")
+
+
+def ask_account(name, role=None):
+    """비밀번호를 묻고, 계정을 만드는 일을 돌려준다(잠금 안에서 부른다)."""
+    _check_new(a.load(), name)
+    pw = a.hash_password(_password())
+    return lambda: add_account(name, pw=pw, role=role)
+
+
+def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
+    from . import enroll
+    role = _role(role) if role is not None else "admin"      # 서버에서 만드는 계정은 정하지 않으면 admin
+    acc = a.load(path)
+    _check_new(acc, name)
     if pw is None:
-        pw = a.hash_password(_password() if password is None else password)
+        pw = a.hash_password(password)
+    # 같은 이름의 지운 계정이 남긴 토큰이 있으면 먼저 없앤다. 두면 옛 기기가 새 계정의 범위로 조회한다.
+    enroll.drop_account_tokens(name)
     acc[name] = {"pw": pw, "otp": None, "role": role, "created_at": c.now()}
     _commit(acc, path)
     c.emit("account_added", "critical", f"새 계정: {name}", f"{c.actor(by)} 만들었습니다. 역할은 {role}입니다.",
@@ -134,28 +154,36 @@ def add_account(name, password=None, path=None, pw=None, by=CLI, role=None):
 def passwd(name, password=None, path=None, pw=None, by=CLI):
     acc = a.load(path)
     _need(acc, name)
-    acc[name]["pw"] = pw if pw is not None else a.hash_password(_password() if password is None else password)
+    acc[name]["pw"] = pw if pw is not None else a.hash_password(password)
     _commit(acc, path)
     c.emit("account_changed", "warning", f"비밀번호 변경: {name}", f"{c.actor(by)} 비밀번호를 바꿨습니다.", account=name)
     return f"{name} 계정의 비밀번호를 바꿨습니다."
 
 
-def set_otp(name, issuer="signet", code=None, secret=None, path=None, verified=False, by=CLI):
-    """verified: 코드 확인을 이미 한 쪽(관리 화면)이 넘긴 키."""
+def _check_code(secret, code):
+    if not a.totp_match(secret, code):
+        raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
+
+
+def ask_otp(name, issuer="signet"):
+    """새 OTP 키를 보여 주고 코드를 한 번 확인한다. 저장은 하지 않는다."""
+    secret = a.new_secret()
+    uri = a.otp_uri(name, secret, issuer)
+    print(f"인증 앱에 아래 값을 등록해 주세요. 이 화면을 닫으면 다시 볼 수 없습니다.\n  키: {secret}\n  주소: {uri}\n")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
+    _check_code(secret, input("인증 앱에 표시된 6자리 숫자: ").strip())
+    return secret
+
+
+def set_otp(name, secret, code="", path=None, verified=False, by=CLI):
+    """verified: 코드 확인을 이미 했다."""
     acc = a.load(path)
     _need(acc, name)
-    secret = secret or a.new_secret()
     if not a.SECRET_RE.match(secret):
         raise ValueError("OTP 키 형식이 맞지 않습니다.")
     if not verified:
-        if code is None:
-            uri = a.otp_uri(name, secret, issuer)
-            print(f"인증 앱에 아래 값을 등록해 주세요. 이 화면을 닫으면 다시 볼 수 없습니다.\n  키: {secret}\n  주소: {uri}\n")
-            if shutil.which("qrencode"):
-                subprocess.run(["qrencode", "-t", "ANSIUTF8", uri], check=False)
-            code = input("인증 앱에 표시된 6자리 숫자: ").strip()
-        if not a.totp_match(secret, code):
-            raise ValueError("코드가 맞지 않아 저장하지 않았습니다. 서버 시각이 맞는지 확인해 주세요.")
+        _check_code(secret, code)
     acc[name]["otp"] = {"secret": secret, "enabled_at": c.now()}
     _commit(acc, path)
     c.emit("account_changed", "warning", f"OTP 켜짐: {name}", f"{c.actor(by)} OTP를 켰습니다.", account=name)
@@ -172,12 +200,19 @@ def clear_otp(name, path=None, by=CLI):
 
 
 def remove_account(name, path=None, by=CLI):
+    from . import enroll
     acc = a.load(path)
     _need(acc, name)
     del acc[name]
     _commit(acc, path)
     c.emit("account_removed", "warning", f"계정 삭제: {name}", f"{c.actor(by)} 계정을 삭제했습니다.", account=name)
-    return f"{name} 계정을 삭제했습니다." + ("" if acc else "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다.")
+    gone = enroll.drop_account_tokens(name)
+    out = f"{name} 계정을 삭제했습니다."
+    if gone:
+        out += f"\n그 계정이 등록한 기기의 조회 토큰도 폐기했습니다: {', '.join(gone)}"
+    if not acc:
+        out += "\n남은 계정이 없습니다. 앱에서는 로그인과 키 등록을 할 수 없습니다."
+    return out
 
 
 def list_accounts(path=None):
@@ -188,34 +223,56 @@ def list_accounts(path=None):
                      f"   만든 날 {str(v.get('created_at', ''))[:10]}" for n, v in sorted(acc.items()))
 
 
-def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    # 계정·키·토큰 파일을 고치는 명령은 root 부품(enroll)과 같은 잠금 안에서 한다. 따로 읽고 쓰면 한쪽의 변경이 사라진다.
-    if argv[:1] and argv[0] in LOCKED and os.geteuid() == 0:
-        with c.Lock("enroll"):
-            return _main(argv)
-    return _main(argv)
-
-
+# 계정·키·토큰 파일을 고치는 명령. root 부품(enroll)과 같은 잠금 안에서 한다. 따로 읽고 쓰면 한쪽의 변경이 사라진다.
 LOCKED = ("add-account", "set-role", "set-repos", "passwd", "set-otp", "clear-otp", "remove-account",
           "add-signer", "approve-signer", "remove-signer", "revoke-token")
 
 
-def _main(argv):
-    from . import enroll, setup   # enroll 이 이 모듈을 쓰므로 여기서 들인다
-    cmds = {"add-account": add_account, "passwd": passwd, "set-otp": set_otp,
-            "clear-otp": clear_otp, "remove-account": remove_account,
-            "approve-signer": enroll.approve, "remove-signer": enroll.remove_signer,
-            "revoke-token": enroll.revoke_token}
-    if argv and argv[0] in setup.COMMANDS:
-        if os.geteuid() != 0:
-            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
-            return 1
-        try:
-            return setup.run(argv[0], argv[1:])
-        except (ValueError, OSError, EOFError, KeyboardInterrupt) as e:
-            print(str(e) if str(e) else "\n취소했습니다.", file=sys.stderr)
-            return 1
+def _job(cmd, args):
+    """명령이 물을 것(비밀번호, OTP 코드, 확인)을 먼저 다 묻고, 잠금 안에서 할 일을 돌려준다. 사용법이 틀렸으면 None.
+
+    잠근 채로 입력을 기다리면 그동안 앱의 요청이 모두 멈춘다. 그 사이에 바뀐 것은 할 일이 잠금 안에서 다시 본다.
+    """
+    from . import enroll          # enroll 이 이 모듈을 쓰므로 여기서 들인다
+    n = len(args)
+    if cmd == "add-account" and (n == 1 or (n == 3 and args[1] == "--role")):
+        role = _role(args[2]) if n == 3 else None
+        return ask_account(args[0], role)
+    if cmd == "set-repos" and n >= 2:
+        return lambda: set_repos(args[0], None if args[1:] == ["--all"] else args[1:])
+    if cmd == "add-signer" and n >= 2:
+        return lambda: enroll.add_signer(args[0], " ".join(args[1:]))    # 공개 키 한 줄을 따옴표 없이 줘도 받는다
+    if cmd == "set-role" and n == 2:
+        name, role = args
+        acc = a.load()
+        _need(acc, name)
+        if sys.stdin.isatty() and drops_last_admin(acc, name, _role(role)) and not _yes(LAST_ADMIN.format(name)):
+            raise ValueError("취소했습니다.")
+        return lambda: set_role(name, role)
+    if n != 1:
+        return None
+    name = args[0]
+    if cmd == "passwd":
+        _need(a.load(), name)
+        pw = a.hash_password(_password())
+        return lambda: passwd(name, pw=pw)
+    if cmd == "set-otp":
+        _need(a.load(), name)
+        secret = ask_otp(name)
+        return lambda: set_otp(name, secret=secret, verified=True)
+    fn = {"clear-otp": clear_otp, "remove-account": remove_account, "approve-signer": enroll.approve,
+          "remove-signer": enroll.remove_signer, "revoke-token": enroll.revoke_token}.get(cmd)
+    return fn and (lambda: fn(name))
+
+
+def locked(job):
+    with c.Lock("enroll"):
+        return job()
+
+
+def main(argv=None):
+    from . import enroll, setup
+    argv = sys.argv[1:] if argv is None else argv
     if argv == ["version"]:
         ver = c.read_json("/usr/local/lib/signet/VERSION.json", {}) or {}
         print(f"signet {ver.get('version') or '?'} ({(ver.get('commit') or '?')[:12]}"
@@ -227,55 +284,22 @@ def _main(argv):
     if argv == ["list-signers"]:
         print(enroll.list_signers())
         return 0
-    if argv[:1] == ["add-signer"] and len(argv) >= 3:
+    if argv[:1] and (argv[0] in setup.COMMANDS or argv[0] in LOCKED):
         if os.geteuid() != 0:
             print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
             return 1
         try:
-            print(enroll.add_signer(argv[1], " ".join(argv[2:])))    # 공개 키 한 줄을 따옴표 없이 줘도 받는다
-        except (ValueError, OSError) as e:
-            print(str(e), file=sys.stderr)
-            return 1
-        return 0
-    if argv[:1] == ["set-repos"] and len(argv) >= 3:
-        if os.geteuid() != 0:
-            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
-            return 1
-        try:
-            print(set_repos(argv[1], None if argv[2:] == ["--all"] else argv[2:]))
-        except (ValueError, OSError) as e:
-            print(str(e), file=sys.stderr)
-            return 1
-        return 0
-    if argv[:1] == ["set-role"] or (argv[:1] == ["add-account"] and len(argv) > 2):
-        if os.geteuid() != 0:
-            print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
-            return 1
-        try:
-            if argv[0] == "set-role" and len(argv) == 3:
-                ask = (lambda q: input(q).strip().lower() == "y") if sys.stdin.isatty() else None
-                print(set_role(argv[1], argv[2], ask=ask))
-            elif argv[0] == "add-account" and len(argv) == 4 and argv[2] == "--role":
-                print(add_account(argv[1], role=_role(argv[3])))
-            else:
-                print("사용법:\n" + USAGE, file=sys.stderr)
-                return 2
+            if argv[0] in setup.COMMANDS:
+                return setup.run(argv[0], argv[1:])
+            job = _job(argv[0], argv[1:])
+            if job:
+                print(locked(job))
+                return 0
         except (ValueError, OSError, EOFError, KeyboardInterrupt) as e:
             print(str(e) if str(e) else "\n취소했습니다.", file=sys.stderr)
             return 1
-        return 0
-    if len(argv) != 2 or argv[0] not in cmds:
-        print("사용법:\n" + USAGE, file=sys.stderr)
-        return 2
-    if os.geteuid() != 0:
-        print("root 로 실행해 주세요. (sudo signet …)", file=sys.stderr)
-        return 1
-    try:
-        print(cmds[argv[0]](argv[1]))
-    except (ValueError, OSError, EOFError, KeyboardInterrupt) as e:
-        print(str(e) if str(e) else "\n취소했습니다.", file=sys.stderr)
-        return 1
-    return 0
+    print("사용법:\n" + USAGE, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

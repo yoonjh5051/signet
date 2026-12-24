@@ -1,7 +1,9 @@
 """계정 시험: 비밀번호·OTP 계산, 관리 명령, 창구의 등록·로그인 흐름."""
+import contextlib
 import glob
 import http.client
 import hashlib
+import io
 import json
 import os
 import sys
@@ -11,6 +13,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -107,7 +110,7 @@ class AccountsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             admin.add_account("alice", PW)                # 이미 있음
         with self.assertRaises(ValueError):
-            admin.set_otp("carol", code="000000")         # 없는 계정
+            admin.set_otp("carol", a.new_secret())         # 없는 계정
         sec = a.new_secret()
         with self.assertRaises(ValueError):
             admin.set_otp("alice", code="000000" if self.code(sec) != "000000" else "111111", secret=sec)
@@ -295,15 +298,87 @@ class AccountsTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=req):
                 enroll.authorize(req, what)
 
+    def test_commands_ask_before_lock(self):
+        """비밀번호와 OTP 코드는 잠그기 전에 묻는다. 잠근 채 기다리면 그동안 앱의 요청이 모두 멈춘다."""
+        held, asked = [], []
+
+        class Lock:
+            def __init__(self, name, wait=True):
+                self.name = name
+
+            def __enter__(self):
+                held.append(self.name)
+
+            def __exit__(self, *_):
+                held.remove(self.name)
+
+        def ask(kind, value):
+            asked.append((kind, list(held)))
+            return value
+
+        def run(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                rc = admin.main(list(argv))
+            return rc, out.getvalue()
+
+        real = a.save
+        with mock.patch.object(c, "Lock", Lock), mock.patch.object(admin.os, "geteuid", lambda: 0, create=True), \
+                mock.patch.object(admin, "_password", lambda: ask("pw", PW)), \
+                mock.patch.object(admin.shutil, "which", lambda n: None), \
+                mock.patch.object(a, "totp_match", lambda *_: True), \
+                mock.patch("builtins.input", lambda q: ask("otp", "123456")), \
+                mock.patch.object(a, "save", lambda *x: ask("save", None) or real(*x)):
+            self.assertEqual(run("add-account", "alice")[0], 0)
+            self.assertEqual(run("passwd", "alice")[0], 0)
+            self.assertEqual(run("set-otp", "alice")[0], 0)
+            self.assertEqual(asked, [("pw", []), ("save", ["enroll"]), ("pw", []), ("save", ["enroll"]),
+                                     ("otp", []), ("save", ["enroll"])])
+            asked.clear()
+            self.assertEqual(run("add-account", "alice")[0], 1)          # 이미 있는 이름은 비밀번호를 묻지 않고 거절한다
+            self.assertEqual(run("passwd", "nobody")[0], 1)
+            self.assertEqual(asked, [])
+            self.assertEqual(run("add-account", "bob", "--role", "viewer")[0], 0)
+            for bad in ([], ["nope"], ["passwd"], ["passwd", "a", "b"], ["add-account", "x", "viewer"], ["set-repos", "bob"]):
+                rc, out = run(*bad)
+                self.assertEqual((rc, "사용법" in out), (2, True), bad)
+        acc = a.load()
+        self.assertTrue(acc["alice"]["otp"]["secret"])
+        self.assertEqual(a.role_of(acc["bob"]), "viewer")
+
+    def test_remove_command_drops_tokens(self):
+        """서버 명령으로 지워도 그 계정이 등록한 기기의 조회 토큰이 없어진다. 전에 남은 것은 같은 이름의 계정을 만들 때 없앤다."""
+        self.addCleanup(setattr, enroll, "TOKENS", enroll.TOKENS)
+        enroll.TOKENS = f"{self.d}/ops-tokens"
+
+        def tokens(text=None):
+            if text is not None:
+                with open(enroll.TOKENS, "w") as f:
+                    f.write(text)
+            with open(enroll.TOKENS) as f:
+                return f.read()
+
+        admin.add_account("alice", PW)
+        admin.add_account("dan", PW, role="deployer")
+        keep = "b" * 64 + " pc2 alice\n" + "c" * 64 + " pc3\n"
+        tokens("a" * 64 + " pc1 dan\n" + keep)
+        self.assertIn("pc1", admin._job("remove-account", ["dan"])())
+        self.assertEqual(tokens(), keep)
+        tokens("a" * 64 + " pc1 dan\n" + keep)                          # 0.15.2 까지의 명령이 남긴 토큰
+        admin.add_account("dan", PW, role="admin")
+        self.assertEqual(tokens(), keep)
+
     def test_role_commands_and_screen(self):
         admin.add_account("alice", PW)
         self.assertEqual(a.load()["alice"]["role"], "admin")            # 기본 역할은 admin
         asked = []
-        with self.assertRaises(ValueError):                             # 마지막 admin 을 내릴 때는 한 번 더 묻는다
-            admin.set_role("alice", "viewer", ask=lambda q: asked.append(q) or False)
-        self.assertEqual((len(asked), a.role_of(a.load()["alice"])), (1, "admin"))
-        admin.add_account("bob", PW)
-        admin.set_role("alice", "deployer", ask=lambda q: self.fail("admin 이 남아 있으면 묻지 않는다"))
+        with mock.patch.object(admin.sys, "stdin", mock.Mock(isatty=lambda: True)), \
+                mock.patch.object(admin, "_yes", lambda q: asked.append(q) or False):
+            with self.assertRaises(ValueError):                         # 마지막 admin 을 내릴 때는 한 번 더 묻는다
+                admin._job("set-role", ["alice", "viewer"])
+            self.assertEqual((len(asked), a.role_of(a.load()["alice"])), (1, "admin"))
+            admin.add_account("bob", PW)
+            admin._job("set-role", ["alice", "deployer"])()             # admin 이 남아 있으면 묻지 않는다
+            self.assertEqual(len(asked), 1)
         with self.assertRaises(ValueError):
             admin.set_role("alice", "boss")
         ev = [json.loads(l) for l in open(c.EVENTS)][-1]
@@ -771,6 +846,10 @@ class AccountsTest(unittest.TestCase):
         self.assertTrue(a.check_password(acc, "root1", PW))
         kinds = [json.loads(line)["type"] for line in open(c.EVENTS)]
         self.assertGreaterEqual(kinds.count("admin_rejected"), 5)
+        with open(c.EVENTS) as f:                                       # 누구의 요청이 거부됐는지 앱이 가려낸다
+            who = [e.get("account") for e in map(json.loads, f) if e["type"] == "admin_rejected"]
+        self.assertIn("dan", who)
+        self.assertIn(None, who)                                        # 계정을 적지 않은 요청
 
         # GitHub: 토큰과 소유자
         gh = lambda body, ck=rc: self.web_post("/manage/github", body, ck)         # noqa: E731

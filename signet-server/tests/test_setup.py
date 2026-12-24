@@ -143,6 +143,17 @@ class SetupTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             setup.remove_stack(["old"])                      # projects.toml 의 것은 그 파일에서 지운다
 
+    def test_add_stack_over_stale_removed_mark(self):
+        """설정에서 지운 스택의 제외 표시가 남아 있으면, "더했다"고 하면서 감시하지 않았다."""
+        os.makedirs(c.STACKS_D)
+        open(f"{c.STACKS_D}/blog.removed", "w").close()
+        setup.add_stack(["blog", "me/blog"])
+        self.assertIn("blog", c.load_config()["stacks"])
+        open(f"{c.STACKS_D}/blog.removed", "w").close()      # 설정 파일이 남아 있으면(앱에서 제외) 실패하고, 제외도 풀리지 않는다
+        with self.assertRaises((ValueError, OSError)):
+            setup.add_stack(["blog", "me/blog"])
+        self.assertNotIn("blog", c.load_config()["stacks"])
+
     def test_add_stack_needs_user(self):
         with open(f"{self.d}/etc/projects.toml", "a") as f:
             pass

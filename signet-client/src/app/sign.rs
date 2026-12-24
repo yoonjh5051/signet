@@ -63,7 +63,7 @@ impl App {
     /// 암호 창을 띄운다. 풀려 있을 때는 창 없이 바로 서명하므로, 이 창은 잠금을 풀 때만 뜬다.
     pub(super) fn open_prompt(&mut self, job: Option<Box<SignJob>>, error: Option<String>) {
         let has_job = job.is_some();
-        self.prompt = Some(Prompt { job, approve: None, error, busy: false });
+        self.prompt = Some(Prompt { job, approve: None, error, busy: false, signing: false });
         self.show_prompt(if has_job { 486.0 } else { 336.0 });
     }
 
@@ -73,7 +73,7 @@ impl App {
             self.toast("서명 창이 이미 떠 있습니다");
             return;
         }
-        self.prompt = Some(Prompt { job: None, approve: Some(Box::new(job)), error: None, busy: false });
+        self.prompt = Some(Prompt { job: None, approve: Some(Box::new(job)), error: None, busy: false, signing: false });
         self.show_prompt(486.0);
     }
 
@@ -176,7 +176,7 @@ impl App {
     pub(super) fn on_sign_done(&mut self, r: SignResult) {
         self.signing = false;
         // 이 서명을 시작한 암호 창. 창 없이 서명하는 사이에 승인 창이나 잠금 해제 창이 떴을 수 있고, 그 창은 건드리지 않는다.
-        let from_prompt = self.prompt.as_ref().is_some_and(|p| p.busy && p.approve.is_none());
+        let from_prompt = self.prompt.as_ref().is_some_and(|p| p.signing);
         if r.code == 0 {
             // 창 없이 서명하는 사이에 사용자가 잠갔으면 그대로 둔다.
             if from_prompt && !self.unlocked() {
@@ -239,6 +239,7 @@ impl App {
         }
         match p.job.take() {
             Some(job) => {
+                p.signing = true;
                 self.signing = true;
                 signing::run_sign(job, secret, self.vault.clone());
             }

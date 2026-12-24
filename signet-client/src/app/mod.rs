@@ -293,6 +293,8 @@ pub struct Prompt {
     pub approve: Option<Box<ApproveJob>>,
     pub error: Option<String>,
     pub busy: bool,
+    /// 이 창에서 넣은 암호로 커밋에 서명하는 중이다. 창 없이 하는 서명이 끝난 것과 가려낸다.
+    pub signing: bool,
 }
 
 /// git 서명 설정 (global).

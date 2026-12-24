@@ -54,6 +54,14 @@ class StacksTest(unittest.TestCase):
         stacks.remove({"name": "old", "otp": True})
         self.assertEqual(list(c.load_config()["stacks"]), ["app"])
 
+    def test_stale_removed_mark(self):
+        """설정에서 지운 스택의 제외 표시가 남아 있어도, 같은 이름으로 새로 추가하면 등록된다."""
+        os.makedirs(c.STACKS_D)
+        open(f"{c.STACKS_D}/app.removed", "w").close()
+        stacks.add(self.req)
+        self.assertEqual(sorted(c.load_config()["stacks"]), ["app", "old"])
+        self.assertFalse(os.path.exists(f"{c.STACKS_D}/app.removed"))
+
     def test_otp_is_optional(self):
         """OTP 는 선택이다. 켜지 않은 계정의 요청도 추가·제외·재배포가 된다(로그인은 창구가 확인했다)."""
         stacks.add(dict(self.req, otp=False))

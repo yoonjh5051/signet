@@ -507,6 +507,11 @@ impl Event {
     pub fn extra_str(&self, key: &str) -> Option<&str> {
         self.extra.get(key).and_then(|v| v.as_str())
     }
+
+    /// 이 필드가 그 값인가. 서버가 필드를 주지 않았으면(옛 서버) 가려낼 수 없으므로 맞는 것으로 본다.
+    pub fn is_about(&self, key: &str, value: &str) -> bool {
+        self.extra_str(key).is_none_or(|v| v == value)
+    }
 }
 
 /// `POST /signers` 요청. 비밀번호가 들어 있으므로 보낸 뒤 바로 지운다.

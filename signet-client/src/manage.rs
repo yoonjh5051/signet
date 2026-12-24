@@ -121,6 +121,26 @@ impl Op {
         })
     }
 
+    /// 이 사건이 이 요청의 결과인가. `me` 는 요청한 계정이다. 다른 관리자의 일이 끝난 것은 `None`.
+    /// `Some(true)` 는 반영, `Some(false)` 는 거부.
+    fn outcome(&self, e: &Event, me: Option<&str>) -> Option<bool> {
+        let by_me = |e: &Event| me.is_none_or(|m| e.is_about("account", m));
+        if e.kind == "admin_rejected" {
+            return by_me(e).then_some(false);
+        }
+        if Some(e.kind.as_str()) != self.done_kind() {
+            return None;
+        }
+        // 계정 사건의 account 는 대상 계정이고, 설정·토큰·소유자 사건의 account 는 바꾼 계정이다.
+        let mine = match self {
+            Op::Account { name, .. } => e.is_about("account", name),
+            Op::SignerApprove { fp, .. } | Op::SignerReject { fp, .. } => e.is_about("fingerprint", fp),
+            Op::SignerRemove(name) => e.is_about("principal", name),
+            _ => by_me(e),
+        };
+        mine.then_some(true)
+    }
+
     /// 비밀번호를 앱에서 scrypt 로 계산해 `pw` 로 보내는 일 (계정 만들기, 비밀번호 재설정).
     pub fn hashes_password(&self) -> bool {
         matches!(self, Op::Account { op: "add" | "passwd", .. })
@@ -831,13 +851,15 @@ impl App {
     /// 사건이 왔다. 기다리던 요청의 결과를 가려내고, 관리 자료가 바뀌었으면 새로 읽는다.
     pub fn manage_on_events(&mut self, events: &[Event]) {
         if let Some((op, _)) = self.manage.waiting.clone() {
+            let me = self.manage.me.as_ref().and_then(|m| m.account.clone());
             for e in events {
-                if e.kind == "admin_rejected" {
+                let outcome = op.outcome(e, me.as_deref());
+                if outcome == Some(false) {
                     self.manage.waiting = None;
                     self.mg_notice(NoticeKind::Error, format!("{}: 서버가 거부했습니다. {}", op.label(), e.detail));
                     break;
                 }
-                if Some(e.kind.as_str()) == op.done_kind() {
+                if outcome == Some(true) {
                     self.manage.waiting = None;
                     if let Op::Account { name, .. } = &op {
                         if self.manage.acct.as_deref() == Some(name.as_str()) && matches!(op, Op::Account { op: "remove", .. }) {
@@ -932,6 +954,30 @@ mod tests {
 
     fn acct(op: &'static str, name: &str, role: Option<&str>) -> Op {
         Op::Account { op, name: name.into(), role: role.map(String::from) }
+    }
+
+    /// 기다리는 동안 온 다른 관리자의 사건을 내 요청의 결과로 보지 않는다.
+    #[test]
+    fn outcome_is_for_this_request() {
+        let ev = |kind: &str, extra: Value| -> Event {
+            let mut v = json!({ "id": "000001", "type": kind });
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        let me = Some("boss");
+        let passwd = acct("passwd", "bob", None);
+        assert_eq!(passwd.outcome(&ev("account_changed", json!({ "account": "bob" })), me), Some(true));
+        assert_eq!(passwd.outcome(&ev("account_changed", json!({ "account": "amy" })), me), None);
+        assert_eq!(passwd.outcome(&ev("account_removed", json!({ "account": "bob" })), me), None);
+        assert_eq!(passwd.outcome(&ev("admin_rejected", json!({ "account": "boss" })), me), Some(false));
+        assert_eq!(passwd.outcome(&ev("admin_rejected", json!({ "account": "root1" })), me), None);
+        assert_eq!(passwd.outcome(&ev("admin_rejected", json!({})), me), Some(false), "옛 서버는 누구의 것인지 주지 않는다");
+        let approve = Op::SignerApprove { fp: "SHA256:a".into(), name: "pc1".into(), replaces: false };
+        assert_eq!(approve.outcome(&ev("signer_added", json!({ "fingerprint": "SHA256:a" })), me), Some(true));
+        assert_eq!(approve.outcome(&ev("signer_added", json!({ "fingerprint": "SHA256:b" })), me), None);
+        assert_eq!(Op::SignerRemove("pc1".into()).outcome(&ev("signer_removed", json!({ "principal": "pc2" })), me), None);
+        assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "root1" })), me), None);
+        assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "boss" })), me), Some(true));
     }
 
     /// 서버 0.13 의 승인 표 (명세 6.14).

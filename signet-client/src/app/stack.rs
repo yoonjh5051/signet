@@ -418,8 +418,8 @@ impl App {
                 }
                 "stack_removed" if mine && d.op == net::StackOp::Remove => d.phase = StackPhase::Removed,
                 kind if mine && done_event(d.op) == Some(kind) => d.phase = StackPhase::Done { title: e.title.clone() },
-                // 거부 사건에는 스택 이름이 없다. 기다리는 동안 온 것을 이 요청의 답으로 보고, 사유는 서버가 준 대로 보여 준다.
-                "stack_rejected" | "approval_rejected" | "rollback_rejected" => {
+                // 다른 스택의 요청이 거부된 것은 넘긴다. 사유는 서버가 준 대로 보여 준다.
+                "stack_rejected" | "approval_rejected" | "rollback_rejected" if e.is_about("stack", &d.name) => {
                     d.error = Some(if e.detail.is_empty() { e.title.clone() } else { e.detail.clone() });
                     d.phase = StackPhase::Ready;
                 }

@@ -134,8 +134,8 @@ def drop_account_tokens(account):
     for dev in gone:
         _set_token(dev, None)
     if gone:
-        c.emit("token_revoked", "warning", "조회 토큰 폐기", f"{account} 계정을 지워서 그 계정이 등록한 기기 "
-               f"{len(gone)}대의 조회 토큰도 없앴습니다.", account=account)
+        c.emit("token_revoked", "warning", "조회 토큰 폐기", f"지운 {account} 계정으로 등록한 기기 "
+               f"{len(gone)}대의 조회 토큰을 없앴습니다.", account=account)
     return gone
 
 
@@ -615,9 +615,7 @@ def manage(req):
     if op == "remove":
         if name == who or last_admin(name):
             raise ValueError("마지막 admin 계정은 지울 수 없습니다." if name != who else "자기 계정은 지울 수 없습니다.")
-        out = admin.remove_account(name, by=by)
-        drop_account_tokens(name)
-        return out
+        return admin.remove_account(name, by=by)
     if op == "setting":
         key, val = req.get("key"), req.get("value")
         if key == "signer_approval" and val is True:
@@ -751,15 +749,17 @@ def main():
                 # 어느 스택의 요청이었는지 실어 준다(앱과 웹 화면이 자기 요청의 답을 가려낸다)
                 nm = req.get("name") if isinstance(req, dict) else None
                 on = nm if isinstance(nm, str) and c.NAME_RE.match(nm) else None
+                who = req.get("account") if isinstance(req, dict) else None
+                who = who if isinstance(who, str) and accts.NAME_RE.match(who) else None
                 if not noisy():
                     pass                          # 거부가 쏟아지는 중: 세기만 하고 사건은 내지 않는다
                 elif action == "manage":
-                    c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200])
+                    c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200], account=who)
                 elif action == "deploy_approve":
-                    c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200], stack=on)
+                    c.emit("approval_rejected", "warning", "승인 요청 거부", str(e)[:200], stack=on, account=who)
                 elif action in ("stack_add", "stack_remove", "stack_redeploy", "stack_pause", "stack_resume",
                                 "stack_rollback", "history_accept"):
-                    c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200], stack=on)
+                    c.emit("stack_rejected", "warning", "스택 요청 거부", str(e)[:200], stack=on, account=who)
                 elif action is None:
                     c.emit("signer_rejected", "warning", "서명 키 등록 거부", str(e)[:200])
             finally:

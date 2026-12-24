@@ -35,7 +35,8 @@ pub fn config_get(key: &str) -> Option<String> {
 }
 
 pub fn config_set(key: &str, value: &str) -> Result<(), String> {
-    let out = run_hidden(config_cmd().args([key, value])).map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;
+    // 같은 키가 여러 줄이면 git 은 마지막 값을 쓴다. 한 줄로 바꾼다.
+    let out = run_hidden(config_cmd().args(["--replace-all", key, value])).map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
@@ -44,7 +45,8 @@ pub fn config_set(key: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn config_unset(key: &str) -> Result<(), String> {
-    let out = run_hidden(config_cmd().args(["--unset", key])).map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;
+    // `--unset` 은 같은 키가 여러 줄일 때도 5 로 끝나고 지우지 않는다. `--unset-all` 의 5 는 없던 값뿐이다.
+    let out = run_hidden(config_cmd().args(["--unset-all", key])).map_err(|e| format!("git을 실행하지 못했습니다: {e}"))?;
     // 5 = 원래 없던 값. 실패로 보지 않는다.
     if out.status.success() || out.status.code() == Some(5) {
         Ok(())
@@ -114,4 +116,26 @@ pub fn hash_object(cwd: &Path, kind: &str, content: &[u8]) -> Option<String> {
     }
     let h = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (h.len() >= 40 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 같은 키가 두 줄 있는 설정도 끄고 바꾼다. 이 PC 의 git 설정 대신 임시 파일을 쓴다.
+    #[test]
+    fn config_with_repeated_key() {
+        let file = std::env::temp_dir().join(format!("signet-gitconfig-{}", std::process::id()));
+        std::env::set_var("GIT_CONFIG_GLOBAL", &file);
+        let twice = "[commit]\n\tgpgsign = true\n[commit]\n\tgpgsign = true\n";
+        std::fs::write(&file, twice).unwrap();
+        assert_eq!(config_unset("commit.gpgsign"), Ok(()));
+        assert_eq!(config_get("commit.gpgsign"), None);
+        assert_eq!(config_unset("commit.gpgsign"), Ok(()), "없던 값은 실패가 아니다");
+        std::fs::write(&file, twice).unwrap();
+        assert_eq!(config_set("commit.gpgsign", "false"), Ok(()));
+        assert_eq!(config_get("commit.gpgsign").as_deref(), Some("false"));
+        std::env::remove_var("GIT_CONFIG_GLOBAL");
+        let _ = std::fs::remove_file(&file);
+    }
 }
