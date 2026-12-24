@@ -767,7 +767,7 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 요청이 버려진(거부, 계정 삭제) 키를 12분 안에 다른 이름이나 계정으로 다시 등록하면 root 부품이 받지 않는다(0.15.11). `POST /signers` 는 `202` 로 받고, 그 토큰의 `401` 은 `signer_declined`, 사건은 `signer_rejected` 다. 같은 이름과 계정이면 받는다.
 - 이미 기다리는 키를 같은 이름과 계정으로 다시 등록하면 사건 `signer_pending` 이 `warning` 으로 나고 `repeated: true` 가 붙는다(0.15.13). 전에는 그때마다 `critical` 이었다. 10분에 30건을 넘으면 `requests_flood` 가 한 번 나고 그 10분 동안은 남기지 않는다.
 - 이미 있는 스택에 보내는 요청(`/stacks/remove`·`redeploy`·`pause`·`resume`·`rollback`·`accept-history`, `/deploys/approve`)의 `name` 은 영문·숫자·`_`·`.`·`-` 로 64자까지 받는다(0.15.13). 서버에서 손으로 적은 이름의 스택에도 보낼 수 있다. 전에는 `400 invalid_name` 이었다. `POST /stacks` 의 `name` 은 그대로다(6.3).
-- 짝 없는 대리 문자(`\ud800` 등)가 든 본문과 너무 깊게 겹친 본문은 `400 bad_request`, 읽을 수 없는 요청 주소는 `404 not_found` 다(0.15.13). 전에는 응답 없이 연결이 끊겼다.
+- 짝 없는 대리 문자(`\ud800` 등)가 든 본문과 너무 깊게 겹쳐 읽지 못한 본문은 `400 bad_request`, 읽을 수 없는 요청 주소는 `404 not_found` 다(0.15.13). 전에는 응답 없이 연결이 끊겼다.
 - `__Secure-signet_dev` 쿠키로 OTP 를 묻지 않은 웹 로그인에는 새 쿠키를 주지 않는다(0.15.13). 30일이 지나면 OTP 코드를 넣어 다시 받는다.
 - `POST /manage/otp` 의 `confirm` 이, `begin` 뒤에 비밀번호가 바뀌었으면 `400 bad_request` 로 답한다(0.15.10). 전에는 `202` 로 받고 뒤에서 거부했다.
 - 사건 `admin_rejected` 는 요청한 본인에게 역할·저장소 범위와 상관없이 온다(0.15.10). 전에는 `admin` 에게만 갔다.

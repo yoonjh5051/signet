@@ -1447,10 +1447,23 @@ class AccountsTest(unittest.TestCase):
         admin.add_account("boss", PW, role="admin")
         # 짝 없는 대리 문자: JSON 으로는 읽히지만 파일에 적지 못한다
         for raw in (b'{"username": "boss", "password": "%s", "name": "pc1", "approval": {"payload": "\\ud800", "signature": "s"}}' % PW.encode(),
-                    b'{"username": "\\udfff", "password": "x"}',
-                    b'{"a": ' + b"[" * 6000 + b"]" * 6000 + b"}"):               # 깊게 겹친 JSON
+                    b'{"username": "\\udfff", "password": "x"}'):
             for path in ("/signers", "/session"):
                 self.assertEqual(self.post(path, raw=raw), (400, {"error": "bad_request"}), (path, raw[:40]))
+        # 깊게 겹친 JSON: 파이썬 판에 따라 읽다가 RecursionError 가 나기도 하고 읽히기도 한다. 어느 쪽이든 답이 온다
+        deep = b'{"a": ' + b"[" * 6000 + b"]" * 6000 + b"}"
+        for path in ("/signers", "/session"):
+            self.assertIn(self.post(path, raw=deep), ((400, {"error": "bad_request"}), (401, {"error": "invalid_credentials"})), path)
+
+        def too_deep(*a, **k):
+            raise RecursionError("maximum recursion depth exceeded")
+        real = serve.json
+        serve.json = types.SimpleNamespace(loads=too_deep, dumps=real.dumps)
+        try:
+            got = [self.post(path, raw=b'{"username": "boss"}') for path in ("/signers", "/session")]
+        finally:
+            serve.json = real
+        self.assertEqual(got, [(400, {"error": "bad_request"})] * 2)
         self.assertEqual(os.listdir(f"{self.d}/enroll"), [])
         # 창구 안에서 그런 값을 내려놓게 되어도 빈 파일이 남지 않는다
         with self.assertRaises(OSError):
