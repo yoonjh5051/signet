@@ -125,6 +125,27 @@ def health(ok, error=None, sent=0):
     _write("health.json", json.dumps(cur, ensure_ascii=False) + "\n")
 
 
+def plan(todo, after, floor):
+    """이번 주기에 처리할 사건과, 그 사이에서 빠진 사건 수. 반환: ([(사건, 보낼지)], 빠진 건수)
+
+    번호는 1씩 늘어나므로 건너뛴 번호가 기록에서 밀려난 사건이다. 기록을 자를 때 긴급 사건은 따로 남기므로
+    (common.emit) 빈 곳은 맨 앞만이 아니라 남은 사건들 사이에도 생긴다. 이번에 지나갈 곳만 세고
+    나머지는 다음 주기에 센다(같은 것을 두 번 알리지 않게).
+    """
+    out, wanted, lost, prev = [], 0, 0, after
+    for ev in todo:
+        want = (ev.get("type") not in SKIP and SEV.index(ev.get("severity") if ev.get("severity") in SEV else "info") >= floor
+                and _age(ev) <= MAX_AGE)
+        if want and wanted >= BATCH:
+            break                                 # 나머지는 다음 주기에
+        no = c.event_no(ev["id"])
+        lost += max(0, no - prev - 1)
+        prev = max(prev, no)
+        wanted += want
+        out.append((ev, want))
+    return out, lost
+
+
 def main():
     s = settings()
     if not s:
@@ -145,22 +166,18 @@ def main():
     todo = [e for e in evs if (c.event_no(e["id"]) or 0) > after]
     sent = 0
     # 보내기 전에 기록에서 밀려난 사건이 있다(사건이 쏟아졌다). 무엇이 빠졌는지 모르니 그 사실을 먼저 알린다.
-    lost = (c.event_no(todo[0]["id"]) or 0) - after - 1 if todo else 0
+    todo, lost = plan(todo, after, floor)
     if lost > 0:
         try:
-            send({"id": todo[0]["id"], "at": c.now(), "severity": "critical", "type": "events_lost",
+            send({"id": todo[0][0]["id"], "at": c.now(), "severity": "critical", "type": "events_lost",
                   "title": "알림 일부를 보내지 못함",
                   "detail": f"사건 {lost}건이 알림으로 나가기 전에 기록에서 밀려났습니다. 앱에서 사건 기록을 확인해 주세요."}, s)
         except (OSError, urllib.error.URLError, ValueError) as e:
             health(False, f"{type(e).__name__}: {str(e)[:150]}", 0)
             return 1
         sent += 1
-    for ev in todo:
-        want = (ev.get("type") not in SKIP and SEV.index(ev.get("severity") if ev.get("severity") in SEV else "info") >= floor
-                and _age(ev) <= MAX_AGE)
+    for ev, want in todo:
         if want:
-            if sent >= BATCH:
-                break                             # 나머지는 다음 주기에
             try:
                 send(ev, s)
             except (OSError, urllib.error.URLError, ValueError) as e:

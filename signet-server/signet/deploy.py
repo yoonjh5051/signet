@@ -408,6 +408,24 @@ def checked_path(name):
     return f"{HOME}/{name}.compose.json"
 
 
+def as_loaded(v):
+    """`compose config` 출력의 값을, 그 출력을 compose 가 다시 읽었을 때의 값으로 바꾼다.
+
+    출력은 $ 를 전부 $$ 로 적는다(다시 읽을 때 변수로 풀리지 않게). 그대로 검사하면 정책 검사는 `$${L}` 이라는
+    없는 경로를 보고, docker 는 `${L}` 을 연다. 커밋에 든 그 이름의 심볼릭 링크가 호스트의 다른 곳을 가리킬 수 있다.
+    짝이 없는 $ 가 있으면 다시 읽을 때 무엇으로 풀릴지 알 수 없으므로 ValueError. 열쇠는 compose 도 풀지 않는다.
+    """
+    if isinstance(v, str):
+        if "$" in v.replace("$$", ""):
+            raise ValueError("짝이 없는 $")
+        return v.replace("$$", "$")
+    if isinstance(v, list):
+        return [as_loaded(x) for x in v]
+    if isinstance(v, dict):
+        return {k: as_loaded(x) for k, x in v.items()}
+    return v
+
+
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
@@ -417,6 +435,7 @@ def compose_config(name, st):
     배포 폴더를 쓸 수 있는 쪽이 파일을 바꿔치기할 수 있다. env_file 은 풀지 않고(--no-env-resolution)
     경로째 남겨 검사한다. 올릴 때 compose 가 그 파일을 읽는다(그 경로는 정책 검사가 본다).
     이 옵션을 모르는 옛 compose 에서는 풀린 결과를 쓰고, env_file 경로는 보지 못했다고 표시한다.
+    검사할 dict 는 docker 가 실제로 쓸 값이고(as_loaded), RAW 는 출력 그대로다.
     """
     base = ["docker", "compose", "--profile", "*", "config", "--format", "json"]
     rc, out, err = c.run(base + ["--no-env-resolution"], cwd=st["deploy_dir"], env=compose_env(), timeout=120)
@@ -432,6 +451,10 @@ def compose_config(name, st):
         return None, "docker compose config 의 결과를 읽지 못함"
     if not isinstance(cfg, dict) or not isinstance(cfg.get("services"), dict):
         return None, "docker compose config 의 결과를 읽지 못함"
+    try:
+        cfg = as_loaded(cfg)
+    except ValueError:
+        return None, "docker compose config 가 $ 를 $$ 로 적지 않아 검사할 수 없음 (docker compose 를 올려야 함)"
     if unseen:
         cfg[ENV_FILE_UNSEEN] = True
     cfg[RAW] = out
