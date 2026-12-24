@@ -17,6 +17,10 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+fn yes() -> bool {
+    true
+}
+
 macro_rules! open_enum {
     ($name:ident { $($variant:ident),+ $(,)? }) => {
         #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -88,6 +92,10 @@ fn parse_version(v: &str) -> Option<(u32, u32)> {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct RemoteStacks {
+    /// 서버가 이 값을 주었는가. 관리자가 아닌 계정의 조회 토큰에는 주지 않는다(0.13, 명세 3.1).
+    /// `/status` 의 `github` 도 같이 빠지므로, `github` 가 없는 까닭을 이것으로 가른다.
+    #[serde(default = "yes")]
+    pub given: bool,
     #[serde(deserialize_with = "nd")]
     pub enabled: bool,
     /// 추가할 수 있는 저장소의 소유자.
@@ -948,6 +956,7 @@ mod tests {
         // 예전 서버의 응답에는 이 항목이 없다: 기능을 숨긴다.
         let old: Status = serde_json::from_str(r#"{"stacks":[]}"#).unwrap();
         assert!(!old.remote_stacks.enabled);
+        assert!(s.remote_stacks.given && !old.remote_stacks.given);
         let rm = StackRequest { name: "myapp", ..Default::default() };
         assert_eq!(serde_json::to_string(&rm).unwrap(), r#"{"name":"myapp"}"#);
         let login = SessionRequest { username: "u", password: "p", otp: None };

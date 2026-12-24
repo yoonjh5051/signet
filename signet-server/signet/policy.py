@@ -261,20 +261,20 @@ def _may_read(text):
     return any(w in text for w in READS + ("\\", "!")) or re.search(r"(?m)^\ufeff?%", text) is not None
 
 
-def outside_reads(deploy_dir, files, own, binds, parse):
+def outside_reads(deploy_dir, files, binds, parse):
     """compose 가 설정을 합치면서 읽을 파일 가운데 배포 폴더 밖의 것. 반환: 막을 것의 문구들.
 
-    files: compose 가 여는 파일의 절대 경로들. own(path): 서버에만 있는 파일인가 — 관리자가 쓴 것이라 어디를
-    읽어도 된다(그것이 읽는 배포 폴더 안의 파일은 다시 검사한다). parse(글): wrap_yaml 로 담은 것을 compose 로 읽어
-    (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: include 는 project_directory(없으면 첫 파일의 폴더),
+    files: compose 가 여는 파일의 절대 경로들. 서버에만 있는 파일(override, .env 의 COMPOSE_FILE 이 가리키는 것)도
+    똑같이 본다. 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있어 관리자가 쓴 것인지 알 수 없다.
+    parse(글): wrap_yaml 로 담은 것을 compose 로 읽어 (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: include 는 project_directory(없으면 첫 파일의 폴더),
     extends 는 그 파일의 폴더.
     """
     dd = deploy_dir.rstrip("/")
     roots = [dd] + [b for b in binds if b.startswith("/")]
     out, seen = [], set()
-    todo = [(os.path.normpath(f), dd, own(f)) for f in files]
+    todo = [(os.path.normpath(f), dd) for f in files]
     while todo:
-        path, base, trusted = todo.pop()
+        path, base = todo.pop()
         if (path, base) in seen:
             continue
         seen.add((path, base))
@@ -282,7 +282,7 @@ def outside_reads(deploy_dir, files, own, binds, parse):
         if len(seen) > MAX_FILES:
             out.append(f"{shown}: compose 파일이 너무 많음")
             break
-        if not trusted and not _inside(path, roots):
+        if not _inside(path, roots):
             out.append(f"{shown}: 배포 폴더 밖의 파일을 가리킴 — 허락하려면 allow.binds")
             continue
         try:
@@ -316,15 +316,11 @@ def outside_reads(deploy_dir, files, own, binds, parse):
             if why is None:
                 full = p if p.startswith("/") else f"{at}/{p}"
                 norm = os.path.normpath(full)        # compose 는 .. 을 글자로 풀고, 커널은 링크를 따라가며 푼다
-                if trusted or _inside(full, roots) and _inside(norm, roots):
+                if _inside(full, roots) and _inside(norm, roots):
                     return norm
                 why = f"배포 폴더 밖의 파일 {p} 를 읽음 — 허락하려면 allow.binds"
-            if not trusted:
-                out.append(f"{shown}: {what} — {why}")
+            out.append(f"{shown}: {what} — {why}")
             return None
-
-        def follow(p, at):
-            todo.append((p, at, trusted and own(p)))
 
         many = lambda v: v if isinstance(v, list) else [] if v is None else [v]     # noqa: E731
         for doc in got:
@@ -343,7 +339,7 @@ def outside_reads(deploy_dir, files, own, binds, parse):
                     look("include 의 폴더에 있는 .env", f"{at}/.env", base)
                 for p in paths:
                     if p and at:
-                        follow(p, at)
+                        todo.append((p, at))
             svcs = doc.get("services")
             for name, svc in svcs.items() if isinstance(svcs, dict) else []:
                 if not isinstance(svc, dict):
@@ -352,7 +348,7 @@ def outside_reads(deploy_dir, files, own, binds, parse):
                 if isinstance(ext, dict) and ext.get("file") is not None:
                     p = look(f"{name} 의 extends", ext["file"], base)
                     if p:
-                        follow(p, os.path.dirname(p))
+                        todo.append((p, os.path.dirname(p)))
                 for lf in many(svc.get("label_file")):
                     look(f"{name} 의 label_file", lf, base)
     return out

@@ -4,7 +4,7 @@ use signet::api::Repo;
 use signet::deps;
 use signet::util::{fmt_local_str, fmt_relative_str, short_hash};
 
-use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, ScrollId, StackDialog, StackPhase};
+use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, Prompt, ScrollId, StackDialog, StackPhase};
 use crate::net::StackOp;
 use crate::gfx::{font, glyph, rgb, Align, Btn, Rect, Tone, Ui};
 
@@ -33,21 +33,34 @@ pub fn fp_lines(fp: &str) -> (&str, &str) {
 /// 승인 창에 지문을 끝까지 보일 때 늘어나는 높이.
 pub const APPROVE_FP_H: f32 = 72.0;
 
+/// 암호 창의 원래 높이. 화면이 낮으면 창은 이보다 낮게 열리고, 그때는 [`prompt`] 가 좁혀 그린다.
+pub fn prompt_height(p: &Prompt) -> f32 {
+    match &p.approve {
+        Some(a) => 486.0 + if a.fp.is_some() { APPROVE_FP_H } else { 0.0 },
+        None if p.job.is_some() => 486.0,
+        None => 336.0,
+    }
+}
+
 pub fn prompt(ui: &mut Ui, app: &App) {
     let t = ui.t;
     let Some(p) = &app.prompt else { return };
     let (w, h) = (ui.w, ui.h);
     let pad = 28.0;
     let inner = w - pad * 2.0;
+    // 화면이 낮아 창이 줄었다: 표식을 빼고 사이를 좁혀 암호 칸과 단추가 창 안에 남게 한다.
+    let tight = h < prompt_height(p) - 1.0;
 
     // 제목 표시줄이 없는 창이라 닫기 단추를 직접 둔다. 바탕 어디를 잡아도 창이 움직인다.
     ui.caption_button(Rect::new(w - 46.0, 0.0, 46.0, 32.0), glyph::WIN_CLOSE, Action::PromptCancel, true);
-    ui.mark(Rect::new((w - 52.0) / 2.0, 26.0, 52.0, 52.0), rgb(0x6B7482));
-    // 잠금 상태를 알리는 작은 배지
-    let bx = w / 2.0 + 18.0;
-    ui.circle(bx, 70.0, 12.0, t.bg);
-    ui.circle(bx, 70.0, 10.0, t.text2);
-    ui.icon(Rect::new(bx - 10.0, 60.0, 20.0, 20.0), glyph::LOCK, 10.5, rgb(0xFFFFFF));
+    if !tight {
+        ui.mark(Rect::new((w - 52.0) / 2.0, 26.0, 52.0, 52.0), rgb(0x6B7482));
+        // 잠금 상태를 알리는 작은 배지
+        let bx = w / 2.0 + 18.0;
+        ui.circle(bx, 70.0, 12.0, t.bg);
+        ui.circle(bx, 70.0, 10.0, t.text2);
+        ui.icon(Rect::new(bx - 10.0, 60.0, 20.0, 20.0), glyph::LOCK, 10.5, rgb(0xFFFFFF));
+    }
 
     let title = if let Some(a) = &p.approve {
         a.title()
@@ -56,14 +69,16 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     } else {
         "키 잠금 해제"
     };
-    ui.text_aligned(Rect::new(pad, 94.0, inner, 28.0), title, font(18.0).bold(), t.text, Align::Center);
+    ui.text_aligned(Rect::new(pad, if tight { 14.0 } else { 94.0 }, inner, 28.0), title, font(18.0).bold(), t.text, Align::Center);
     let key_line = match &app.key {
         Some(k) => format!("{} · {}", app.key_name(), short_fp(&k.fingerprint)),
         None => app.key_name(),
     };
-    ui.text_aligned(Rect::new(pad, 124.0, inner, 18.0), &key_line, font(12.5), t.text2, Align::Center);
-
-    let mut y = 160.0;
+    let mut y = if tight { 50.0 } else { 160.0 };
+    if !tight {
+        ui.text_aligned(Rect::new(pad, 124.0, inner, 18.0), &key_line, font(12.5), t.text2, Align::Center);
+    }
+    let gap = if tight { 10.0 } else { 18.0 };
     if let Some(a) = &p.approve {
         // 무엇을, 무엇에, 어느 서버에 승인하는지. 이 서명은 이 요청 한 번에만 쓰인다.
         // 새 키를 승인할 때는 지문을 끝까지 보인다. 서명은 지문에 하고, 이름은 서버가 준 것이라 믿을 수 없다.
@@ -87,7 +102,7 @@ pub fn prompt(ui: &mut Ui, app: &App) {
         label(ui, y + 74.0 + more, "서버");
         ui.text(Rect::new(vx, y + 73.0 + more, vw, 20.0), &a.server, font(13.5), t.text);
         ui.text(Rect::new(card.x + 16.0, y + 104.0 + more, card.w - 32.0, 18.0), "이 승인은 이 요청 한 번에만, 5분 안에 쓰입니다.", font(11.5), t.text2);
-        y += 134.0 + more + 18.0;
+        y += 134.0 + more + gap;
     } else if let Some(job) = &p.job {
         // 어느 저장소의 어떤 커밋인지
         let card = Rect::new(pad, y, inner, 134.0);
@@ -115,10 +130,10 @@ pub fn prompt(ui: &mut Ui, app: &App) {
         if let Some(a) = &job.payload.author {
             ui.text(Rect::new(vx, y + 110.0, vw, 16.0), &format!("작성자 {a}"), font(11.5), t.text3);
         }
-        y += 134.0 + 18.0;
+        y += 134.0 + gap;
     }
 
-    ui.text(Rect::new(pad + 2.0, y, inner, 18.0), "키 암호", font(12.0).semibold(), t.text2);
+    ui.text(Rect::new(pad + 2.0, y, inner, 18.0), &if tight { format!("키 암호 · {key_line}") } else { "키 암호".to_string() }, font(12.0).semibold(), t.text2);
     y += 24.0;
     ui.field(Rect::new(pad, y, inner, 42.0), EditId::PromptPass, p.error.is_some());
     y += 50.0;
@@ -131,7 +146,7 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     }
 
     // 단추
-    let by = h - 28.0 - 40.0;
+    let by = h - if tight { 12.0 } else { 28.0 } - 40.0;
     let bw = (inner - 12.0) / 2.0;
     let go = if p.approve.is_some() {
         if p.busy { "서명하는 중…" } else { "승인하고 보내기" }
@@ -569,25 +584,31 @@ fn stack_op_words(op: StackOp) -> (&'static str, &'static str, bool) {
 const TARGET_ROW_H: f32 = 46.0;
 
 /// 확인 글 아래에 더 그리는 것의 높이: 일시정지의 사유 칸, 되돌리기의 배포본 목록, 승인할 커밋의 제목.
-fn confirm_extra_height(d: &StackDialog) -> f32 {
+/// `room` 은 창 안에 남은 높이다. 배포본 목록은 거기까지만 늘리고 나머지는 굴려서 본다(두 줄은 늘 보인다).
+fn confirm_extra_height(d: &StackDialog, room: f32) -> f32 {
     match d.op {
         StackOp::Pause => 60.0 + 14.0,
-        StackOp::Rollback => d.targets.len() as f32 * TARGET_ROW_H + 8.0 + 14.0,
+        StackOp::Rollback => {
+            let all = d.targets.len() as f32 * TARGET_ROW_H + 8.0;
+            all.min((room - 14.0).max(TARGET_ROW_H * 2.0 + 8.0)) + 14.0
+        }
         StackOp::Approve | StackOp::Reject | StackOp::AcceptHistory if d.subject.is_some() => 44.0 + 14.0,
         _ => 0.0,
     }
 }
 
-fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32) {
+fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32, extra: f32) {
     let t = ui.t;
     match d.op {
         StackOp::Pause => labeled_field(ui, x, y, w, "사유 (선택, 200자까지)", EditId::StackReason, false),
         StackOp::Rollback => {
-            let list = Rect::new(x, y, w, d.targets.len() as f32 * TARGET_ROW_H + 8.0);
+            let list = Rect::new(x, y, w, extra - 14.0);
             ui.fill_round(list, 9.0, t.field);
             ui.stroke_round(list, 9.0, t.field_border, 1.0);
+            let view = list.inset(1.0);
+            let off = ui.scroll_begin(ScrollId::Targets, view);
             for (i, target) in d.targets.iter().enumerate() {
-                let r = Rect::new(x + 5.0, y + 5.0 + i as f32 * TARGET_ROW_H, w - 10.0, TARGET_ROW_H - 2.0);
+                let r = Rect::new(x + 5.0, y + 5.0 - off + i as f32 * TARGET_ROW_H, w - 10.0, TARGET_ROW_H - 2.0);
                 let on = d.target == Some(i);
                 if on {
                     ui.fill_round(r, 7.0, t.accent_soft);
@@ -604,6 +625,7 @@ fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32) {
                 ui.text_aligned(Rect::new(r.right() - aw - 12.0, r.y, aw, r.h), &at, font(12.0), t.text3, Align::Right);
                 ui.hit(r, Action::StackPickTarget(i));
             }
+            ui.scroll_end(ScrollId::Targets, view, d.targets.len() as f32 * TARGET_ROW_H + 6.0);
         }
         StackOp::Approve | StackOp::Reject | StackOp::AcceptHistory => {
             if let Some(subject) = &d.subject {
@@ -762,12 +784,14 @@ pub fn stack(ui: &mut Ui, app: &App) {
     let login = matches!(d.phase, StackPhase::Login | StackPhase::LoggingIn);
     let ready = matches!(d.phase, StackPhase::Ready | StackPhase::Sending);
     let confirm_text = stack_confirm_text(d);
-    let extra = confirm_extra_height(d);
     let added_text = match &d.phase {
         StackPhase::Added { title, deploy_key } => stack_added_text(title, deploy_key.is_some()),
         _ => String::new(),
     };
     let err = d.error.as_ref().filter(|_| login || ready).map(|e| box_height(ui, e, inner)).unwrap_or(0.0);
+    // 카드의 위아래 여백, 머리, 단추, 오류를 뺀 높이
+    let room = h - 40.0 - 20.0 - 96.0 - 78.0 - err;
+    let extra = confirm_extra_height(d, room - box_height(ui, &confirm_text, inner));
     // 저장소 목록은 창 높이에 맞춰 늘이고 줄인다.
     let mut list_h = 0.0;
     let body = match &d.phase {
@@ -775,8 +799,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
         StackPhase::Loading => box_height(ui, STACK_LOADING, inner),
         StackPhase::Ready | StackPhase::Sending if adding => {
             let rest = picker_rest(ui, d, inner);
-            let room = h - 40.0 - 20.0 - 96.0 - 78.0 - err - rest;
-            list_h = room.min(d.repos.len().max(2) as f32 * REPO_ROW_H + 6.0).clamp(REPO_ROW_H * 2.0 + 6.0, REPO_ROW_H * 6.0 + 6.0);
+            list_h = (room - rest).min(d.repos.len().max(2) as f32 * REPO_ROW_H + 6.0).clamp(REPO_ROW_H * 2.0 + 6.0, REPO_ROW_H * 6.0 + 6.0);
             rest + list_h
         }
         StackPhase::Ready | StackPhase::Sending => box_height(ui, &confirm_text, inner) + extra,
@@ -833,7 +856,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
         }
         StackPhase::Ready | StackPhase::Sending => {
             y += status_box(ui, x, y, inner, if careful { Tone::Warn } else { Tone::Accent }, if careful { glyph::WARNING } else { glyph::INFO }, &confirm_text);
-            confirm_extra(ui, d, x, y, inner);
+            confirm_extra(ui, d, x, y, inner, extra);
             y += extra - 14.0;
         }
         StackPhase::Waiting => {

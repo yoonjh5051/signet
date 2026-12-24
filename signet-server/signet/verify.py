@@ -254,6 +254,7 @@ def process(name, st, cfg):
 
     if not os.path.isdir(repo_dir):
         c.run(["git", "init", "-q", "--bare", repo_dir], env=c.GIT_ENV)
+    c.clear_stale_git(repo_dir)
 
     try:
         bundle = take_bundle(name)
@@ -367,7 +368,10 @@ def main():
             if not os.path.lexists(marker):
                 continue
             err = None
-            c.write_json(running_path(), {"stack": name, "at": c.now()}, 0o600)
+            try:                        # 디스크가 차서 적지 못해도 본다. 여기서 죽으면 표시가 남아 끝없이 다시 깨어난다
+                c.write_json(running_path(), {"stack": name, "at": c.now()}, 0o600)
+            except OSError as e:
+                print(f"[{name}] 보는 스택을 적지 못함: {e}", file=sys.stderr)
             try:
                 err = process(name, st, cfg)
             except Exception as e:  # 한 스택의 실패가 다른 스택을 막지 않게

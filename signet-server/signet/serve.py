@@ -36,6 +36,7 @@ _waiting = threading.BoundedSemaphore(MAX_STREAMS)
 SESSION_TTL = 600
 LIMITS = dict(c.LIMITS)          # main 에서 [limits] 로 덮는다. 바꾸면 창구를 다시 시작해야 반영된다
 FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
+BODY_MAX = 16384      # 요청 본문의 한도(저장소 64개를 고른 목록이 들어간다). enroll.REQUEST_MAX 는 이것보다 커야 한다
 FAIL_KEYS = 4096      # 틀린 시도를 세는 주소의 한도(넘으면 오래된 것부터 비운다)
 REFRESH_GAP = 60      # 저장소 목록 새로 받기를 root 부품에 부탁하는 최소 간격(초)
 _last_refresh = [0.0]
@@ -98,42 +99,61 @@ REPORT_AT, REPORT_MAX = 3, 30     # 이만큼 틀리면 알린다 / 한 FAIL_WIN
 TRUSTED = [ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128")]
 
 
-def throttled(*keys):
+def attempt(*keys):
+    """시도 하나를 미리 틀린 것으로 센다. 한도를 넘었으면 세지 않고 None, 아니면 forgive 에 줄 값.
+
+    비밀번호 계산은 오래 걸린다. 틀린 뒤에 세면, 그사이 함께 보낸 요청이 모두 한도 검사를 지나간다.
+    """
     now = time.time()
     with _lock:
         for k in list(_fails):
             _fails[k] = [t for t in _fails[k] if now - t < FAIL_WINDOW]
             if not _fails[k]:
                 del _fails[k]
-        return any(len(_fails.get(k, [])) >= (FAIL_IP if k.startswith("ip:") else FAIL_ACCOUNT)
-                   for k in keys)
+        if any(len(_fails.get(k, [])) >= (FAIL_IP if k.startswith("ip:") else FAIL_ACCOUNT) for k in keys):
+            return None
+        note_fail(keys, now)
+    return now
 
 
-def note_fail(*keys):
-    """틀린 시도를 센다. 계정 칸은 있는 계정만 받으므로(login) 수가 정해져 있고 늘 센다.
+def forgive(at, *keys):
+    """맞은 시도를 도로 뺀다."""
+    with _lock:
+        for k in keys:
+            if at in _fails.get(k, []):
+                _fails[k].remove(at)
+                if not _fails[k]:
+                    del _fails[k]
+
+
+def note_fail(keys, now):
+    """틀린 시도를 센다. _lock 을 잡은 채 부른다. 계정 칸은 있는 계정만 받으므로(login) 수가 정해져 있고 늘 센다.
 
     주소 칸이 가득 차면 마지막으로 틀린 지 가장 오래된 주소부터 비운다. 가득 찼다고 처음 보는 주소를
     모두 막으면, 주소를 많이 가진 쪽이 표를 채워 모든 사람의 로그인을 막을 수 있다. 비운 주소는
     다시 시도할 수 있게 되지만, 계정마다 세는 한도(FAIL_ACCOUNT)는 그대로 남는다.
     """
-    now = time.time()
-    with _lock:
-        for k in keys:
-            if k.startswith("ip:") and k not in _fails:
-                ips = [x for x in _fails if x.startswith("ip:")]
-                for old in sorted(ips, key=lambda x: _fails[x][-1])[:max(0, len(ips) - FAIL_KEYS + 1)]:
-                    del _fails[old]
-            _fails.setdefault(k, []).append(now)
+    for k in keys:
+        if k.startswith("ip:") and k not in _fails:
+            ips = [x for x in _fails if x.startswith("ip:")]
+            for old in sorted(ips, key=lambda x: _fails[x][-1])[:max(0, len(ips) - FAIL_KEYS + 1)]:
+                del _fails[old]
+        _fails.setdefault(k, []).append(now)
 
 
 def report(kind, account, ip, count):
-    """틀린 시도가 쌓였음을 root 부품에 알린다(사건으로 남는다). 같은 대상은 FAIL_WINDOW 에 한 번."""
+    """틀린 시도가 쌓였음을 root 부품에 알린다(사건으로 남는다). 같은 대상은 FAIL_WINDOW 에 한 번.
+
+    OTP 실패는 REPORT_MAX 에 넣지 않는다. 비밀번호가 샜다는 뜻이라 가장 급한데, 없는 이름으로 실패를 잔뜩 내면
+    한도가 차서 묻힌다. 있는 계정만 오므로 그 수는 계정 수를 넘지 않는다.
+    """
     now = time.time()
-    key = f"{kind}:{account or ip}"
+    otp = kind.startswith("otp")
+    key = f"{kind}:{account or rate_key(ip)}"
     with _lock:
         for k in [k for k, t in _reported.items() if now - t >= FAIL_WINDOW]:
             del _reported[k]
-        if key in _reported or len(_reported) >= REPORT_MAX:
+        if key in _reported or not otp and sum(not k.startswith("otp") for k in _reported) >= REPORT_MAX:
             return
         _reported[key] = now
     try:
@@ -273,6 +293,31 @@ def drop(obj):
 PROOF_DIR = {"path": None}
 
 
+def drop_proof(name):
+    """읽힐 일이 없어진 쪽지를 지운다."""
+    if PROOF_DIR["path"] and name:
+        c.discard(f"{PROOF_DIR['path']}/{name}")
+
+
+def sweep():
+    """기한이 지난 비밀번호를 치운다: 끝내지 않은 OTP 설정, 읽히지 않은 쪽지. 창구가 30초마다 부른다."""
+    now = time.time()
+    with _lock:
+        for k in [k for k, v in _otp_setup.items() if v[0] <= now]:
+            del _otp_setup[k]
+    d = PROOF_DIR["path"]
+    try:
+        names = os.listdir(d) if d else []
+    except OSError:
+        names = []
+    for fn in names:
+        try:
+            if fn.startswith("proof-") and now - os.stat(f"{d}/{fn}").st_mtime > 120:
+                os.unlink(f"{d}/{fn}")
+        except OSError:
+            pass
+
+
 def leave_proof(password):
     """자기 비밀번호·OTP 를 바꾸는 요청에 붙일, 현재 비밀번호의 쪽지. 반환: 쪽지 이름.
 
@@ -282,13 +327,7 @@ def leave_proof(password):
     d = PROOF_DIR["path"]
     if not d:
         raise OSError("실행 폴더가 없음")
-    now = time.time()
-    for fn in os.listdir(d):                        # 읽히지 않고 남은 것
-        try:
-            if fn.startswith("proof-") and now - os.stat(f"{d}/{fn}").st_mtime > 120:
-                os.unlink(f"{d}/{fn}")
-        except OSError:
-            pass
+    sweep()
     name = f"proof-{secrets.token_hex(16)}"
     fd = os.open(f"{d}/{name}", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -558,7 +597,8 @@ class H(BaseHTTPRequestHandler):
         direct = addr(self.client_address[0])
         if direct is None:
             return "?"
-        xff = self.headers.get("X-Forwarded-For")
+        # 프록시가 줄을 합치지 않고 하나 더 붙이면 첫 줄은 요청한 쪽이 적은 것이다. 모두 이어서 마지막을 본다
+        xff = ",".join(self.headers.get_all("X-Forwarded-For") or [])
         if xff and any(direct.version == n.version and direct in n for n in TRUSTED):
             fwd = addr(xff.split(",")[-1])
             return str(fwd) if fwd else "?"
@@ -569,7 +609,7 @@ class H(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return None
-        if not 0 < n <= 4096:
+        if not 0 < n <= BODY_MAX:
             return None
         try:
             obj = json.loads(self.rfile.read(n).decode("utf-8"))
@@ -606,8 +646,7 @@ class H(BaseHTTPRequestHandler):
         return bool(mac) and hmac.compare_digest(mac, m.group(3))
 
     def count_fail(self, kind, account, ip, keys):
-        """틀린 시도를 세고, 쌓이면 로그인 실패와 같이 알린다."""
-        note_fail(*keys)
+        """틀린 시도(attempt 가 이미 셌다)가 쌓였으면 알린다."""
         with _lock:
             n = max(len(_fails.get(k, [])) for k in keys)
         if n >= REPORT_AT:
@@ -617,10 +656,12 @@ class H(BaseHTTPRequestHandler):
         """세션을 가진 사람에게 현재 비밀번호를 다시 묻는다. 틀린 시도는 로그인과 같은 표에 센다
         (훔친 세션으로 비밀번호를 맞혀 보는 길이 되지 않게). 통과하면 True, 아니면 응답을 보내고 False."""
         keys = (rate_key(self.peer()), f"acct:{name}")
-        if throttled(*keys):
+        at = attempt(*keys)
+        if at is None:
             self.send(429, {"error": "rate_limited"})
             return False
         if accounts.check_password(acc, name, password):
+            forgive(at, *keys)
             return True
         self.count_fail("login", name, self.peer(), keys)
         time.sleep(1)
@@ -639,7 +680,8 @@ class H(BaseHTTPRequestHandler):
         if (self.headers.get("Authorization", "").startswith("Bearer sgt_") and self.authed()
                 and self.token_account == name):          # 그 계정이 등록한 기기의 토큰일 때만
             keys = keys[:1]
-        if throttled(*keys):
+        at = attempt(*keys)
+        if at is None:
             self.send_response(429)
             self.send_header("Retry-After", str(FAIL_WINDOW))
             body = b'{"error": "rate_limited"}'
@@ -649,13 +691,10 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return None
         if not accounts.check_password(acc, name, b.get("password")):
-            note_fail(*keys)
-            with _lock:
-                n = max(len(_fails.get(k, [])) for k in keys)
-            if n >= REPORT_AT:
-                report("login", name if name in acc else "", ip, n)
+            self.count_fail("login", name if name in acc else "", ip, keys)
             self.send(401, {"error": "invalid_credentials"})
             return None
+        forgive(at, *keys)
         otp = (acc[name].get("otp") or {}).get("secret")
         if not otp:
             return name, False
@@ -680,7 +719,8 @@ class H(BaseHTTPRequestHandler):
             if step:
                 _otp_used[name] = step
         if not step:
-            note_fail(*keys)
+            with _lock:
+                note_fail(keys, time.time())
             locked, n = otp_failed(name)
             if locked or n >= REPORT_AT:     # 비밀번호가 맞았다 = 비밀번호가 새어 나갔을 수 있다
                 report("otp_locked" if locked else "otp", name, ip, n)
@@ -817,12 +857,14 @@ class H(BaseHTTPRequestHandler):
             # 여기서 쓰면 바로 이어지는 등록에 쓸 수 없다). 알려 주는 것은 이름이 쓰이는지와 이 키가 이미 등록됐는지뿐이다.
             name = text("username")
             keys = (rate_key(ip), f"acct:{name}") if name in acc else (rate_key(ip),)
-            if throttled(*keys):
+            at = attempt(*keys)
+            if at is None:
                 self.extra_headers = [("Retry-After", str(FAIL_WINDOW))]
                 return self.send(429, {"error": "rate_limited"})
             if not accounts.check_password(acc, name, b.get("password")):
                 self.count_fail("login", name if name in acc else "", ip, keys)
                 return self.send(401, {"error": "invalid_credentials"})
+            forgive(at, *keys)
             if not accounts.can(accounts.role_of(acc.get(name)), "signer"):
                 return self.send(403, {"error": "forbidden"})
             if not SIGNER_RE.match(text("name")):
@@ -995,6 +1037,8 @@ class H(BaseHTTPRequestHandler):
                 req.update(op="passwd", name=who[0], pw=rec, proof=leave_proof(text("current")))
             except (OSError, UnicodeError):
                 return self.send(500, {"error": "unavailable"})
+            with _lock:                 # 하던 OTP 설정에는 이제 틀린 비밀번호가 들어 있다. 처음부터 다시 하게 한다
+                _otp_setup.pop(who[0], None)
             self.keep_session(acc.get(who[0]) or {}, pw=rec)
         elif path == "/manage/otp":                   # 자기 OTP 켜기: 역할과 무관하게 누구나
             now = time.time()
@@ -1006,8 +1050,6 @@ class H(BaseHTTPRequestHandler):
                     return
                 secret = accounts.new_secret()
                 with _lock:
-                    for k in [k for k, v in _otp_setup.items() if v[0] <= now]:
-                        del _otp_setup[k]
                     _otp_setup[who[0]] = (now + 600, secret, 0, text("current"))
                 uri = accounts.otp_uri(who[0], secret, "Signet")
                 return self.send(200, {"secret": secret, "uri": uri, "qr": qr.make(uri)})
@@ -1023,6 +1065,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "otp_invalid"})
             with _lock:
                 _otp_setup.pop(who[0], None)
+            # 그사이 비밀번호가 바뀌었으면(서버 명령, 다른 기기) root 부품이 거부한다. 202 를 주면 켜진 줄 안다
+            if not accounts.check_password(acc, who[0], hit[3]):
+                return self.send(400, {"error": "bad_request"})
             try:
                 req.update(op="set_otp", name=who[0], secret=hit[1], code=text("code"), proof=leave_proof(hit[3]))
             except (OSError, UnicodeError):
@@ -1109,6 +1154,7 @@ class H(BaseHTTPRequestHandler):
         try:
             drop(req)
         except OSError:
+            drop_proof(req.get("proof"))
             return self.send(500, {"error": "unavailable"})
         return self.send(202, {"status": "accepted", "op": req["op"]})
 
@@ -1342,8 +1388,14 @@ def main():
                 TRUSTED.append(ipaddress.ip_network(t, strict=False))
             except (ValueError, TypeError):
                 print(f"trusted_proxies: 주소가 아님: {t!r}", file=sys.stderr)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         listen = "127.0.0.1:3300"
+    except (OSError, ValueError) as e:
+        # 무엇을 꺼 두었는지 알 수 없다. 관리·되돌리기·웹은 끄고 조회만 한다
+        print(f"projects.toml 을 읽지 못해 원격 관리를 끔: {e}", file=sys.stderr)
+        listen = "127.0.0.1:3300"
+        ADMIN["on"] = ROLLBACK["on"] = WEB["on"] = False
+        WEB["require_otp"] = True           # root 부품도 읽지 못하면 필수로 본다(accounts.require_otp)
     host, _, port = listen.rpartition(":")
     host = os.environ.get("SIGNET_OPS_HOST", host)
     port = int(os.environ.get("SIGNET_OPS_PORT", port))
@@ -1360,6 +1412,12 @@ class Bounded(ThreadingHTTPServer):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.slots = threading.BoundedSemaphore(self.MAX)
+        self.swept = time.monotonic()
+
+    def service_actions(self):          # serve_forever 가 0.5초마다 부른다
+        if time.monotonic() - self.swept >= 30:
+            self.swept = time.monotonic()
+            sweep()
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):

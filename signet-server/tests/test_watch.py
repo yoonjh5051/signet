@@ -80,6 +80,51 @@ class WatchTest(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "2")
         self.assertIn("강제로 끝남", self.watch()[1])
 
+    def test_killed_run_leaves_nothing_in_the_way(self):
+        """도중에 죽은 git 이 남긴 잠금과 조각은 오래되면 치운다. 두면 그 스택은 다시 받지 못한다."""
+        self.assertEqual(self.watch(), (0, ""))
+        self.taken()
+        mirror = next(p for p, _, files in os.walk(c.MIRROR) if "HEAD" in files)
+        left = [f"{mirror}/refs/heads/main.lock", f"{mirror}/packed-refs.lock", f"{mirror}/objects/pack/tmp_pack_x"]
+        for p in left:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").close()
+        c.clear_stale_git(mirror)
+        self.assertTrue(all(os.path.exists(p) for p in left))           # 방금 만든 것은 지금 도는 git 의 것일 수 있다
+        for p in left:
+            os.utime(p, (1, 1))
+        for p in (f"{c.PENDING}/prod.bundle.tmp", f"{c.PENDING}/prod.bundle.tmp.lock"):
+            open(p, "w").close()
+        self.git("commit", "-q", "--allow-empty", "-m", "2")
+        self.assertEqual(self.watch(), (0, ""))
+        self.assertEqual(self.taken(), {"prod": self.git("rev-parse", "main")})
+        self.assertFalse(any(os.path.exists(p) for p in left))
+
+    def test_next_run_starts_after_the_one_that_was_cut(self):
+        """한 저장소가 매번 시간을 다 써도 뒤의 스택까지 차례가 온다."""
+        orig, seen = watch.check, []
+        self.addCleanup(setattr, watch, "check", orig)
+
+        def cut(name, *a):
+            seen.append(name)
+            if name == "dev":
+                raise SystemExit("시간 초과")                    # systemd 가 죽인 것처럼
+        watch.check = cut
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.watch()
+        self.assertEqual(seen, ["dev", "prod", "dev"])
+        watch.check = lambda name, *a: seen.append(name)
+        seen.clear()
+        self.watch()
+        self.watch()
+        self.assertEqual(seen, ["prod", "dev", "dev", "prod"])          # 끝까지 돌면 처음부터 본다
+
+    def test_failed_write_leaves_no_piece(self):
+        with self.assertRaises(TypeError):
+            c.write_json(f"{self.d}/x.json", {"a": object()})
+        self.assertEqual([fn for fn in os.listdir(self.d) if fn.startswith("x.json")], [])
+
     def test_unreadable_config_is_noted(self):
         """감시가 설정을 읽지 못하면 어느 스택도 받지 못한다. 수집이 모든 스택의 실패로 알리게 적어 둔다."""
         def denied():

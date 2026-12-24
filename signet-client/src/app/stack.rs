@@ -58,6 +58,7 @@ impl App {
             self.set_edit(m, id, "");
         }
         self.scroll.remove(&ScrollId::Repos);
+        self.scroll.remove(&ScrollId::Targets);
         self.stack_dlg = Some(StackDialog {
             op,
             name: name.unwrap_or_default(),
@@ -389,6 +390,8 @@ impl App {
         if let Some(d) = &mut self.stack_dlg {
             d.session = None;
             d.need_otp = false;
+            // 서명한 승인은 5분만 쓸 수 있다. 로그인을 다시 하는 동안 지나므로 새로 서명한다.
+            d.approval = None;
         }
         self.set_edit(m, EditId::Password, "");
         self.set_edit(m, EditId::Otp, "");

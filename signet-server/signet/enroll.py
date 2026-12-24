@@ -34,11 +34,14 @@ HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
 
 
+REQUEST_MAX = 65536         # 요청 파일의 한도. 창구가 받는 본문(serve.BODY_MAX)에 계정·주소 등을 더해도 들어가야 한다
+
+
 def read_request(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > REQUEST_MAX:
             raise ValueError("요청 파일을 읽을 수 없습니다.")
         return json.loads(f.read().decode("utf-8"))
 
@@ -404,14 +407,15 @@ def list_signers():
 NOISE_WINDOW, NOISE_MAX = 600, 30
 
 
-def noisy():
-    """거부·로그인 실패 사건을 낼 수 있는가(10분에 30건까지). 넘으면 세기만 하고, 그 창에 한 번 긴급 사건을 낸다.
+def noisy(kind=""):
+    """거부·로그인 실패 사건을 낼 수 있는가(kind 마다 10분에 30건까지). 넘으면 세기만 하고, 그 창에 한 번 긴급 사건을 낸다.
 
     창구가 뚫리면 요청 파일을 얼마든지 내려놓을 수 있다. 그 하나하나가 사건이 되면 사건 기록이 넘쳐
-    키 등록 같은 경보가 알림으로 나가기 전에 밀려난다.
+    키 등록 같은 경보가 알림으로 나가기 전에 밀려난다. OTP 실패("otp")는 따로 센다. 로그인 실패를 잔뜩 내서
+    비밀번호가 샌 것을 알리는 경보를 묻지 못하게 하려는 것이다.
     """
     now = time.time()
-    noise = f"{c.STATE}/.enroll-noise.json"          # 부를 때 정한다(시험이 c.STATE 를 옮긴다)
+    noise = f"{c.STATE}/.enroll-noise{'-' + kind if kind else ''}.json"          # 부를 때 정한다(시험이 c.STATE 를 옮긴다)
     st = c.read_json(noise, {}) or {}
     if not isinstance(st, dict) or not isinstance(st.get("start"), (int, float)) or now - st["start"] >= NOISE_WINDOW:
         st = {"start": now, "n": 0, "told": False}
@@ -805,7 +809,7 @@ def main():
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
                     os.close(fd)
                 elif action == "auth_report":
-                    if noisy():
+                    if noisy("otp" if req.get("kind") in ("otp", "otp_locked") else ""):
                         auth_report(req)
                 elif action is None:
                     authorize(req, "signer")

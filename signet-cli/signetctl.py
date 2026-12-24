@@ -190,8 +190,8 @@ LOCAL_OPENER = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandl
 def call(base, method, path, body=None, bearer=None, timeout=30):
     """(상태 코드, 본문 dict). 200·202 가 아니면 Api 를 던진다."""
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
-    if data is not None and len(data) > 4096:
-        raise Fail("요청이 너무 큽니다(4KB 까지).")
+    if data is not None and len(data) > 16384:
+        raise Fail("요청이 너무 큽니다(16KB 까지).")
     req = urllib.request.Request(base + path, data=data, method=method)
     req.add_header("Accept", "application/json")
     req.add_header("User-Agent", f"signetctl/{VERSION}")

@@ -22,6 +22,8 @@ struct Inner {
     secret: Option<Secret>,
     /// 번호표 → (내줄 암호, 남은 사용 횟수)
     tickets: HashMap<String, (Secret, u8)>,
+    /// 지금까지 잠근 횟수. 암호를 확인하는 사이에 잠갔는지 안다.
+    locks: u64,
 }
 
 #[derive(Default)]
@@ -30,13 +32,29 @@ pub struct Vault {
 }
 
 impl Vault {
-    pub fn unlock(&self, s: Secret) {
-        self.inner.lock().unwrap().secret = Some(s);
+    /// 암호를 보관한다. `since` 는 그 암호를 확인하기 시작할 때의 [`Vault::locks`] 다.
+    /// 그 뒤에 잠갔으면 보관하지 않고 `false` 를 준다.
+    pub fn unlock(&self, s: Secret, since: u64) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        if g.locks != since {
+            return false;
+        }
+        g.secret = Some(s);
+        true
     }
     pub fn lock(&self) {
         let mut g = self.inner.lock().unwrap();
         g.secret = None;
         g.tickets.clear();
+        g.locks += 1;
+    }
+    /// 잠긴 채로 화면이 잠기거나 절전에 들어갔다. 확인하던 암호로 뒤늦게 풀리지 않게 한다.
+    /// 사용자가 이미 암호를 넣은 서명은 끝내게 번호표는 둔다.
+    pub fn stay_locked(&self) {
+        self.inner.lock().unwrap().locks += 1;
+    }
+    pub fn locks(&self) -> u64 {
+        self.inner.lock().unwrap().locks
     }
     pub fn is_unlocked(&self) -> bool {
         self.inner.lock().unwrap().secret.is_some()
@@ -277,6 +295,23 @@ mod tests {
             child.stdin.take().unwrap().write_all(b).unwrap();
         }
         child.wait_with_output().unwrap()
+    }
+
+    /// 암호를 확인하는 사이에 화면이 잠기면, 확인이 끝나도 풀리지 않는다.
+    #[test]
+    fn lock_during_check_wins() {
+        let v = Vault::default();
+        let since = v.locks();
+        assert!(v.unlock(Secret::new("pw".into()), since) && v.is_unlocked());
+        v.lock();
+        assert!(!v.unlock(Secret::new("pw".into()), since) && !v.is_unlocked());
+
+        let since = v.locks();
+        let nonce = v.issue(Secret::new("pw".into()), 1);
+        v.stay_locked();
+        assert!(v.redeem(&nonce).is_some()); // 이미 시작한 서명은 끝난다
+        assert!(!v.unlock(Secret::new("pw".into()), since) && !v.is_unlocked());
+        assert!(v.unlock(Secret::new("pw".into()), v.locks()));
     }
 
     /// 실제 ssh-keygen 으로 서명 경로를 돈다: 요청을 받을 때 읽어 둔 내용(`buf`)을 복사해 서명하고,

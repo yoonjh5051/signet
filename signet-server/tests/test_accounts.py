@@ -1610,9 +1610,11 @@ class AccountsTest(unittest.TestCase):
 
     def test_forwarded_header_only_from_proxy(self):
         """X-Forwarded-For 는 바로 붙은 쪽이 프록시일 수 있는 주소일 때만 믿는다."""
-        def peer(direct, xff=None):
-            return serve.H.peer(types.SimpleNamespace(
-                client_address=(direct, 1), headers={"X-Forwarded-For": xff} if xff else {}))
+        def peer(direct, *xff):
+            h = http.client.HTTPMessage()
+            for x in xff:
+                h["X-Forwarded-For"] = x
+            return serve.H.peer(types.SimpleNamespace(client_address=(direct, 1), headers=h))
         self.assertEqual(peer("127.0.0.1", "8.8.8.8"), "8.8.8.8")
         self.assertEqual(peer("172.17.0.2", "8.8.8.8"), "172.17.0.2")       # 사설 대역이라고 믿지는 않는다
         import ipaddress
@@ -1621,12 +1623,120 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(peer("172.17.0.2", "1.1.1.1, 8.8.8.8"), "8.8.8.8")
         self.assertEqual(peer("172.17.0.3", "8.8.8.8"), "172.17.0.3")       # 같은 네트워크의 다른 컨테이너
         self.assertEqual(peer("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(peer("127.0.0.1", "1.1.1.1", "8.8.8.8"), "8.8.8.8")    # 프록시가 줄을 하나 더 붙였다. 첫 줄은 지어낼 수 있다
         self.assertEqual(peer("9.9.9.9", "8.8.8.8"), "9.9.9.9")             # 바깥에서 곧바로 온 요청
         self.assertEqual(peer("2001:4860:4860::8888", "8.8.8.8"), "2001:4860:4860::8888")
         self.assertEqual(peer("::ffff:9.9.9.9", "8.8.8.8"), "9.9.9.9")      # IPv4 를 감싼 IPv6
         self.assertEqual(peer("127.0.0.1", "1.2.3.4; rm -rf"), "?")         # 주소가 아닌 값은 기록에 남기지 않는다
         self.assertEqual(serve.rate_key("?"), "ip:?")
         self.assertEqual(serve.rate_key("::ffff:9.9.9.9"), "ip:9.9.9.9")
+
+    def test_parallel_guesses_share_the_limit(self):
+        """비밀번호를 계산하는 사이에 함께 보낸 요청도 한도에 든다. 맞은 시도는 세지 않는다."""
+        admin.add_account("alice", PW)
+        orig, checked, gate = a.check_password, [], threading.Event()
+        self.addCleanup(setattr, a, "check_password", orig)
+
+        def slow(*x):
+            checked.append(1)
+            gate.wait(5)
+            return orig(*x)
+        a.check_password = slow
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(self.post("/session", {"username": "alice", "password": "wrong password"})[0]))
+              for _ in range(serve.FAIL_IP * 3)]
+        for t in ts:
+            t.start()
+        end = time.time() + 5
+        while len(got) < serve.FAIL_IP * 2 and time.time() < end:       # 한도를 넘은 것은 계산하지 않고 답한다
+            time.sleep(0.01)
+        gate.set()
+        for t in ts:
+            t.join()
+        self.assertEqual((got.count(401), got.count(429), len(checked)), (serve.FAIL_IP, serve.FAIL_IP * 2, serve.FAIL_IP))
+        serve._fails.clear()
+        for _ in range(serve.FAIL_IP + 2):
+            self.assertEqual(self.post("/session", {"username": "alice", "password": PW})[0], 200)
+        self.assertEqual(serve._fails, {})
+
+    def test_otp_report_is_not_crowded_out(self):
+        """없는 이름으로 실패를 잔뜩 내도 비밀번호가 샜다는 경보(OTP 실패)는 나간다. 창구와 root 부품이 다 따로 센다."""
+        self.addCleanup(setattr, serve, "REPORT_MAX", serve.REPORT_MAX)
+        serve.REPORT_MAX = 3
+        for i in range(5):
+            serve.report("login", "", f"9.9.{i}.1", 5)
+        serve.report("login", "", "2001:4860:4860::1", 5)
+        serve.report("otp_locked", "alice", "1.2.3.4", 5)
+        self.assertEqual([r["kind"] for r in self.dropped()], ["login"] * 3 + ["otp_locked"])
+        serve._reported.clear()
+        for i in range(3):                                               # 같은 /64 는 한 곳이다
+            serve.report("login", "", f"2001:4860:4860::{i + 1}", 5)
+        self.assertEqual(len(self.dropped()), 1)
+        enroll.NOISE_MAX = 2
+        self.assertEqual([enroll.noisy() for _ in range(3)], [True, True, False])
+        self.assertTrue(enroll.noisy("otp"))
+
+    def test_passwords_do_not_linger(self):
+        """끝내지 않은 OTP 설정과 읽히지 않은 쪽지의 비밀번호는 기한이 지나면 창구가 스스로 치운다."""
+        now = time.time()
+        serve._otp_setup.clear()
+        name = serve.leave_proof(PW)
+        serve._otp_setup.update(old=(now - 1, "S", 0, PW), new=(now + 60, "S", 0, PW))
+        os.utime(f"{self.d}/run/{name}", (1, 1))
+        srv = serve.Bounded(("127.0.0.1", 0), serve.H)
+        self.addCleanup(srv.server_close)
+        srv.service_actions()                                            # 방금 켰다
+        self.assertEqual(len(serve._otp_setup), 2)
+        srv.swept -= 31
+        srv.service_actions()
+        self.assertEqual((list(serve._otp_setup), os.listdir(f"{self.d}/run")), (["new"], []))
+        # 요청 파일을 남기지 못하면 쪽지도 남기지 않는다
+        admin.add_account("dan", PW, role="deployer")
+        mine = self.sess("dan")
+        with mock.patch.object(serve, "drop", side_effect=OSError):
+            self.assertEqual(self.post("/manage/password", {"current": PW, "new": PW + "1"}, auth=mine)[0], 500)
+        self.assertEqual(os.listdir(f"{self.d}/run"), [])
+        serve._otp_setup.clear()
+
+    def test_otp_confirm_after_password_change(self):
+        """OTP 를 켜는 사이에 비밀번호가 바뀌면 받지 않는다. 202 로 답하면 켜지지 않았는데 켜진 줄 안다."""
+        serve._otp_setup.clear()
+        admin.add_account("dan", PW, role="deployer")
+        mine = self.sess("dan")
+        begin = lambda: self.post("/manage/otp", {"op": "begin", "current": PW}, auth=mine)[1]["secret"]     # noqa: E731
+        confirm = lambda s: self.post("/manage/otp", {"op": "confirm", "code": self.code(s)}, auth=mine)     # noqa: E731
+        sec = begin()
+        self.assertEqual(self.post("/manage/password", {"current": PW, "new": PW + "1"}, auth=mine)[0], 202)
+        self.assertEqual(confirm(sec), (400, {"error": "bad_request"}))
+        sec = begin()                                                    # 아직 반영 전이라 옛 비밀번호가 맞다
+        acc = a.load()
+        acc["dan"]["pw"] = a.hash_password(PW + "2")
+        with mock.patch.object(a, "load", return_value=acc), mock.patch.object(serve.H, "session", return_value=("dan", False, "deployer")):
+            self.assertEqual(confirm(sec), (400, {"error": "bad_request"}))
+        self.assertTrue(a.event_self({"type": "admin_rejected", "account": "dan"}, "dan"))
+
+    def test_broken_config_does_not_turn_admin_on(self):
+        """꺼 둔 원격 관리가 projects.toml 의 오타로 도로 켜지지 않는다. 파일이 없는 것은 기본값이다."""
+        path = f"{self.d}/projects.toml"
+        for text, want in (("", (False, True)), ("[ops]\nremote_admin = false\n", (False, False)),
+                           ("[ops]\nremote_admin = false\nx = \n", (False, False))):
+            with open(path, "w") as f:
+                f.write(text)
+            self.assertEqual(c.web_opts(), want, text)
+        os.unlink(path)
+        self.assertEqual(c.web_opts(), (False, True))
+
+    def test_long_repo_list_fits(self):
+        """저장소 64개를 고른 요청이 창구와 root 부품의 크기 한도에 걸리지 않는다."""
+        admin.add_account("root1", PW, role="admin")
+        admin.add_account("vic", PW, role="viewer")
+        repos = [f"some-long-organization-name/{'r' * 90}-{i:02d}" for i in range(64)]
+        self.assertEqual(self.post("/manage/accounts", {"op": "repos", "name": "vic", "repos": repos}, auth=self.sess("root1"))[0], 202)
+        enroll.ENROLL = f"{self.d}/enroll"
+        enroll.main()
+        self.assertEqual(sorted(a.load()["vic"]["repos"]), sorted(repos))
+        self.assertGreaterEqual(enroll.REQUEST_MAX, serve.BODY_MAX * 2)
+        self.assertEqual(self.post("/session", raw=b" " * (serve.BODY_MAX + 1))[0], 400)
 
     def test_throttle_full_table_evicts_oldest(self):
         """주소 칸이 가득 차도 처음 보는 주소를 막지 않는다. 마지막으로 틀린 지 가장 오래된 주소를 비운다.

@@ -743,10 +743,11 @@ fn outer_size(h: HWND, cw: f32, ch: f32) -> (i32, i32) {
     }
 }
 
-/// 암호·확인 창: 화면 가운데 조금 위.
+/// 암호·확인 창: 화면 가운데 조금 위. 화면이 낮으면 작업 영역에 맞춰 줄인다(내용은 `dialogs::prompt` 가 좁혀 그린다).
 pub fn place_prompt(h: HWND, cw: f32, ch: f32) {
     let (w, hh) = outer_size(h, cw, ch);
     let wa = work_area();
+    let hh = hh.min(wa.bottom - wa.top);
     let x = wa.left + ((wa.right - wa.left) - w) / 2;
     let y = wa.top + (((wa.bottom - wa.top) - hh) as f32 * 0.4) as i32;
     unsafe {

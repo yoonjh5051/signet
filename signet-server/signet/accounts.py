@@ -87,7 +87,8 @@ EVENT_ROLE = {
     "signer_added": "deployer", "signer_removed": "deployer",
 }
 # 자기 계정에 생긴 일은 역할과 무관하게 본인에게 간다(계정이 털린 것을 본인이 가장 먼저 알아챈다)
-EVENT_SELF = ("account_changed", "login_failed", "otp_failed")
+# admin_rejected 의 account 는 요청한 사람이다. 자기 비밀번호·OTP 를 바꾸는 요청이 거부된 것을 본인이 알아야 한다
+EVENT_SELF = ("account_changed", "login_failed", "otp_failed", "admin_rejected")
 
 
 def event_self(e, me):

@@ -409,6 +409,11 @@ fn signers_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     }
     let mine = app.key.as_ref().map(|k| k.fingerprint.as_str());
 
+    // 목록은 이 PC 의 조회 토큰으로 받는다. 받지 못했으면 없다고 말하지 않는다.
+    let Some(signers) = app.signers.as_deref() else {
+        return banner(ui, x, y, w, Tone::Neutral, glyph::INFO, "서명 키 목록을 아직 받지 못했습니다. 이 PC가 서버에 등록되어 있고 연결되어야 보입니다.") + 10.0;
+    };
+
     y = section_title(ui, x, y, w, &format!("승인 대기 ({})", app.pending_signers.len()));
     if app.pending_signers.is_empty() {
         set_card(ui, x, y, w, 1);
@@ -455,7 +460,6 @@ fn signers_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
         y += 16.0;
     }
 
-    let signers = app.signers.as_deref().unwrap_or(&[]);
     y = section_title(ui, x, y, w, &format!("허용된 키 ({})", signers.len()));
     if signers.is_empty() {
         set_card(ui, x, y, w, 1);
@@ -727,8 +731,15 @@ fn github_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     let busy = mg.busy();
     let gh = app.status.as_ref().and_then(|s| s.github.as_ref());
 
+    // 상태는 이 PC 의 조회 토큰으로 받는다. 받지 못했거나 서버가 뺐으면 없다고 말하지 않는다.
+    let hidden = match &app.status {
+        None => Some("서버 상태를 아직 받지 못했습니다. 이 PC가 서버에 등록되어 있고 연결되어야 보입니다."),
+        Some(s) if !s.remote_stacks.given => Some("토큰 상태와 소유자 목록은 관리자 계정으로 등록한 PC에서만 보입니다. 아래 요청은 여기서도 보낼 수 있습니다."),
+        _ => None,
+    };
     y = section_title(ui, x, y, w, "토큰 상태");
     match gh {
+        None if hidden.is_some() => y = banner(ui, x, y, w, Tone::Neutral, glyph::INFO, hidden.unwrap_or_default()),
         None => {
             set_card(ui, x, y, w, 1);
             set_row(ui, x, y, w, 0.0, "토큰 없음", "서버에 GitHub 토큰이 없습니다. 아래에서 넣으세요");

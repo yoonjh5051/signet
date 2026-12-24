@@ -89,7 +89,7 @@ class PolicyTest(unittest.TestCase):
             got = self.check(svc, volumes={"v": {"driver_opts": {"type": "none", "device": f"{self.dd}/data", "o": o}}})
             self.assertEqual(len(got), n, (o, got))
 
-    def reads(self, files, binds=(), own=(), start=("compose.yaml",)):
+    def reads(self, files, binds=(), start=("compose.yaml",)):
         """files 를 배포 폴더에 두고 outside_reads 를 부른다. YAML 대신 JSON 으로 적으면 가짜 parse 가 읽는다."""
         import json
         for name, text in files.items():
@@ -104,8 +104,7 @@ class PolicyTest(unittest.TestCase):
                 return [json.loads(d) for d in __import__("re").split(r"\nx-f\d+:\n", body)], None
             except ValueError:
                 return None, "문법 오류"
-        return policy.outside_reads(self.dd, [f"{self.dd}/{s}" for s in start],
-                                    lambda p: p in own or not p.startswith(self.dd + "/"), list(binds), parse)
+        return policy.outside_reads(self.dd, [s if s.startswith("/") else f"{self.dd}/{s}" for s in start], list(binds), parse)
 
     def test_files_compose_reads_while_merging(self):
         """include·extends 의 파일, include 의 env_file, label_file 은 compose 결과에 경로가 남지 않는다."""
@@ -135,14 +134,20 @@ class PolicyTest(unittest.TestCase):
         os.symlink(out, f"{self.dd}/link")
         self.assertTrue(self.reads({"compose.yaml": {"include": ["link/c.yaml"]}}))
         self.assertTrue(self.reads({"compose.yaml": {"include": ["link/../other/c.yaml"]}}))
-        # 허락한 폴더, 서버에만 있는 파일은 밖을 읽어도 된다. 그것이 부르는 저장소의 파일은 다시 본다
+        # 허락한 폴더는 밖이어도 읽는다. 서버에만 있는 파일(override, .env 의 COMPOSE_FILE)도 허락 없이는 안 된다:
+        # 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있다
         self.assertEqual(self.reads({"compose.yaml": {"include": ["../other/c.yaml"]}}, binds=[out]), [])
-        own = [f"{self.dd}/compose.override.yaml"]
         start = ("compose.yaml", "compose.override.yaml")
         plain = {"compose.yaml": svc(image="w")}
-        self.assertEqual(self.reads({**plain, "compose.override.yaml": svc(extends={"file": "../other/c.yaml"})}, own=own, start=start), [])
+        over = {"compose.override.yaml": {"include": [{"path": "b.yaml", "env_file": "../other/.env"}]}, "b.yaml": svc(image="b")}
+        self.assertTrue(self.reads({**plain, **over}, start=start))
+        self.assertEqual(self.reads({**plain, **over}, start=start, binds=[out]), [])
         self.assertTrue(self.reads({**plain, "compose.override.yaml": {"include": ["b.yaml"]},
-                                    "b.yaml": {"include": ["../other/c.yaml"]}}, own=own, start=start))
+                                    "b.yaml": {"include": ["../other/c.yaml"]}}, start=start))
+        with open(f"{out}/c.yaml", "w") as f:
+            f.write("{}")
+        self.assertTrue(self.reads(plain, start=("compose.yaml", f"{out}/c.yaml")))
+        self.assertEqual(self.reads(plain, start=("compose.yaml", f"{out}/c.yaml"), binds=[out]), [])
 
     def test_yaml_is_wrapped_as_a_whole(self):
         """줄 하나라도 담긴 곳을 빠져나오면 그 줄은 검사하지 않은 것이 된다."""
@@ -156,7 +161,7 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(self.reads({"compose.yaml": "include: ["}))          # 읽지 못하면 막는다
         with open(f"{self.dd}/compose.yaml", "wb") as f:
             f.write("include: [x]".encode("utf-16"))
-        self.assertTrue(policy.outside_reads(self.dd, [f"{self.dd}/compose.yaml"], lambda p: False, [], lambda t: ([], None)))
+        self.assertTrue(policy.outside_reads(self.dd, [f"{self.dd}/compose.yaml"], [], lambda t: ([], None)))
 
     def test_ports_on_all_addresses(self):
         """모든 주소에 여는 포트는 allow.ports 로 허락해야 한다. 주소를 정한 포트는 받는다."""
@@ -418,12 +423,16 @@ class PolicyTest(unittest.TestCase):
         from signet import deploy
         with open(os.path.join(os.path.dirname(__file__), "..", "templates", "compose.sh"), encoding="utf-8") as f:
             text = f.read()
-        m = re.search(r"^docker\(\) \{\n((?:.*\\\n)*.*)\n\}$", text, re.M)
+        m = re.search(r"^docker\(\) \{\n(.*?)\n\}$", text, re.M | re.S)
         self.assertTrue(m, "compose.sh 에 docker 함수가 없다")
-        body = m.group(1).replace("\\\n", " ")
+        first, body = m.group(1).replace("\\\n", " ").split("\n")
+        self.assertIn('compose --env-file "$SIGNET_ENV_FILE" "$@"', first)     # .env 는 검사할 때의 사본만 읽는다
         self.assertTrue(body.strip().startswith("env -i ") and body.strip().endswith('docker "$@"'))
         passed = re.findall(r"\b([A-Z_]+)=\"\$\1\"", body)
         self.assertEqual(sorted(passed), sorted(deploy.compose_env()))
+        # 그 밖에 넘기는 것은 배포 부품의 docker() 와 같은 셋뿐이다
+        self.assertEqual(sorted(set(re.findall(r"\b([A-Z_]+)=", body)) - set(passed)),
+                         ["COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_PROJECT_NAME"])
         self.assertEqual(text.count("env -i"), 1)
         self.assertNotIn("SIGNET_COMMIT", "".join(deploy.compose_env()))
 

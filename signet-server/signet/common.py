@@ -181,13 +181,16 @@ def can_approve(st, account, role):
 def web_opts():
     """projects.toml 의 [ops] web, web_admin. 반환: (웹 화면을 켰는가, 웹에서 관리를 받는가).
 
-    root 부품이 창구가 본 설정을 다시 볼 때 쓴다. 읽지 못하면 둘 다 꺼진 것으로 본다.
+    root 부품이 창구가 본 설정을 다시 볼 때 쓴다. 파일이 없으면 기본값, 읽지 못하면 둘 다 꺼진 것으로 본다
+    (꺼 둔 관리가 오타 하나로 도로 켜지지 않게).
     """
     try:
         with open(f"{ETC}/projects.toml", "rb") as f:
             ops = tomllib.load(f).get("ops")
-    except (OSError, ValueError):
+    except FileNotFoundError:
         ops = None
+    except (OSError, ValueError):
+        return False, False
     ops = ops if isinstance(ops, dict) else {}
     # 관리(계정·GitHub·키·설정)는 앱이 한다. [ops] remote_admin = false 로 끈다(예전 이름 web_admin 도 읽는다).
     return ops.get("web") is True, ops.get("remote_admin", ops.get("web_admin")) is not False
@@ -415,11 +418,38 @@ def read_json(path, default=None):
 def write_json(path, obj, mode=0o640):
     tmp = f"{path}.tmp.{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
-        f.write("\n")
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:           # 디스크가 찼을 때 되풀이할 때마다 조각이 하나씩 쌓이지 않게
+        discard(tmp)
+        raise
+
+
+def clear_stale_git(repo, older=1800):
+    """도중에 죽은 git 이 저장소에 남긴 잠금과 받다 만 묶음을 치운다. 두면 다음 git 이 끝없이 실패하거나 디스크가 찬다.
+
+    older 초보다 오래된 것만 지운다. git 의 시간 한도(watch·verify)보다 길어서 지금 도는 것은 건드리지 않는다.
+    """
+    def old(path):
+        try:
+            return time.time() - os.lstat(path).st_mtime > older
+        except OSError:
+            return False
+    found = []
+    for top, dirs, files in os.walk(f"{repo}/refs"):
+        found += [f"{top}/{fn}" for fn in files if fn.endswith(".lock")]
+    for sub, hit in (("", lambda fn: fn.endswith(".lock")), ("/objects/pack", lambda fn: fn.startswith(("tmp_", ".tmp-")))):
+        try:
+            found += [f"{repo}{sub}/{fn}" for fn in os.listdir(f"{repo}{sub}") if hit(fn)]
+        except OSError:
+            pass
+    for path in found:
+        if old(path):
+            discard(path)
 
 
 def note_failure(path, name, err, names):
@@ -456,6 +486,10 @@ def discard(path):
 
 def watch_failures():
     return f"{MIRROR}/.failures.json"           # 감시(signet 계정)가 쓴다. 믿지 않는 입력이다
+
+
+def watch_at():
+    return f"{MIRROR}/.at.json"                 # 감시가 지금 보고 있는 스택. 남아 있으면 앞 실행이 거기서 죽은 것이다
 
 
 def watch_done():
