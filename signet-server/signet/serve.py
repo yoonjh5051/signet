@@ -81,13 +81,13 @@ UI_HEADERS = (
     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"), ("Cache-Control", "no-store"))
 COOKIE = "__Secure-signet_web"
 COOKIE_RE = re.compile(r"(?:^|;\s*)" + re.escape(COOKIE) + r"=(sgw_[A-Za-z0-9_-]{20,100})(?:;|$)")
-_web = {}             # sha256(웹 세션) → (만료 시각, 계정, OTP 를 확인했는지). 앱의 관리 세션과 다른 표다
+_web = {}             # sha256(웹 세션) → (만료 시각, 계정, OTP 를 확인했는지, cred_stamp). 앱의 관리 세션과 다른 표다
 # 웹 세션 표를 적어 두는 파일. 창구를 다시 시작해도 브라우저가 로그아웃되지 않게 한다(main 이 정한다).
 # systemd 가 준 실행 폴더(/run/signet-ops, 이 계정만 읽는다) 안에 두므로 서버를 다시 켜면 사라지고,
 # `systemctl stop` 으로 멈춰도 사라진다. 세션 값이 아니라 그 sha256 만 적는다. None 이면 메모리에만 둔다.
 WEB_STORE = {"path": None}
 _lock = threading.Lock()
-_sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지). 메모리에만 둔다 — 다시 뜨면 사라진다
+_sessions = {}        # sha256(세션) → (만료 시각, 계정, OTP 를 확인했는지, (cred_stamp, …)). 메모리에만 둔다 — 다시 뜨면 사라진다
 _fails = {}           # "ip:…" / "acct:…" → [실패 시각]
 _otp_used = {}        # 계정 → 마지막으로 받은 시간 칸 (같은 코드를 두 번 받지 않는다)
 _otp_fails = {}       # 계정 → [연속으로 틀린 횟수, 잠금이 풀리는 시각, 잠근 횟수]. 비밀번호는 맞았는데 OTP 가 틀린 경우만 센다
@@ -141,6 +141,17 @@ def report(kind, account, ip, count):
               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     except OSError:
         pass
+
+
+def cred_stamp(rec):
+    """그 계정의 비밀번호와 OTP 를 가리키는 값. 로그인할 때 세션에 적어 두고 쓸 때마다 견준다.
+
+    누가 어디서 바꾸든(앱, 서버 명령) 비밀번호나 OTP 가 바뀌면 그 전의 세션은 끝난다.
+    비밀번호를 바꾸는 까닭은 흔히 새어 나갔기 때문이라, 이미 들어와 있는 쪽도 내보내야 한다.
+    """
+    rec = rec if isinstance(rec, dict) else {}
+    pw, otp = (rec.get("pw") or {}).get("hash"), (rec.get("otp") or {}).get("secret")
+    return hashlib.sha256(f"signet-session|{pw or ''}|{otp or ''}".encode()).hexdigest()
 
 
 def otp_locked(name):
@@ -258,7 +269,7 @@ def web_store_save():
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as f:
-            json.dump({k: [v[0], v[1], bool(v[2])] for k, v in _web.items()}, f)
+            json.dump({k: [v[0], v[1], bool(v[2]), v[3]] for k, v in _web.items()}, f)
         os.replace(tmp, p)
     except OSError as e:
         print(f"웹 세션 표를 적지 못함: {e}", file=sys.stderr)
@@ -282,14 +293,15 @@ def web_store_load():
     now = time.time()
     good = {}
     for k, v in d.items() if isinstance(d, dict) else ():
-        if not (isinstance(k, str) and re.fullmatch(r"[0-9a-f]{64}", k) and isinstance(v, list) and len(v) == 3):
+        if not (isinstance(k, str) and re.fullmatch(r"[0-9a-f]{64}", k) and isinstance(v, list) and len(v) == 4):
             continue
-        exp, name, otp = v
+        exp, name, otp, stamp = v
         if not (isinstance(exp, (int, float)) and not isinstance(exp, bool) and now < exp <= now + WEB["ttl"]):
             continue
-        if not (isinstance(name, str) and c.NAME_RE.match(name) and isinstance(otp, bool)):
+        if not (isinstance(name, str) and c.NAME_RE.match(name) and isinstance(otp, bool)
+                and isinstance(stamp, str) and re.fullmatch(r"[0-9a-f]{64}", stamp)):
             continue
-        good[k] = (float(exp), name, otp)
+        good[k] = (float(exp), name, otp, stamp)
     keep = sorted(good.items(), key=lambda kv: kv[1][0])[-LIMITS["web_sessions"]:]     # 한도를 넘으면 늦게 끝나는 것부터
     with _lock:
         _web.update(keep)
@@ -400,7 +412,7 @@ class H(BaseHTTPRequestHandler):
         if not hit:
             return None
         rec = accounts.load().get(hit[1])
-        if rec is None:
+        if rec is None or hit[3] != cred_stamp(rec):
             return None
         return hit[1], hit[2], accounts.role_of(rec)
 
@@ -634,9 +646,21 @@ class H(BaseHTTPRequestHandler):
         # 세션에 역할을 넣어 두지 않는다. 쓸 때마다 계정이 아직 있는지와 지금 역할을 다시 본다.
         # 그래야 계정을 지우거나 역할을 내리면 로그인해 있던 세션에도 바로 반영된다.
         rec = accounts.load().get(hit[1])
-        if rec is None:
+        if rec is None or cred_stamp(rec) not in hit[3]:
             return None
         return hit[1], hit[2], accounts.role_of(rec)
+
+    def keep_session(self, rec, **new):
+        """자기 비밀번호나 OTP 를 바꾸는 요청을 보낸 바로 이 세션은 바뀐 뒤에도 이어 쓰게 한다.
+
+        반영은 root 부품이 조금 뒤에 하므로, 지금 값과 바뀐 뒤의 값을 둘 다 받는다. 다른 세션은 끊긴다.
+        """
+        m = SESSION_RE.match(self.headers.get("Authorization", ""))
+        k = hashlib.sha256(m.group(1).encode()).hexdigest() if m else None
+        with _lock:
+            hit = _sessions.get(k)
+            if hit:
+                _sessions[k] = hit[:3] + ((cred_stamp(rec), cred_stamp({**rec, **new})),)
 
     def do_POST(self):
         u = urlsplit(self.path)
@@ -679,7 +703,7 @@ class H(BaseHTTPRequestHandler):
                     del _web[mine.pop(0)]
                 while len(_web) >= LIMITS["web_sessions"]:
                     del _web[next(iter(_web))]
-                _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1])
+                _web[hashlib.sha256(token.encode()).hexdigest()] = (now + WEB["ttl"], got[0], got[1], cred_stamp(acc.get(got[0])))
                 web_store_save()
             # 세션 값은 쿠키로만 준다(스크립트가 읽지 못한다). 본문에는 싣지 않는다.
             self.extra_headers = [("Set-Cookie", self.cookie(token, WEB["ttl"]))]
@@ -819,7 +843,7 @@ class H(BaseHTTPRequestHandler):
                     del _sessions[mine.pop(0)]
                 while len(_sessions) >= LIMITS["sessions"]:
                     del _sessions[next(iter(_sessions))]
-                _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0], got[1])
+                _sessions[hashlib.sha256(token.encode()).hexdigest()] = (now + SESSION_TTL, got[0], got[1], (cred_stamp(acc.get(got[0])),))
                 refresh = (not setup and now - _last_refresh[0] >= REFRESH_GAP
                            and accounts.role_of(acc.get(got[0])) == "admin")     # 목록은 admin 만 본다
                 if refresh:
@@ -899,6 +923,7 @@ class H(BaseHTTPRequestHandler):
             if not rec:
                 return self.send(400, {"error": "weak_password"})
             req.update(op="passwd", name=who[0], pw=rec)
+            self.keep_session(acc.get(who[0]) or {}, pw=rec)
         elif path == "/manage/otp":                   # 자기 OTP 켜기: 역할과 무관하게 누구나
             now = time.time()
             if text("op") == "begin":
@@ -927,6 +952,7 @@ class H(BaseHTTPRequestHandler):
             with _lock:
                 _otp_setup.pop(who[0], None)
             req.update(op="set_otp", name=who[0], secret=hit[1], code=text("code"))
+            self.keep_session(acc.get(who[0]) or {}, otp={"secret": hit[1]})
         elif not ADMIN["on"]:
             return self.send(404, {"error": "not_found"})
         elif not accounts.can(who[2], "accounts"):

@@ -106,7 +106,8 @@ def trusted_gh_owner():
 
     원격으로 토큰을 바꾸는 데는 서명한 승인이 없다. 토큰 주인을 그대로 믿으면 토큰 교체가 서명 없는
     소유자 추가가 된다. 새 주인을 믿으려면 서명한 승인으로 소유자를 추가하거나(owner_add), 서버에서
-    gh-owner 파일을 지운다(다음 수집이 그 토큰의 주인을 처음 것으로 믿는다).
+    gh-owner 파일을 비운다(다음 수집이 그 토큰의 주인을 처음 것으로 믿는다). 지우면 안 된다: 수집 유닛은
+    /etc/signet 에서 이미 있는 이 파일에만 쓸 수 있어 다시 만들지 못한다.
     """
     login, trusted = _owner_file()
     return login if login and trusted and login.lower() == trusted.lower() else None

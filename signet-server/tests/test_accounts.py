@@ -421,16 +421,18 @@ class AccountsTest(unittest.TestCase):
         self.addCleanup(lambda: (serve.WEB.update(on=False), serve.WEB_STORE.update(path=None), serve._web.clear()))
         now = time.time()
         k = lambda ch: ch * 64
+        st = "0" * 64                                                    # 비밀번호·OTP 에 묶는 값(cred_stamp)
         with open(store, "w") as f:
             json.dump({
-                k("a"): [now + 300, "dan", False],                      # 받는다
-                k("b"): [now - 1, "dan", False],                        # 만료
-                k("c"): [now + 86400 * 365, "dan", True],               # 세션 길이(600초)를 넘는 만료 시각
-                k("d"): [now + 300, "../etc", False],                   # 계정 이름이 아님
-                k("e"): [now + 300, "dan", "yes"],                      # OTP 표시가 참·거짓이 아님
-                k("f"): [True, "dan", False],
-                "short": [now + 300, "dan", False],                     # sha256 이 아님
-                k("g"): [now + 300, "dan"],
+                k("a"): [now + 300, "dan", False, st],                      # 받는다
+                k("b"): [now - 1, "dan", False, st],                        # 만료
+                k("c"): [now + 86400 * 365, "dan", True, st],               # 세션 길이(600초)를 넘는 만료 시각
+                k("d"): [now + 300, "../etc", False, st],                   # 계정 이름이 아님
+                k("e"): [now + 300, "dan", "yes", st],                      # OTP 표시가 참·거짓이 아님
+                k("f"): [True, "dan", False, st],
+                "short": [now + 300, "dan", False, st],                     # sha256 이 아님
+                k("g"): [now + 300, "dan", False],                      # 0.15.1 까지의 모양(묶는 값이 없다)
+                k("i"): [now + 300, "dan", False, "x"],
                 k("h"): "x",
             }, f)
         self.assertEqual(serve.web_store_load(), 1)
@@ -447,10 +449,43 @@ class AccountsTest(unittest.TestCase):
 
         # 한도를 넘게 적혀 있으면 늦게 끝나는 것만 남긴다
         with open(store, "w") as f:
-            json.dump({f"{i:064x}": [now + 10 + i, "dan", False] for i in range(serve.LIMITS["web_sessions"] + 5)}, f)
+            json.dump({f"{i:064x}": [now + 10 + i, "dan", False, st] for i in range(serve.LIMITS["web_sessions"] + 5)}, f)
         serve._web.clear()
         self.assertEqual(serve.web_store_load(), serve.LIMITS["web_sessions"])
         self.assertNotIn(f"{0:064x}", serve._web)
+
+    def test_sessions_end_when_password_or_otp_changes(self):
+        """비밀번호나 OTP 를 바꾸면 그 전에 로그인한 세션은 끝난다. 바꾼 바로 그 세션만 이어 쓴다."""
+        serve.WEB.update(on=True, ttl=600, require_otp=False)
+        enroll.ENROLL = f"{self.d}/enroll"
+        serve._web.clear()
+        serve.WEB_STORE["path"] = f"{self.d}/web-sessions.json"
+        self.addCleanup(lambda: (serve.WEB.update(on=False), serve.WEB_STORE.update(path=None), serve._web.clear()))
+        admin.add_account("dan", PW, role="deployer")
+        admin.add_account("vera", PW, role="viewer")
+        app = lambda tok: self.app_get("/manage/me", tok).status    # noqa: E731
+        web = lambda ck: self.web("GET", "/web/me", cookie=ck).status    # noqa: E731
+
+        mine, other, (ck, _), vera = self.sess("dan"), self.sess("dan"), self.web_login("dan"), self.sess("vera")
+        self.assertEqual(self.post("/manage/password", {"current": PW, "new": PW + "1"}, auth=mine)[0], 202)
+        self.assertEqual((app(mine), app(other), web(ck)), (200, 200, 200))         # 아직 반영되지 않았다
+        enroll.main()
+        self.assertEqual((app(mine), app(other), web(ck), app(vera)), (200, 401, 401, 200))
+        serve._web.clear()                                               # 창구가 다시 떠도 되살아나지 않는다
+        serve.web_store_load()
+        self.assertEqual(web(ck), 401)
+
+        # 서버에서 바꾸면 전부 끝난다
+        admin.passwd("dan", PW)
+        self.assertEqual(app(mine), 401)
+
+        # OTP 를 켜도 같다
+        mine, other, (ck, _) = self.sess("dan"), self.sess("dan"), self.web_login("dan")
+        secret = self.post("/manage/otp", {"op": "begin", "current": PW}, auth=mine)[1]["secret"]
+        self.assertEqual(self.post("/manage/otp", {"op": "confirm", "code": self.code(secret)}, auth=mine)[0], 202)
+        enroll.main()
+        self.assertTrue(a.load()["dan"].get("otp"))
+        self.assertEqual((app(mine), app(other), web(ck)), (200, 401, 401))
 
     def test_web_off_by_default(self):
         admin.add_account("alice", PW)

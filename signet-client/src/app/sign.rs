@@ -175,32 +175,43 @@ impl App {
 
     pub(super) fn on_sign_done(&mut self, r: SignResult) {
         self.signing = false;
-        // 창 없이 서명한 것: 서명 창이 떠 있지 않았다.
-        let silent = self.prompt.is_none();
+        // 이 서명을 시작한 암호 창. 창 없이 서명하는 사이에 승인 창이나 잠금 해제 창이 떴을 수 있고, 그 창은 건드리지 않는다.
+        let from_prompt = self.prompt.as_ref().is_some_and(|p| p.busy && p.approve.is_none());
         if r.code == 0 {
-            if !self.unlocked() {
+            // 창 없이 서명하는 사이에 사용자가 잠갔으면 그대로 둔다.
+            if from_prompt && !self.unlocked() {
                 self.vault.unlock(r.secret);
             }
             self.last_use = now_unix();
-            if silent && self.settings.notify_silent_sign {
+            if !from_prompt && self.settings.notify_silent_sign {
                 let what = if r.job.payload.subject.is_empty() { r.job.payload.kind.label().to_string() } else { r.job.payload.subject.clone() };
                 let repo = std::path::Path::new(&r.job.repo.toplevel).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 self.tray.notify("Signet: 서명했습니다", &format!("{repo} · {what}"), Level::Info);
             }
             self.record(&r.job, Outcome::Signed, r.object);
             let _ = r.job.reply.send(Response::Signed { code: 0, stdout: r.stdout, stderr: r.stderr });
-            self.close_prompt();
+            if from_prompt {
+                self.close_prompt();
+            }
         } else if r.wrong_pass {
             // 보관해 둔 암호가 더는 맞지 않으면(키가 바뀜) 잠근다.
             self.vault.lock();
-            self.open_prompt(Some(Box::new(r.job)), Some("암호가 맞지 않습니다.".into()));
+            if from_prompt || self.prompt.is_none() {
+                self.open_prompt(Some(Box::new(r.job)), Some("암호가 맞지 않습니다.".into()));
+            } else {
+                // 다른 창이 떠 있다. 그 창이 끝나면 이 요청의 암호를 묻는다.
+                self.jobs.push_front(Box::new(r.job));
+                self.pump_jobs();
+            }
             self.update_tray();
             self.invalidate(WinKind::Main);
             return;
         } else {
             self.record(&r.job, Outcome::Failed, None);
             let _ = r.job.reply.send(Response::Signed { code: r.code, stdout: r.stdout, stderr: r.stderr });
-            self.close_prompt();
+            if from_prompt {
+                self.close_prompt();
+            }
         }
         self.update_tray();
         self.invalidate(WinKind::Main);
