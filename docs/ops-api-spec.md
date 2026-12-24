@@ -70,7 +70,7 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
     "ups": {"status": "online", "low_battery": false, "charge_pct": 100, "runtime_s": 2700},
     "ssh_banned": []
   },
-  "backups": {"shop-db": {"last_ok_at": "2026-12-18T19:30:09Z", "last_result": "ok"}}
+  "backups": {"shop-db": {"last_ok_at": "2026-12-18T19:30:09Z", "last_result": "ok", "max_age_hours": 26}}
 }
 ```
 
@@ -107,7 +107,8 @@ admin 이 아닌 계정(v0.13)에게는 서버 관리에 쓰는 값을 빼고 �
 | `containers` | 객체 또는 `null` | `unhealthy` 는 컨테이너 이름 목록 |
 | `host.ups.status` | `online` / `on_battery` / `unknown` | `host.ups` 자체가 `null` 일 수 있다 |
 | `host.updates` | `{"pending", "security"}` 또는 `null` | 대기 중인 업데이트 수와 그 가운데 보안 업데이트 수(셀 수 없으면 각 값이 `null`). 1시간마다 갱신 |
-| `backups.<이름>.last_result` | `ok` / `stale` | `stale` = 26시간 넘게 새 백업 없음 |
+| `backups.<이름>.last_result` | `ok` / `stale` | `stale` = `max_age_hours` 넘게 새 백업 없음 |
+| `backups.<이름>.max_age_hours` | 숫자 또는 없음 | (0.15.5) 이 시간 안에 새 백업이 있어야 한다. 서버 설정 `[backups.<이름>] max_age_hours`, 기본 26 |
 
 ### 3.2 `GET /deploys?limit=20`
 
@@ -255,10 +256,10 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `ups_on_battery` | critical | — | 정전 |
 | `ups_restored` | info | — | 전원 복구 |
 | `ssh_ban` | warning | `ip` | SSH 로그인 5회 실패로 차단 |
-| `backup_failed` | warning | `backup` | 백업이 26시간 넘게 없음 |
+| `backup_failed` | warning | `backup` | 새 백업이 `max_age_hours`(기본 26시간) 넘게 없음 |
 | `backup_ok` | info | `backup` | 새 백업 완료 |
 | `reboot_required` | info | — | 업데이트 후 재부팅 필요 |
-| `cert_expiring` | warning | — | 인증서 만료 14일 이내 (하루 1번) |
+| `cert_expiring` | warning | — | 인증서 만료 14일 이내, 또는 이미 만료됨(제목이 `인증서 만료`) (하루 1번) |
 | `daily_summary` | info | — | 매일 07:00 KST 이후 첫 수집 때 |
 | `signer_added` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 등록됨(첫 키라 바로 허락됐거나, 앱의 서명한 승인 또는 서버 명령으로 승인함) |
 | `signer_pending` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 승인을 기다림. 앱에서 서명해 승인하거나(6.14 `POST /manage/signers/approve`) 서버에서 `signet approve-signer` 를 해야 효력이 생긴다 |
@@ -755,6 +756,7 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 계정의 비밀번호나 OTP 가 바뀌면 그 전에 로그인한 세션(`sgs_`·`sgw_`)은 끝난다(0.15.2). 응답은 만료와 같다(`session_required`, 웹은 `unauthorized`). `/manage/password`·`/manage/otp` 로 자기 것을 바꾼 그 세션은 이어진다.
 - 사건 `admin_rejected`·`stack_rejected`·`approval_rejected` 에 요청한 계정 `account` 가 붙는다(0.15.3). 앱은 이것과 `stack` 으로 다른 사람의 요청이 거부된 것을 가려낸다. 없으면(옛 서버) 가려내지 않는다.
 - 계정을 지우면 그 계정이 보낸 승인 대기 중인 키 등록 요청도 버린다(0.15.4). 요청마다 `signer_declined` 사건이 나고, 그 토큰의 `401` 은 `signer_declined` 다.
+- `/status` 의 `backups.<이름>` 에 `max_age_hours` 가 붙는다(0.15.5). 계정의 `repos`(6.14)는 소문자로 저장되고 그대로 돌아오므로, `/repos` 의 `full_name` 과는 대소문자를 가리지 않고 견준다.
 
 v0.14: 강제 푸시와 GitHub 병합을 서명 확인을 건너뛰지 않고 받는다. 있던 필드의 뜻은 그대로다.
 

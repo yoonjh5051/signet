@@ -6,7 +6,7 @@ use signet::api::AccountInfo;
 use crate::app::{Action, App, EditId, ScrollId};
 use crate::dialogs::short_fp;
 use crate::gfx::{font, glyph, rgb, Align, Btn, Color, Rect, Tone, Ui};
-use crate::manage::{role_label, setting_label, MAct, NoticeKind, Op, Phase, Tab, ROLES};
+use crate::manage::{has_repo, role_label, setting_label, MAct, NoticeKind, Op, Phase, Tab, ROLES};
 use crate::views::{banner, column, section_title, segmented, set_card, set_row, when, SET_ROW};
 
 fn go(op: Op) -> Action {
@@ -519,10 +519,7 @@ fn panel_height(app: &App, a: &AccountInfo, iw: f32) -> f32 {
     let mut h = 8.0 + PANEL_ROW; // 역할
     h += PANEL_ROW; // 보이는 저장소 (admin 은 안내 한 줄)
     if !admin && mg.acct_repos.is_some() {
-        let n = match &mg.repo_names {
-            Some(Ok(v)) => v.len().max(1),
-            _ => 1,
-        };
+        let n = mg.repo_choices(a).len().max(1);
         let cols = if iw - PANEL_LABEL_W >= 360.0 { 2 } else { 1 };
         h += n.div_ceil(cols) as f32 * REPO_ROW + 10.0;
     }
@@ -672,10 +669,7 @@ fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, px: f32, y: f32, pw: f
         note(ui, bx + bw + 14.0, ry, (px + pw - 18.0 - bx - bw - 14.0).max(0.0), &desc);
         ry += PANEL_ROW;
         if !all {
-            let names: &[String] = match &mg.repo_names {
-                Some(Ok(v)) => v,
-                _ => &[],
-            };
+            let names = mg.repo_choices(a);
             let chosen = mg.acct_repos.as_deref().unwrap_or(&[]);
             let cols = if pw - PANEL_LABEL_W >= 360.0 { 2 } else { 1 };
             let colw = cw / cols as f32;
@@ -688,7 +682,7 @@ fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, px: f32, y: f32, pw: f
                 if ui.hover(rr) {
                     ui.fill_round(rr, 6.0, t.text.alpha(0.05));
                 }
-                checkbox(ui, rr.x + 6.0, rr.y + 5.0, chosen.contains(name));
+                checkbox(ui, rr.x + 6.0, rr.y + 5.0, has_repo(chosen, name));
                 ui.text(Rect::new(rr.x + 34.0, rr.y, rr.w - 40.0, rr.h), name, font(12.5), t.text);
                 ui.hit(rr, ma(MAct::AcctRepoToggle(name.clone())));
             }

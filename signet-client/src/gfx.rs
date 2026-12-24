@@ -621,7 +621,6 @@ impl<'a> Ui<'a> {
         self.hit(r, action);
     }
 
-    /// 켜고 끄는 스위치 (40×22).
     /// 창 오른쪽 위의 단추 (최소화·최대화·닫기). 닫기는 올려놓으면 빨갛게 된다.
     pub fn caption_button(&mut self, r: Rect, g: char, action: Action, close: bool) {
         let hover = self.hover(r);
@@ -639,6 +638,7 @@ impl<'a> Ui<'a> {
         self.hit(r, action);
     }
 
+    /// 켜고 끄는 스위치 (40×22).
     pub fn toggle(&mut self, x: f32, y: f32, on: bool, action: Action) {
         let r = Rect::new(x, y, 40.0, 22.0);
         let bg = if on { self.t.accent } else { self.t.field_border };
@@ -651,7 +651,6 @@ impl<'a> Ui<'a> {
         self.hit(r, action);
     }
 
-    /// 상태 알약. 차지한 너비를 돌려준다.
     /// 가로 막대 그래프 한 줄. `frac` 은 0~1 이고, 0 보다 크면 작아도 점 하나는 보이게 한다.
     pub fn bar(&mut self, r: Rect, frac: f32, c: Color) {
         let track = self.t.border;
@@ -662,6 +661,7 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// 상태 알약. 차지한 너비를 돌려준다.
     pub fn pill(&mut self, x: f32, y: f32, label: &str, tone: Tone) -> f32 {
         let f = font(11.5).semibold();
         let w = self.measure(label, f) + 16.0;

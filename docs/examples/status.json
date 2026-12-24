@@ -212,7 +212,8 @@
   "backups": {
     "shop-db": {
       "last_ok_at": "2026-12-18T19:30:09Z",
-      "last_result": "ok"
+      "last_result": "ok",
+      "max_age_hours": 26
     }
   }
 }

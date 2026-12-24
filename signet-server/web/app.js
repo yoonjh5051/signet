@@ -275,7 +275,7 @@
         stat("최신 스택", synced + " / " + stacks.length, trouble.length ? "문제 " + trouble.length : "", "", true),
         stat("컨테이너", cont.running === undefined ? "–" : cont.running + " / " + cont.total, unhealthy.length ? "비정상 " + unhealthy.length : "", "", true),
         stat("디스크 사용", disks.length ? worst + "%" : "–", disks.length > 1 ? "최대" : "", worst >= 90 ? "bad" : worst >= 80 ? "warn" : ""),
-        stat("인증서 만료", certDays === null ? "–" : certDays + "일", "", certDays !== null && certDays < 14 ? "bad" : certDays !== null && certDays < 30 ? "warn" : "")),
+        stat("인증서 만료", certDays === null ? "–" : certDays < 0 ? "만료됨" : certDays + "일", "", certDays !== null && certDays < 14 ? "bad" : certDays !== null && certDays < 30 ? "warn" : "")),
       h("h2", { text: "스택" })
     ];
     out.push(stacks.length ? h("div", { class: "panel" }, h("table", { class: "stack" },

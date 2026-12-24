@@ -10,7 +10,7 @@ use crate::signing::{self, SignJob, SignResult};
 use crate::tray::{Level, TrayState};
 use crate::win;
 
-use super::{post, App, EditId, Msg, Prompt, WinKind};
+use super::{post, App, EditId, Msg, Prompt, View, WinKind};
 
 impl App {
     // ── 키와 잠금 ──
@@ -137,6 +137,7 @@ impl App {
         if let Some(o) = object {
             self.signed.insert(o);
         }
+        self.follow_new_rows(View::SignLog, self.sign_log.len(), 1);
         self.sign_log.push(rec);
     }
 

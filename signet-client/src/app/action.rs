@@ -47,6 +47,12 @@ impl App {
         let m = WinKind::Main;
         match a {
             Action::Nav(v) => self.navigate(v),
+            Action::OpenStack(name) => {
+                if let Some(i) = self.status.as_ref().and_then(|s| s.stacks.iter().position(|st| st.name == name)) {
+                    self.selected.insert(View::Stacks, i);
+                }
+                self.navigate(View::Stacks);
+            }
             Action::Manage(a) => self.manage_action(a),
             Action::Select(i) => {
                 self.selected.insert(self.view, i);
@@ -231,6 +237,10 @@ impl App {
                 if self.onboard.is_none() {
                     if nav == View::Manage {
                         self.manage.tab = tab.unwrap_or(crate::manage::Tab::Signers);
+                    }
+                    if nav == View::Events {
+                        // 방금 온 알림을 보러 왔다: 전에 고른 것이 아니라 가장 최근 것을 연다.
+                        self.selected.remove(&View::Events);
                     }
                     self.navigate(nav);
                 }

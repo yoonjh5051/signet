@@ -796,7 +796,6 @@ fn reg_dword(sub: PCWSTR, value: PCWSTR) -> Option<u32> {
     Some(data)
 }
 
-/// Windows 의 앱 색 설정(밝게/어둡게)을 따른다.
 /// 설정에서 고른 테마. "시스템" 이면 Windows 의 앱 모드를 따른다.
 pub fn theme_for(mode: ThemeMode) -> Theme {
     match mode {
@@ -806,6 +805,7 @@ pub fn theme_for(mode: ThemeMode) -> Theme {
     }
 }
 
+/// Windows 의 앱 색 설정(밝게/어둡게)을 따른다.
 pub fn system_theme() -> Theme {
     let light = reg_dword(w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"), w!("AppsUseLightTheme")).unwrap_or(1);
     if light == 0 {

@@ -4,7 +4,7 @@ use signet::api::Event;
 use signet::signlog::{Outcome, SignRecord};
 use signet::util::{fmt_local_str, fmt_relative_str};
 
-use crate::app::{Action, App, Conn, ScrollId, View};
+use crate::app::{Action, App, AuthIssue, Conn, ScrollId, View};
 use crate::gfx::{font, glyph, Btn, Rect, Tone, Ui};
 
 use super::deploy_log::deploy_log_pane;
@@ -133,8 +133,17 @@ fn local_key_detail(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     if app.key_no_passphrase {
         y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, "이 키에는 암호가 없습니다. 키 파일만 있으면 누구나 서명할 수 있으니 암호가 있는 키로 바꾸세요.");
     }
-    if app.conn == Conn::Unauthorized {
-        y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, "토큰 확인 필요. 토큰이 폐기됐거나 맞지 않습니다. 같은 키로 다시 등록하면 새 토큰을 받습니다.");
+    match app.auth_issue() {
+        Some(AuthIssue::Pending) => {
+            y = banner(ui, x, y, w, Tone::Warn, glyph::INFO, "이 키가 관리자 승인을 기다리고 있습니다. 승인되면 저절로 연결되니 다시 등록하지 않아도 됩니다.")
+        }
+        Some(AuthIssue::Declined) => {
+            y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, "이 키의 등록 요청이 거부되었습니다. 필요하면 다시 등록하세요.")
+        }
+        Some(AuthIssue::Revoked) => {
+            y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, "토큰 확인 필요. 토큰이 폐기됐거나 맞지 않습니다. 같은 키로 다시 등록하면 새 토큰을 받습니다.")
+        }
+        None => {}
     }
     let mut fields = Vec::new();
     if !app.settings.key_path.is_empty() {

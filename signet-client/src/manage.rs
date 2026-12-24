@@ -11,7 +11,7 @@
 //!   승인이 그 해시에 묶이기 때문이다 (`signet::pwhash`).
 
 use serde_json::{json, Value};
-use signet::api::{self, AccountList, Event, ManageMe, ManageSettings, OtpBegin};
+use signet::api::{self, AccountInfo, AccountList, Event, ManageMe, ManageSettings, OtpBegin};
 use signet::pwhash::{self, PwRecord};
 use signet::util::{iso_utc, now_unix, random_hex, Secret};
 
@@ -264,6 +264,19 @@ impl ApproveJob {
     }
 }
 
+/// 저장소 이름은 대소문자를 가리지 않는다: 서버는 소문자로 저장하고, 목록은 GitHub 의 표기 그대로 온다.
+pub fn has_repo(list: &[String], repo: &str) -> bool {
+    list.iter().any(|r| r.eq_ignore_ascii_case(repo))
+}
+
+fn toggle_repo(list: &mut Vec<String>, repo: String) {
+    if has_repo(list, &repo) {
+        list.retain(|r| !r.eq_ignore_ascii_case(&repo));
+    } else {
+        list.push(repo);
+    }
+}
+
 #[derive(Default)]
 pub struct Manage {
     pub phase: Phase,
@@ -312,6 +325,27 @@ impl Manage {
 
     pub fn busy(&self) -> bool {
         self.sending.is_some() || self.waiting.is_some()
+    }
+
+    /// 지금과 같은 역할로 바꾸는 요청인가. 바뀌는 것이 없으니 묻지도 보내지도 않는다.
+    fn is_current_role(&self, op: &Op) -> bool {
+        let Op::Account { op: "role", name, role } = op else { return false };
+        self.accounts.iter().flat_map(|l| &l.accounts).any(|a| &a.name == name && a.role.is_some() && &a.role == role)
+    }
+
+    /// 계정 탭에서 고를 저장소: `/repos` 의 목록에, 그 계정에 이미 허용됐지만 목록에 없는 것을 더한 것.
+    /// 목록에 없는 것(지웠거나 이름을 바꾼 저장소)도 보여야 뺄 수 있다.
+    pub fn repo_choices(&self, a: &AccountInfo) -> Vec<String> {
+        let mut names = match &self.repo_names {
+            Some(Ok(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        for r in a.repos.iter().flatten() {
+            if !has_repo(&names, r) {
+                names.push(r.clone());
+            }
+        }
+        names
     }
 
     pub fn is_admin(&self) -> bool {
@@ -439,9 +473,8 @@ impl App {
                     if let Some(s) = self.manage.session.as_ref().map(Secret::duplicate) {
                         net::manage_get(self.net.clone(), s, ManageGet::Settings);
                     }
-                    if self.manage.repo_names.is_none() {
-                        net::fetch_repo_names(self.net.clone());
-                    }
+                    // 로그인할 때와 "새로 고침" 때마다 새로 받는다.
+                    self.manage_fetch_repos();
                 } else if self.manage.tab != Tab::Me {
                     self.manage.tab = Tab::Me;
                 }
@@ -469,8 +502,19 @@ impl App {
         self.invalidate(WinKind::Main);
     }
 
+    /// 저장소 이름 목록을 받는다. 전에 받지 못했으면 그 오류를 지우고 다시 묻는다.
+    fn manage_fetch_repos(&mut self) {
+        if matches!(self.manage.repo_names, Some(Err(_))) {
+            self.manage.repo_names = None;
+        }
+        net::fetch_repo_names(self.net.clone());
+    }
+
     pub fn on_manage_repos(&mut self, r: Result<Vec<String>, String>) {
-        self.manage.repo_names = Some(r);
+        // 새로 받지 못했으면 전에 받은 목록을 그대로 쓴다.
+        if r.is_ok() || !matches!(self.manage.repo_names, Some(Ok(_))) {
+            self.manage.repo_names = Some(r);
+        }
         self.invalidate(WinKind::Main);
     }
 
@@ -491,7 +535,7 @@ impl App {
                 self.toast("새로 고침 중");
             }
             MAct::Go(op) => {
-                if self.manage.busy() {
+                if self.manage.busy() || self.manage.is_current_role(&op) {
                     return;
                 }
                 if op.needs_confirm() {
@@ -518,22 +562,20 @@ impl App {
                     self.manage.acct_repos = self.manage.accounts.as_ref().and_then(|l| l.accounts.iter().find(|a| a.name == name)).and_then(|a| a.repos.clone());
                     self.manage.acct = Some(name);
                     self.set_edit(m, EditId::MAcctPass, "");
-                    if self.manage.repo_names.is_none() {
-                        net::fetch_repo_names(self.net.clone());
+                    if !matches!(self.manage.repo_names, Some(Ok(_))) {
+                        self.manage_fetch_repos();
                     }
                 }
                 self.manage.confirm = None;
             }
             MAct::AcctRepoToggle(repo) => {
-                let list = self.manage.acct_repos.get_or_insert_with(Vec::new);
-                match list.iter().position(|r| *r == repo) {
-                    Some(i) => {
-                        list.remove(i);
-                    }
-                    None => list.push(repo),
-                }
+                toggle_repo(self.manage.acct_repos.get_or_insert_with(Vec::new), repo);
             }
-            MAct::AcctReposAll(all) => self.manage.acct_repos = if all { None } else { Some(Vec::new()) },
+            MAct::AcctReposAll(true) => self.manage.acct_repos = None,
+            // 이미 "고른 것만" 이면 고른 것을 그대로 둔다.
+            MAct::AcctReposAll(false) => {
+                self.manage.acct_repos.get_or_insert_with(Vec::new);
+            }
             MAct::AddRole(r) => self.manage.add_role = Some(r),
         }
         self.invalidate(m);
@@ -978,6 +1020,37 @@ mod tests {
         assert_eq!(Op::SignerRemove("pc1".into()).outcome(&ev("signer_removed", json!({ "principal": "pc2" })), me), None);
         assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "root1" })), me), None);
         assert_eq!(Op::GhToken.outcome(&ev("gh_token_changed", json!({ "account": "boss" })), me), Some(true));
+    }
+
+    /// 서버는 저장소 이름을 소문자로 저장한다. GitHub 의 표기와 달라도 켜져 보이고, 끄면 빠진다.
+    #[test]
+    fn repo_names_ignore_case() {
+        let mut list = vec!["octocat/shop".to_string(), "octocat/blog".to_string()];
+        assert!(has_repo(&list, "octocat/Shop"));
+        toggle_repo(&mut list, "octocat/Shop".into());
+        assert_eq!(list, ["octocat/blog"]);
+        toggle_repo(&mut list, "octocat/Shop".into());
+        toggle_repo(&mut list, "octocat/SHOP".into());
+        assert_eq!(list, ["octocat/blog"]);
+    }
+
+    /// 목록에 없는 저장소도 이미 허용돼 있으면 보인다. 목록을 받지 못했어도 그렇다.
+    #[test]
+    fn allowed_repos_are_always_listed() {
+        let a = AccountInfo { repos: Some(vec!["octocat/gone".into(), "octocat/shop".into()]), ..Default::default() };
+        let mut m = Manage { repo_names: Some(Ok(vec!["octocat/Shop".into(), "octocat/web".into()])), ..Default::default() };
+        assert_eq!(m.repo_choices(&a), ["octocat/Shop", "octocat/web", "octocat/gone"]);
+        m.repo_names = Some(Err("offline".into()));
+        assert_eq!(m.repo_choices(&a), ["octocat/gone", "octocat/shop"]);
+    }
+
+    #[test]
+    fn same_role_is_not_a_change() {
+        let accounts = vec![AccountInfo { name: "bob".into(), role: Some("deployer".into()), ..Default::default() }];
+        let m = Manage { accounts: Some(AccountList { accounts, max: None }), ..Default::default() };
+        assert!(m.is_current_role(&acct("role", "bob", Some("deployer"))));
+        assert!(!m.is_current_role(&acct("role", "bob", Some("admin"))));
+        assert!(!m.is_current_role(&acct("remove", "bob", None)));
     }
 
     /// 서버 0.13 의 승인 표 (명세 6.14).
