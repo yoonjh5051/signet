@@ -34,6 +34,10 @@ class AccountsTest(unittest.TestCase):
         enroll.USED = f"{d}/state/.approvals.json"
         a.FILE, serve.ENROLL, serve.STATE, serve.TOKENS = f"{d}/accounts.json", f"{d}/enroll", f"{d}/state", f"{d}/tok"
         c.ETC = d
+        os.mkdir(f"{d}/run")
+        self.addCleanup(setattr, enroll, "PROOF_DIR", enroll.PROOF_DIR)
+        self.addCleanup(serve.PROOF_DIR.update, path=None)
+        enroll.PROOF_DIR = serve.PROOF_DIR["path"] = f"{d}/run"
         with open(f"{d}/projects.toml", "w") as f:
             f.write("")
         c.write_json(f"{d}/state/signers.json", {"signers": [], "pending": []})     # collect 가 늘 써 두는 파일
@@ -562,6 +566,44 @@ class AccountsTest(unittest.TestCase):
         self.assertTrue(a.load()["dan"].get("otp"))
         self.assertEqual((app(mine), app(other), web(ck)), (200, 401, 401))
 
+    def test_self_change_needs_password_at_root(self):
+        """창구가 뚫려 "자기 것"이라며 꾸민 요청: root 부품이 현재 비밀번호를 직접 맞춰 본다."""
+        enroll.ENROLL = f"{self.d}/enroll"
+        admin.add_account("boss", PW, role="admin")
+        before = a.load()["boss"]
+        sec, new = a.new_secret(), a.hash_password("attacker password")
+        otp = {"op": "set_otp", "secret": sec, "code": self.code(sec)}
+        outside = f"{self.d}/outside"
+        with open(outside, "w") as f:
+            f.write(PW)
+        os.symlink(outside, f"{self.d}/run/proof-{'a' * 32}")
+        for req in ({"op": "passwd", "pw": new}, otp):
+            base = {"action": "manage", "account": "boss", "name": "boss", "otp": True, **req}
+            for proof in (None, 1, "../outside", "proof-" + "0" * 32, "proof-" + "a" * 32, serve.leave_proof("wrong password")):
+                with self.assertRaises(ValueError, msg=(req["op"], proof)):
+                    enroll.manage({**base, "proof": proof})
+            self.assertEqual(a.load()["boss"], before)
+        self.assertTrue(os.path.exists(outside))
+        self.assertEqual(os.listdir(f"{self.d}/run"), [])             # 읽은 쪽지와 링크는 남지 않는다
+        proof = serve.leave_proof(PW)
+        self.assertEqual(os.stat(f"{self.d}/run/{proof}").st_mode & 0o777, 0o600)
+        enroll.manage({"account": "boss", "name": "boss", **otp, "proof": proof})
+        self.assertEqual(a.load()["boss"]["otp"]["secret"], sec)
+        with self.assertRaises(ValueError):                             # 쪽지는 한 번만 쓰인다
+            enroll.manage({"account": "boss", "name": "boss", "op": "passwd", "pw": new, "proof": proof})
+
+    def test_proof_never_reaches_request_file(self):
+        admin.add_account("dan", PW, role="deployer")
+        mine = self.sess("dan")
+        self.assertEqual(self.post("/manage/password", {"current": PW, "new": PW + "1"}, auth=mine)[0], 202)
+        self.assertNotIn(PW, json.dumps(self.dropped()))
+        old = serve.leave_proof(PW)
+        os.utime(f"{self.d}/run/{old}", (1, 1))
+        serve.leave_proof(PW)
+        self.assertFalse(os.path.exists(f"{self.d}/run/{old}"))       # 읽히지 않고 남은 쪽지는 치운다
+        serve.PROOF_DIR["path"] = None                                   # 둘 곳이 없으면 받지 않는다
+        self.assertEqual(self.post("/manage/password", {"current": PW, "new": PW + "1"}, auth=mine)[0], 500)
+
     def test_web_off_by_default(self):
         admin.add_account("alice", PW)
         self.assertFalse(serve.WEB["on"])
@@ -894,7 +936,7 @@ class AccountsTest(unittest.TestCase):
             # 서명한 승인이 필요 없는 일이라야 이 설정만으로 막힌 것을 안다
             raw({"op": "role", "name": "dan", "role": "viewer", "account": "root1"})
             self.assertEqual(a.role_of(run()["dan"]), "deployer", off)
-        raw({"op": "passwd", "name": "dan", "pw": a.hash_password(PW + "4"), "account": "dan"})
+        raw({"op": "passwd", "name": "dan", "pw": a.hash_password(PW + "4"), "account": "dan", "proof": serve.leave_proof(PW + "3")})
         acc = run()
         self.assertTrue(a.check_password(acc, "dan", PW + "4"))        # 자기 비밀번호는 원격 관리를 꺼도 된다
         self.assertEqual(rejected(), n + 2)

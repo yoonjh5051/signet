@@ -523,7 +523,11 @@ def check(argv):
                 if conf.pop(deploy.ENV_FILE_UNSEEN, None):
                     line(None, "env_file", "이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못합니다")
                 allow = policy.read_allow(st)
-                found = policy.violations(conf, look, allow)
+                held = deploy.held_writes(name, st)
+                if held is None:
+                    line(False, "지금 있는 컨테이너", "docker 가 답하지 않아 무엇을 물고 있는지 보지 못했습니다")
+                held = [(who, look + src[len(dd):] if (src + "/").startswith(dd + "/") else src) for who, src in held or ()]
+                found = policy.violations(conf, look, allow, held)
                 if tmp:                                    # 임시 폴더의 경로를 배포 폴더의 것으로 바꿔 보여 준다
                     found = [f.replace(tmp, dd) for f in found]
                 line(not found, f"compose 정책 ({src})", f"{len(found)}건" if found else "")

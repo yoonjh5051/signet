@@ -245,6 +245,8 @@ pub struct ApproveJob {
     /// 서명 창에 적는 말: 무엇을, 무엇에, 어느 서버에.
     pub what: String,
     pub target: String,
+    /// 새 서명 키를 승인할 때 그 지문 전체. 사람이 새 PC 의 지문과 견준다.
+    pub fp: Option<String>,
     pub server: String,
 }
 
@@ -799,11 +801,17 @@ impl App {
         if let Err(why) = self.approve_blocker() {
             return self.mg_notice(NoticeKind::Error, why);
         }
+        // 이름과 지문은 서버가 준 값이다. 꼴이 틀리면 화면의 글자로 사람을 속이려는 것일 수 있으니 서명하지 않는다.
+        if let Op::SignerApprove { fp, name, .. } = &op {
+            if !crate::dialogs::valid_fp(fp) || !signet::settings::valid_device_name(name) {
+                return self.mg_notice(NoticeKind::Error, "서버가 준 키의 이름이나 지문이 올바르지 않아 승인하지 않았습니다");
+            }
+        }
         let server_id = self.manage.me.as_ref().and_then(|m| m.server_id.clone()).unwrap_or_default();
         let issued = now_unix();
         let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(issued + APPROVE_TTL_SECS));
         let (what, shown) = match &op {
-            Op::SignerApprove { name, .. } => ("서명 키 승인".to_string(), format!("{name} · {}", crate::dialogs::short_fp(&target))),
+            Op::SignerApprove { name, .. } => ("서명 키 승인".to_string(), name.clone()),
             Op::OwnerAdd(o) => ("저장소 소유자 추가".into(), o.clone()),
             Op::Setting { key, .. } => ("보안 설정 끄기".into(), setting_label(key).to_string()),
             Op::Account { op: "add", name, role } => (format!("계정 만들기 ({})", role_label(role.as_deref().unwrap_or(""))), name.clone()),
@@ -813,7 +821,8 @@ impl App {
             _ => ("승인".into(), target.clone()),
         };
         let server = self.server_label();
-        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { login: self.manage.login, op, body }, payload, issued, what, target: shown, server });
+        let fp = matches!(op, Op::SignerApprove { .. }).then(|| target.clone());
+        self.open_approve(ApproveJob { purpose: ApproveFor::Manage { login: self.manage.login, op, body }, payload, issued, what, target: shown, fp, server });
     }
 
     /// 서명 창에 적는 서버 이름.
@@ -1172,7 +1181,7 @@ mod tests {
     /// 서명 창을 오래 띄워 두면 기한이 지난 승인을 보내지 않는다. 기한은 승인을 만든 때부터 센다.
     #[test]
     fn late_approvals_are_not_sent() {
-        let job = ApproveJob { purpose: ApproveFor::Renew, payload: String::new(), issued: 1000, what: String::new(), target: String::new(), server: String::new() };
+        let job = ApproveJob { purpose: ApproveFor::Renew, payload: String::new(), issued: 1000, what: String::new(), target: String::new(), fp: None, server: String::new() };
         assert!(!job.too_late(1000) && !job.too_late(1269));
         assert!(job.too_late(1270) && job.too_late(1300));
     }

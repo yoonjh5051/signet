@@ -62,6 +62,30 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(self.run_verify(), (0, ""))                  # 남은 것이 없는지는 run_verify 가 본다
         self.assertEqual(self.tip(), a)
 
+    def test_killed_run_does_not_block_the_others(self):
+        """검증이 도중에 죽으면 다음 실행은 그 스택을 미루고 나머지를 본다. 그대로 두면 같은 것에서 또 죽는다."""
+        self.commit()
+        self.cfg["stacks"] = {"bad": dict(self.cfg["stacks"]["web"]), **self.cfg["stacks"]}
+        self.hand()
+        c.write_json(f"{c.PENDING}/bad.json", {"stack": "bad"})
+        open(f"{c.PENDING}/bad.bundle", "w").close()
+        orig = verify.process
+        self.addCleanup(setattr, verify, "process", orig)
+
+        def die(name, st, cfg):
+            raise SystemExit("시간 초과")                             # except Exception 에 걸리지 않는다(systemd 가 죽인 것처럼)
+        verify.process = die
+        with self.assertRaises(SystemExit):
+            verify.main()
+        self.assertTrue(os.path.exists(f"{c.PENDING}/bad.json"))
+        seen = []
+        verify.process = lambda name, st, cfg: seen.append(name)
+        _, err = self.run_verify()
+        self.assertEqual(seen, ["web"])
+        self.assertIn("[bad] 앞선 검증이 끝나지 못해", err)
+        self.assertIn("bad", c.read_json(c.verify_failures()))
+        self.assertFalse(os.path.exists(verify.running_path()))
+
     def test_unreadable_config_waits_before_the_next_round(self):
         """표시가 남아 있어 끝나자마자 다시 깨어난다. 설정을 고칠 때까지 쉬어 가며 돈다."""
         def broken():

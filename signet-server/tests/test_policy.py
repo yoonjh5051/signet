@@ -328,6 +328,64 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(self.check({"x": {"build": {"context": dd, "cache_to": ["type=local,dest=/srv/cache"]}}},
                                     {"binds": ["/srv/cache"]}), [])        # 허락한 경로에는 둘 수 있다
 
+    def test_unknown_scheme_in_build(self):
+        """bake 는 cwd:// 를 떼고 호스트 경로로 읽는다. 모르는 주소 꼴은 상대 경로로 보지 않고 거부한다."""
+        dd = self.dd
+        for v in ("cwd:///etc", "cwd://../x", "CWD:///etc", "file:///etc", "data/cwd:///etc"):
+            for b in ({"context": v}, {"context": dd, "additional_contexts": {"a": v}}, {"context": dd, "dockerfile": v}):
+                got = self.check({"x": {"build": b}})
+                self.assertEqual(len(got), 1, (b, got))
+                self.assertIn("쓸 수 없는 주소", got[0])
+        self.assertEqual(len(self.check({"x": {"build": {"context": dd, "dockerfile": "https://a/b"}}})), 1)
+
+    def test_link_inside_writable_folder(self):
+        """쓰기로 물린 폴더 안의 링크는, 지금 어디를 가리키든 그 컨테이너가 / 로 바꿔 놓을 수 있다."""
+        dd = self.dd
+        os.makedirs(f"{dd}/other")
+        os.symlink("../other", f"{dd}/data/link")
+        os.symlink("data/link", f"{dd}/via")
+        os.symlink("loop", f"{dd}/loop")
+        bind = lambda src, ro=False: {"type": "bind", "source": src, "target": "/d", "read_only": ro}      # noqa: E731
+        a, a_ro = {"volumes": [bind(f"{dd}/data")]}, {"volumes": [bind(f"{dd}/data", True)]}
+        for p in ("data/link", "via", "data/link/deep", "other/../data/link"):
+            for svc in ({"volumes": [bind(f"{dd}/{p}", True)]}, {"build": {"context": f"{dd}/{p}"}},
+                        {"env_file": [f"{dd}/{p}"]}):
+                self.assertTrue(any("쓰기로 물고 있는" in x for x in self.check({"a": a, "b": svc})), (p, svc))
+                self.assertEqual(self.check({"a": a_ro, "b": svc}), [], (p, svc))
+        self.assertEqual(self.check({"a": a, "b": {"volumes": [bind(f"{dd}/other")]}}), [])
+        self.assertEqual(self.check({"a": a, "b": a}), [])               # 같은 폴더를 함께 쓰는 것은 된다
+        self.assertTrue(self.check({"a": a, "b": {"volumes": [bind(f"{dd}/loop", True)]}}))
+
+    def test_writable_folder_outside(self):
+        """서버가 허락한 바깥 폴더도 같다."""
+        out = os.path.dirname(self.dd) + "/media"
+        os.makedirs(f"{out}/sub")
+        bind = lambda src: {"type": "bind", "source": src, "target": "/d"}      # noqa: E731
+        allow = {"binds": [out]}
+        self.assertEqual(len(self.check({"a": {"volumes": [bind(out)]}, "b": {"volumes": [bind(f"{out}/sub")]}}, allow)), 1)
+        self.assertEqual(self.check({"a": {"volumes": [bind(out)]}, "b": {"volumes": [bind(out)]}}, allow), [])
+        got = self.check({"b": {"volumes": [bind(f"{out}/sub")]}}, allow,
+                         volumes={"v": {"driver_opts": {"type": "none", "o": "bind", "device": out}}})
+        self.assertEqual(len(got), 1, got)
+
+    def test_running_containers_hold(self):
+        """앞 배포의 컨테이너가 물고 있는 폴더도 본다. 새 설정에서 그 서비스를 빼도 아직 돌고 있다."""
+        cfg = {"services": {"b": {"volumes": [{"type": "bind", "source": f"{self.dd}/data/sub", "target": "/d"}]}}}
+        allow = policy.read_allow({})
+        self.assertEqual(policy.violations(cfg, self.dd, allow), [])
+        got = policy.violations(cfg, self.dd, allow, [("지금 있는 컨테이너 app-a-1", f"{self.dd}/data")])
+        self.assertEqual(len(got), 1)
+        self.assertIn("app-a-1", got[0])
+
+    def test_network_of_another_project(self):
+        """external 을 적지 않아도 compose 는 같은 이름의 남의 네트워크에 붙인다."""
+        svc = {"x": {"networks": {"default": None}}}
+        self.assertEqual(self.check(svc, name="app", networks={"default": {"name": "app_default"}}), [])
+        got = self.check(svc, name="app", networks={"default": {"name": "note_default"}})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(policy.suggest(got)["networks"], ["note_default"])
+        self.assertEqual(self.check(svc, {"networks": ["note_default"]}, name="app", networks={"default": {"name": "note_default"}}), [])
+
     def test_more_host_reach(self):
         cases = {"cgroup_parent": {"cgroup_parent": "/system.slice"},
                  "runtime": {"runtime": "nvidia"},

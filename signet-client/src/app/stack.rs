@@ -354,7 +354,7 @@ impl App {
         let shown = format!("{} · {}", d.name, short_hash(&d.commit));
         let purpose = crate::manage::ApproveFor::Stack { name: d.name.clone(), commit: d.commit.clone() };
         let server = self.server_label();
-        self.open_approve(crate::manage::ApproveJob { purpose, payload, issued, what: "이력 이어 받기".into(), target: shown, server });
+        self.open_approve(crate::manage::ApproveJob { purpose, payload, issued, what: "이력 이어 받기".into(), target: shown, fp: None, server });
     }
 
     /// 이력 이어 받기의 승인 서명이 끝났다. 붙여서 보낸다. 그 승인을 청한 창에서만 쓴다.

@@ -248,6 +248,29 @@ class MergeSignatureTest(unittest.TestCase):
         s = self.sig(top)
         self.assertEqual((s["status"], s["note"]), ("none", f"서명 없는 부모: {up[:7]}"))
 
+    def test_merge_bomb_is_bounded(self):
+        """서명 없는 병합은 GitHub 에 쓸 수 있으면 얼마든지 쌓을 수 있다. 정한 수만큼만 보고 거부한다."""
+        _, f, m = self.two_branches()
+        tree = self.git("merge-tree", "--write-tree", "--no-messages", m, f)
+        level = [self.git("commit-tree", tree, "-p", m, "-p", f, "-m", str(i)) for i in range(32)]
+        n = 0
+        while len(level) > 1:
+            n += 1
+            level = [self.git("commit-tree", tree, "-p", x, "-p", y, "-m", f"{n}") for x, y in zip(level[::2], level[1::2])]
+        self.assertEqual(self.sig(level[0])["status"], "valid")          # 63개: 한도 안
+        for name, v in (("MERGE_COUNT", 10), ("MERGE_SECONDS", -1)):
+            old, calls, run = getattr(verify, name), [], c.run
+            setattr(verify, name, v)
+            c.run = lambda cmd, **k: (calls.append(cmd), run(cmd, **k))[1]
+            try:
+                s = self.sig(level[0])
+            finally:
+                c.run = run
+                setattr(verify, name, old)
+            self.assertNotEqual(s["status"], "valid", name)
+            self.assertLess(len(calls), 90, name)
+        self.assertEqual(self.sig(level[0])["status"], "valid")
+
     def test_unrelated_histories(self):
         """이력이 이어지지 않는 서명된 커밋(다른 저장소의 것 등)을 합친 병합은 다시 계산하지 못해 받지 않는다."""
         self.commit({"a.txt": "1"})

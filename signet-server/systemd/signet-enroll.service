@@ -19,6 +19,8 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ReadWritePaths=/var/lib/signet/state /var/lib/signet/enroll /etc/signet
+# 자기 비밀번호·OTP 를 바꾸는 요청에 창구가 붙인 현재 비밀번호의 쪽지(메모리의 폴더). 읽고 지운다
+ReadWritePaths=-/run/signet-ops
 # root 로 돌지만 파일을 다루는 권한만 남긴다(네트워크·프로세스·커널을 다루는 권한은 뺀다)
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER
 RestrictAddressFamilies=AF_UNIX

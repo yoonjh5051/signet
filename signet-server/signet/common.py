@@ -458,6 +458,10 @@ def watch_failures():
     return f"{MIRROR}/.failures.json"           # 감시(signet 계정)가 쓴다. 믿지 않는 입력이다
 
 
+def watch_done():
+    return f"{MIRROR}/.done.json"               # 감시가 모든 스택을 끝까지 본 마지막 때. 믿지 않는 입력이다
+
+
 def verify_failures():
     return f"{STATE}/.verify-failures.json"     # 검증(root)이 쓴다
 

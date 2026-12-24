@@ -8,16 +8,30 @@ use crate::app::{taken_by, Action, App, EditId, EnrollPhase, ObStep, Onboard, Sc
 use crate::net::StackOp;
 use crate::gfx::{font, glyph, rgb, Align, Btn, Rect, Tone, Ui};
 
+/// 줄인 지문. 서버가 준 값이라 모양을 믿지 않는다: 영문·숫자가 아닌 글자가 섞였으면 자르지 않고 그대로 둔다.
 pub fn short_fp(fp: &str) -> String {
     let body = fp.strip_prefix("SHA256:").unwrap_or(fp);
-    if body.len() > 16 {
+    if body.len() > 16 && body.is_ascii() {
         format!("SHA256:{}…{}", &body[..8], &body[body.len() - 6..])
     } else {
         fp.to_string()
     }
 }
 
+/// 서명 키의 지문 꼴인가: `SHA256:` 과 base64 43자. 서버가 보내는 지문은 늘 이 꼴이다.
+pub fn valid_fp(fp: &str) -> bool {
+    fp.strip_prefix("SHA256:").is_some_and(|b| b.len() == 43 && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/')))
+}
+
+/// 지문 전체를 두 줄로 나눈 것. 한 줄에 다 넣으면 창 폭에 잘려 뒤쪽을 견줄 수 없다.
+pub fn fp_lines(fp: &str) -> (&str, &str) {
+    fp.split_at_checked(29).unwrap_or((fp, ""))
+}
+
 // ───────────────────────── 암호 · 확인 창 ─────────────────────────
+
+/// 승인 창에 지문을 끝까지 보일 때 늘어나는 높이.
+pub const APPROVE_FP_H: f32 = 72.0;
 
 pub fn prompt(ui: &mut Ui, app: &App) {
     let t = ui.t;
@@ -52,7 +66,9 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     let mut y = 160.0;
     if let Some(a) = &p.approve {
         // 무엇을, 무엇에, 어느 서버에 승인하는지. 이 서명은 이 요청 한 번에만 쓰인다.
-        let card = Rect::new(pad, y, inner, 134.0);
+        // 새 키를 승인할 때는 지문을 끝까지 보인다. 서명은 지문에 하고, 이름은 서버가 준 것이라 믿을 수 없다.
+        let more = if a.fp.is_some() { APPROVE_FP_H } else { 0.0 };
+        let card = Rect::new(pad, y, inner, 134.0 + more);
         ui.fill_round(card, 10.0, t.warn_soft);
         let label = |ui: &mut Ui, ly: f32, s: &str| ui.text(Rect::new(card.x + 16.0, ly, 64.0, 18.0), s, font(11.5).semibold(), t.text3);
         let vx = card.x + 84.0;
@@ -61,10 +77,17 @@ pub fn prompt(ui: &mut Ui, app: &App) {
         ui.text(Rect::new(vx, y + 13.0, vw, 20.0), &a.what, font(13.5).semibold(), t.text);
         label(ui, y + 44.0, "대상");
         ui.text(Rect::new(vx, y + 43.0, vw, 20.0), &a.target, font(13.5), t.text);
-        label(ui, y + 74.0, "서버");
-        ui.text(Rect::new(vx, y + 73.0, vw, 20.0), &a.server, font(13.5), t.text);
-        ui.text(Rect::new(card.x + 16.0, y + 104.0, card.w - 32.0, 18.0), "이 승인은 이 요청 한 번에만, 5분 안에 쓰입니다.", font(11.5), t.text2);
-        y += 134.0 + 18.0;
+        if let Some(fp) = &a.fp {
+            label(ui, y + 74.0, "지문");
+            let (head, tail) = fp_lines(fp);
+            ui.text(Rect::new(vx, y + 73.0, vw, 18.0), head, font(12.0).mono(), t.text);
+            ui.text(Rect::new(vx, y + 91.0, vw, 18.0), tail, font(12.0).mono(), t.text);
+            ui.text(Rect::new(card.x + 16.0, y + 116.0, card.w - 32.0, 18.0), "새 PC의 Signet에 보이는 지문과 같을 때만 승인하세요.", font(11.5).semibold(), t.warn);
+        }
+        label(ui, y + 74.0 + more, "서버");
+        ui.text(Rect::new(vx, y + 73.0 + more, vw, 20.0), &a.server, font(13.5), t.text);
+        ui.text(Rect::new(card.x + 16.0, y + 104.0 + more, card.w - 32.0, 18.0), "이 승인은 이 요청 한 번에만, 5분 안에 쓰입니다.", font(11.5), t.text2);
+        y += 134.0 + more + 18.0;
     } else if let Some(job) = &p.job {
         // 어느 저장소의 어떤 커밋인지
         let card = Rect::new(pad, y, inner, 134.0);
@@ -864,5 +887,25 @@ pub fn stack(ui: &mut Ui, app: &App) {
     if close {
         let sw = ui.measure("닫기", font(13.0).semibold()) + 32.0;
         ui.button(Rect::new(right - pw - 10.0 - sw, by, sw, 36.0), "닫기", Btn::Secondary, Action::StackClose, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_forms() {
+        let fp = "SHA256:9ahFiHRfHQFX1afLEISGYA2NcCnuTIa2DsK09SStTtQ";
+        assert!(valid_fp(fp));
+        assert_eq!(short_fp(fp), "SHA256:9ahFiHRf…SStTtQ");
+        let (a, b) = fp_lines(fp);
+        assert_eq!(format!("{a}{b}"), fp); // 한 글자도 빠지지 않는다
+        assert!(a.len() <= 29 && b.len() <= 29);
+        // 서버가 준 이상한 값: 죽지 않고, 승인할 지문으로 받지도 않는다
+        for bad in ["", "SHA256:", "SHA256:가나다라마바사아자차카타파하", "MD5:aa", "SHA256:9ahFiHRfHQFX1afLEISGYA2NcCnuTIa2DsK09SStTt\n"] {
+            assert!(!valid_fp(bad), "{bad}");
+            let _ = (short_fp(bad), fp_lines(bad));
+        }
     }
 }

@@ -595,7 +595,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 
 쓰기는 아래에 따로 적은 것 말고는 `202 {"status": "accepted", "op"}` 로 접수하고 결과는 사건으로 온다(거부는 `admin_rejected`, `detail` 에 사유, `account` 에 요청한 계정). root 부품이 계정·역할을 다시 본다.
 
-- `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`(틀린 시도는 로그인과 같이 세고, 쌓이면 `429 rate_limited`), `400 weak_password`(10자 미만 또는 200자 초과).
+- `POST /manage/password` `{"current", "new"}` — 자기 비밀번호. 역할과 무관하다. `403 invalid_credentials`(틀린 시도는 로그인과 같이 세고, 쌓이면 `429 rate_limited`), `400 weak_password`(10자 미만 또는 200자 초과). root 부품이 현재 비밀번호를 다시 확인한다(0.15.9). `POST /manage/otp` 의 `confirm` 도 같다.
 - `POST /manage/otp` — 자기 OTP 켜기. 역할과 무관하다. `{"op": "begin", "current"}` → `200 {"secret", "uri", "qr"}`(`qr` 은 0/1 문자열의 줄들. 키는 10분 동안 창구의 메모리에만 있다). `{"op": "confirm", "code"}` → `202`. 코드가 틀리면 `400 otp_invalid`. 이미 켠 계정이 새것으로 바꾸는 `begin` 은 OTP 로 로그인한 세션에서만(`403 otp_setup_required`). 켠 뒤에는 다시 로그인해야 OTP 를 확인한 세션이 된다.
 - 아래는 `admin` 만(`403 forbidden`). 서버가 `[ops] remote_admin = false` 면 `404`.
   - `POST /manage/accounts` `{"op": "add"|"role"|"passwd"|"clear_otp"|"remove"|"repos", "name", "password"?, "pw"?, "role"?, "repos"?, "approval"?}`. 자기 계정의 `role`·`remove`·`passwd`·`clear_otp` 는 `400 self`(v0.13, 자기 비밀번호는 `/manage/password`). `repos` 는 `["소유자/저장소", …]` 또는 `null`(전부). 형식 오류는 `400 bad_request`(`op` 없음), `400 invalid_name`(모르는 `op` 이나 이름), `400 invalid_role`, `400 invalid_repo`, `400 weak_password` 다.

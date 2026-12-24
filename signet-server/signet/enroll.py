@@ -533,6 +533,30 @@ def check_approval(req, action, target, only_key=None):
     return who
 
 
+PROOF_DIR = "/run/signet-ops"                  # 창구가 현재 비밀번호의 쪽지를 두는 곳(메모리의 폴더, serve.leave_proof)
+PROOF_RE = re.compile(r"^proof-[0-9a-f]{32}\Z")
+
+
+def check_self(req, rec):
+    """자기 비밀번호·OTP 를 바꾸는 요청: 현재 비밀번호를 여기서 직접 맞춰 본다.
+
+    계정 이름은 창구가 적어 넘긴 값이다. 이름이 같다는 것만 보면, 창구가 뚫렸을 때 관리자의 것을 "자기 것"이라며
+    서명한 승인 없이 바꿀 수 있다. 창구는 해시만 읽을 수 있고 비밀번호는 모른다.
+    """
+    pid = req.get("proof")
+    if not (isinstance(pid, str) and PROOF_RE.match(pid)):
+        raise ValueError("현재 비밀번호를 확인할 수 없는 요청입니다.")
+    path = f"{PROOF_DIR}/{pid}"
+    try:
+        password = c.read_untrusted(path, 2048)
+    except OSError:
+        raise ValueError("현재 비밀번호를 확인할 수 없는 요청입니다.") from None
+    finally:
+        c.discard(path)
+    if not accts.check_password({"me": rec}, "me", password):
+        raise ValueError("현재 비밀번호가 맞지 않습니다.")
+
+
 def reset_target(op, name, pw):
     """account_reset 승인의 대상. passwd 는 새 비밀번호 해시의 앞 16자까지 묶는다(창구가 바꿔 넣지 못하게)."""
     if op == "passwd":
@@ -612,6 +636,7 @@ def manage(req):
     if mine:
         if who not in accts.load():
             raise ValueError(f"{who} 계정이 없습니다.")
+        check_self(req, accts.load()[who])
     else:
         who = authorize(req, "accounts")
     by = f"계정 {who}"
@@ -629,7 +654,7 @@ def manage(req):
                              secret=req.get("secret") if isinstance(req.get("secret"), str) else "x", by=by)
     if op == "clear_otp" and name == who:
         raise ValueError("자기 OTP는 지울 수 없습니다.")
-    # 자기 비밀번호는 창구가 현재 비밀번호를 확인한 요청(/manage/password)이다. root 는 원문을 받지 않아 다시 볼 수 없다.
+    # 자기 비밀번호와 OTP 는 위의 check_self 가 현재 비밀번호를 직접 확인했다.
     # 서명한 승인은 그 일 하나에 묶는다: 비밀번호는 새 해시의 앞 16자까지, OTP 지우기는 그 일만
     if op in ("passwd", "clear_otp") and name != who and (accts.role_of(acc.get(name)) == "admin" or is_approver(name)):
         check_approval(req, "account_reset", reset_target(op, name, req.get("pw")))

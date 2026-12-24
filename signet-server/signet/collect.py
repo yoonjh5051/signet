@@ -233,6 +233,7 @@ def history_blocked(name, dep, tip):
     return out
 
 
+WATCH_SILENT = 1800                     # 감시가 이만큼 한 번도 끝까지 돌지 못하면 알린다(유닛의 시간 한도 900초의 두 배)
 RECEIVE_GRACE = 600                     # 이만큼 이어진 실패만 알린다(한두 번의 끊김은 흔하다)
 
 
@@ -255,6 +256,11 @@ def receive_errors():
         except (TypeError, ValueError):
             return None
     out, now = {}, time.time()
+    # 감시가 도중에 죽으면(메모리 부족, 시간 초과) 실패를 적지 못한다. 끝까지 돈 때가 오래됐는지로 안다.
+    # 막 켠 서버에서는 꺼져 있던 동안이 오래된 것처럼 보이므로 그만큼 기다린다. 표시가 없으면(막 올린 서버) 보지 않는다.
+    last = read(c.watch_done()).get("at")
+    if secs(last) is not None and now - secs(last) > WATCH_SILENT and time.clock_gettime(time.CLOCK_BOOTTIME) > WATCH_SILENT:
+        out["*"] = {"since": last, "reason": "감시 부품이 끝까지 돌지 못하고 있음. 서버에서 journalctl -u signet-watch 를 확인하세요"}
     # 검증의 실패는 감시가 다시 넘길 때(1분마다) 새로 적힌다. 오래된 것은 지나간 일이다(브랜치를 앞의 커밋으로 되돌린 경우)
     for path, live in ((c.watch_failures(), None), (c.verify_failures(), 1800)):
         for name, e in read(path).items():

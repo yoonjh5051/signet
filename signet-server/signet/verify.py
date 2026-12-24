@@ -5,9 +5,11 @@ git 이 직접 알려 준 값만 쓰고, 넘겨받은 json 의 내용은 믿지 
 
 판정을 기록할 뿐이다. 배포는 deploy.py 가 이 판정과 별개로 서명을 다시 확인하고 한다.
 """
+import functools
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 
@@ -96,6 +98,7 @@ def stack_signature(repo, sha, st, base=None, memo=None):
     sig = _signed(repo, sha, st, memo)
     if sig["status"] == "valid" or not accepts_merges(st):
         return dict(sig)
+    memo.pop("budget", None)            # 병합의 수와 시간은 판정 하나마다 센다
     m = merge_signature(repo, sha, st, base, memo)
     if m is None:                       # 병합 커밋이 아니다
         return dict(sig)
@@ -112,6 +115,8 @@ def accepts_merges(st):
 
 
 MERGE_DEPTH = 20                        # 병합이 이어진 이력을 거슬러 볼 깊이
+MERGE_COUNT = 64                        # 한 판정에서 다시 계산해 보는 병합의 수
+MERGE_SECONDS = 300                     # 한 판정에서 병합 확인에 쓰는 시간
 MERGE_TREE_GIT = (2, 38)                # git merge-tree --write-tree
 
 
@@ -122,6 +127,7 @@ def _signed(repo, sha, st, memo):
     return memo[k]
 
 
+@functools.lru_cache(maxsize=1)
 def _git_version():
     rc, out, _ = c.run(["git", "--version"], env=c.GIT_ENV, timeout=10)
     m = re.search(r"(\d+)\.(\d+)", out) if rc == 0 else None
@@ -171,6 +177,14 @@ def merge_signature(repo, sha, st, base, memo, depth=0):
         return None
     if len(parents) > 2:
         return no("부모가 셋 이상인 병합")
+    # 서명 없는 병합은 GitHub 에 쓸 수 있는 누구나 얼마든지 쌓을 수 있다. 수와 시간을 함께 제한하지 않으면
+    # 한 저장소가 검증 부품을 붙잡아 다른 스택까지 멈춘다.
+    n, until = memo.get("budget") or (0, time.monotonic() + MERGE_SECONDS)
+    memo["budget"] = (n + 1, until)
+    if n >= MERGE_COUNT:
+        return no(f"서명 없는 병합이 {MERGE_COUNT}개 넘게 이어짐")
+    if time.monotonic() > until:
+        return no("병합 확인이 너무 오래 걸림")
     signed = []                         # (부모, 그 부모를 믿게 한 서명 판정)
     for p in parents:
         sig = _signed(repo, p, st, memo)
@@ -190,7 +204,11 @@ def merge_signature(repo, sha, st, base, memo, depth=0):
         return no("이미 배포된 내용만 합친 병합")
     if _git_version() < MERGE_TREE_GIT:
         return no("병합 확인에는 git 2.38 이상이 필요")
-    rc, out, _ = git(repo, "merge-tree", "--write-tree", "--no-messages", parents[0], parents[1], timeout=300)
+    try:
+        rc, out, _ = git(repo, "merge-tree", "--write-tree", "--no-messages", parents[0], parents[1],
+                         timeout=max(1, until - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return no("병합 확인이 너무 오래 걸림")
     if rc == 1:
         return no("충돌을 손으로 푼 병합")
     tree = out.split("\n", 1)[0].strip()
@@ -316,6 +334,25 @@ def process(name, st, cfg):
     return None
 
 
+def running_path():
+    return f"{c.STATE}/.verify-running.json"
+
+
+def drop_unfinished(stacks):
+    """앞 실행이 어느 스택을 보다가 죽었으면(시간 초과, 재부팅) 그 스택이 넘겨받은 것을 치운다.
+
+    표시를 그대로 두면 이 부품이 다시 깨어나 같은 것부터 보다가 또 죽고, 뒤의 스택은 끝내 확인되지 않는다.
+    감시가 1분 안에 다시 넘기므로 그 스택을 잃지는 않는다.
+    """
+    name = (c.read_json(running_path(), {}) or {}).get("stack")
+    if name in stacks:
+        c.discard(f"{c.PENDING}/{name}.json")
+        c.discard(f"{c.PENDING}/{name}.bundle")
+        c.note_failure(c.verify_failures(), name, "앞선 검증이 끝나지 못함(시간 초과나 재시작)", stacks)
+        print(f"[{name}] 앞선 검증이 끝나지 못해 다음으로 미룸", file=sys.stderr)
+    c.discard(running_path())
+
+
 def main():
     try:
         cfg = c.load_config()
@@ -324,11 +361,13 @@ def main():
         raise
     rc_all = 0
     with c.Lock("verify"):
+        drop_unfinished(cfg["stacks"])
         for name, st in cfg["stacks"].items():
             marker = f"{c.PENDING}/{name}.json"
             if not os.path.lexists(marker):
                 continue
             err = None
+            c.write_json(running_path(), {"stack": name, "at": c.now()}, 0o600)
             try:
                 err = process(name, st, cfg)
             except Exception as e:  # 한 스택의 실패가 다른 스택을 막지 않게
@@ -340,6 +379,7 @@ def main():
             # 성공·실패와 무관하게 넘겨받은 것은 치운다(같은 것으로 계속 깨어나지 않게)
             c.discard(marker)
             c.discard(f"{c.PENDING}/{name}.bundle")
+            c.discard(running_path())
         # 감시가 받는 사이에 제외한 스택의 표시. 두면 이 부품이 끝없이 다시 깨어나 다른 스택까지 막는다
         for fn in os.listdir(c.PENDING) if os.path.isdir(c.PENDING) else []:
             if fn.endswith(".json") and fn[:-5] not in cfg["stacks"]:
