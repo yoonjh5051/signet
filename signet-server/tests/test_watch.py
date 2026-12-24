@@ -118,7 +118,42 @@ class WatchTest(unittest.TestCase):
         seen.clear()
         self.watch()
         self.watch()
-        self.assertEqual(seen, ["prod", "dev", "dev", "prod"])          # 끝까지 돌면 처음부터 본다
+        # 같은 스택에서 두 번 잇달아 끊겼으면 다음에는 그 스택을 맨 먼저 본다. 끝까지 돌면 처음부터 본다
+        self.assertEqual(seen, ["dev", "prod", "dev", "prod"])
+
+    def test_stack_that_is_always_cut_gets_a_turn(self):
+        """앞의 스택들이 시간을 다 써서 끊기는 맨 뒤의 스택도 차례가 온다. 멈춘 스택 하나가 다른 스택을 내내 막지도 못한다."""
+        names = ["a", "b", "c"]
+        self.assertEqual(watch.in_turn(names, (None, 0)), ["a", "b", "c"])
+        self.assertEqual(watch.in_turn(names, ("c", 1)), ["a", "b", "c"])       # 처음 끊기면 그 스택이 맨 뒤
+        self.assertEqual(watch.in_turn(names, ("c", 2)), ["c", "a", "b"])       # 또 끊기면 이번에는 맨 먼저
+        self.assertEqual(watch.in_turn(names, ("c", 3)), ["a", "b", "c"])       # 맨 먼저 보고도 끊기면 다시 맨 뒤(멈춘 스택)
+        self.assertEqual(watch.in_turn(names, ("b", 1)), ["c", "a", "b"])
+        self.assertEqual(watch.in_turn(names, ("b", 2)), ["b", "c", "a"])
+        self.assertEqual(watch.in_turn(names, ("gone", 2)), ["a", "b", "c"])
+        # 끊긴 횟수는 감시가 스택을 보기 시작할 때 적는다
+        self.cfg["stacks"]["last"] = {"repo": "me/app", "branch": "main"}
+        orig, seen = watch.check, []
+        self.addCleanup(setattr, watch, "check", orig)
+
+        def cut(name, *a):
+            seen.append(name)
+            if name == "last" and len(seen) < 8:
+                raise SystemExit("시간 초과")
+        watch.check = cut
+        for _ in range(2):
+            with self.assertRaises(SystemExit):
+                self.watch()
+        self.assertEqual((seen, c.read_json(c.watch_at(), {})), (["dev", "prod", "last"] * 2, {"stack": "last", "times": 2}))
+        with self.assertRaises(SystemExit):
+            self.watch()
+        self.assertEqual(seen[6:], ["last"])
+        self.assertEqual(c.read_json(c.watch_at(), {}), {"stack": "last", "times": 3})
+        self.watch()
+        self.assertEqual(seen[7:], ["dev", "prod", "last"])
+        for junk in ([], {"stack": 3}, {"stack": "dev", "times": True}, {"stack": "dev", "times": -1}):
+            c.write_json(c.watch_at(), junk)
+            self.assertEqual(watch.last_cut(), (None, 0) if not isinstance(junk, dict) or junk.get("stack") != "dev" else ("dev", 1))
 
     def test_failed_write_leaves_no_piece(self):
         with self.assertRaises(TypeError):

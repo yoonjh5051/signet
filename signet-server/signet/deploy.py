@@ -45,6 +45,7 @@ SCRIPTS = f"{c.ETC}/deploy"
 TEMPLATES = "/usr/local/lib/signet/templates"   # 원격으로 추가한 스택이 고르는 정해진 절차
 HOME = f"{c.VAR}/deploy-home"
 STEP_MARK = "::step:: "
+MAX_STEPS = 60                              # 배포 한 번의 기록에 남기는 단계 수
 PROTECT = (".env",) + project.OVERRIDES     # 서버에만 있는 파일. 저장소가 덮어쓰지 못한다
 CI_WAIT_MIN = 60        # CI 가 끝나기를 기다리는 한도
 CI_NONE_MIN = 15        # CI 가 아예 돌지 않는 커밋(예: 모바일만 바뀜)으로 보는 시점
@@ -517,8 +518,9 @@ DEFAULT_FILES = ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-co
 DEFAULT_OVERRIDES = ("compose.override.yml", "compose.override.yaml", "docker-compose.override.yml", "docker-compose.override.yaml")
 
 
-def compose_files(dd, dotenv=b""):
+def compose_files(dd, dotenv=b"", named=False):
     """compose 에 -f 로 넘길 파일들: .env(원문)의 COMPOSE_FILE, 없으면 compose 가 고르는 기본 파일과 override. 읽지 못하면 ValueError.
+    named 가 참이면 COMPOSE_FILE 에 적은 것만 돌려준다(적지 않았으면 빈 목록).
 
     고르는 일을 compose 에 맡기지 않고 여기서 정한 것을 그대로 넘긴다. .env 를 읽는 방법이 compose 와 조금이라도
     다르면(BOM, 여러 줄 값, 이스케이프) 검사한 파일과 다른 파일이 합쳐진다.
@@ -531,11 +533,19 @@ def compose_files(dd, dotenv=b""):
         raise ValueError(".env 의 COMPOSE_FILE 에 변수를 쓸 수 없음")
     out = [p.strip() if p.strip().startswith("/") else f"{dd}/{p.strip()}"
            for p in val.get("COMPOSE_FILE", "").split(val.get("COMPOSE_PATH_SEPARATOR") or ":") if p.strip()]
-    if out:
+    if out or named:
         return out
     there = [[f"{dd}/{fn}" for fn in names if os.path.exists(f"{dd}/{fn}")] for names in (DEFAULT_FILES, DEFAULT_OVERRIDES)]
     # 하나도 없으면 없는 이름을 넘겨 오류가 나게 한다. 넘기지 않으면 compose 가 상위 폴더에서 찾는다
     return (there[0][:1] or [f"{dd}/{DEFAULT_FILES[0]}"]) + there[1][:1]
+
+
+def named_files(dd):
+    """.env 의 COMPOSE_FILE 이 가리키는 파일들. 적지 않았거나 .env 를 읽지 못하면 빈 목록(읽지 못한 것은 compose_config 가 알린다)."""
+    try:
+        return compose_files(dd, read_dotenv(dd), named=True)
+    except ValueError:
+        return []
 
 
 def compose_parse(text):
@@ -895,7 +905,13 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
     cur = {"name": "시작", "t": time.time()}
     try:
         for line in p.stdout:
-            if line.startswith(STEP_MARK):
+            if line.startswith(STEP_MARK) and len(steps) >= MAX_STEPS:
+                # 훅의 출력(컨테이너 안에서 나온 글)도 이 줄을 낼 수 있다. 끝없이 받으면 배포 기록이 그만큼 커진다
+                if not cur.get("full"):
+                    cur["full"] = True
+                    log.w(f"단계가 {MAX_STEPS}개를 넘어 더 나누지 않음")
+                log.w(line)
+            elif line.startswith(STEP_MARK):
                 if cur["name"] != "시작":
                     steps.append({"name": cur["name"],
                                   "seconds": round(time.time() - cur["t"]), "ok": True})
@@ -1113,9 +1129,11 @@ def perm_problem(st):
         if shell not in ("nologin", "false"):
             return (f"배포 폴더의 주인({who})이 로그인할 수 있는 계정임. 로그인할 수 없는 전용 계정이나 root 로 "
                     "바꾸거나, 그 계정을 믿는다면 스택에 trust_deploy_owner = true")
-    for fn in PROTECT + project.COMPOSE_FILES:
+    # .env 의 COMPOSE_FILE 이 가리키는 파일도 compose 가 읽는다. 기본 이름이 아니어도 똑같이 본다
+    more = [p[len(dd) + 1:] if p.startswith(dd + "/") else p for p in named_files(dd)]
+    for fn in PROTECT + project.COMPOSE_FILES + tuple(more):
         try:
-            sf = os.lstat(f"{dd}/{fn}")
+            sf = os.lstat(fn if fn.startswith("/") else f"{dd}/{fn}")
         except OSError:
             continue
         import stat as _s

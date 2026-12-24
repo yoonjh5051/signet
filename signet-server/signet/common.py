@@ -1,5 +1,6 @@
 """signet-server 공통 모듈. 표준 라이브러리만 쓴다."""
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -753,6 +754,17 @@ def emit(etype, severity, title, detail="", **extra):
         os.chmod(tmp, 0o640)
         os.replace(tmp, EVENTS)
     return ev
+
+
+def is_address(v):
+    """사건의 ip 값이 실제 주소인가. 서버에서 한 일은 "local" 로 적는데, 이것은 주소가 아니다."""
+    if not isinstance(v, str):          # 숫자도 주소로 읽힌다(5 → 0.0.0.5). 글자로 적은 것만 본다
+        return False
+    try:
+        ipaddress.ip_address(v)
+    except ValueError:
+        return False
+    return True
 
 
 def read_untrusted(path, limit=1 << 20):

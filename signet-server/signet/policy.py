@@ -32,6 +32,8 @@
     external_links, build.network = host
   배포 폴더 밖의 빌드 컨텍스트·Dockerfile   (허락하지 않는다)
   경로처럼 적은 볼륨·네트워크 이름           (허락하지 않는다. docker 가 호스트 경로로 읽는다)
+  사설 대역이 아닌 네트워크 대역(ipam)       (허락하지 않는다. 호스트가 그 주소로 보내는 것이 컨테이너로 간다)
+  호스트 포트를 적지 않고 모든 주소에 여는 포트  ports = ["*"]   (docker 가 고른 포트라 번호로 허락할 수 없다)
   provider 서비스(호스트에서 프로그램 실행) (허락하지 않는다)
   모르는 항목, 모르는 볼륨·네트워크 드라이버  (허락하지 않는다. signet 이 검사할 줄 알게 된 뒤에 쓴다)
 
@@ -46,6 +48,7 @@ Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않�
 import ipaddress
 import os
 import re
+import stat
 
 HOST_KEYS = ("network_mode", "pid", "ipc", "userns_mode", "cgroup", "uts")
 
@@ -81,6 +84,9 @@ TOP_KEYS = frozenset(("name", "services", "networks", "volumes", "secrets", "con
 NETWORK_KEYS = frozenset(("name", "driver", "driver_opts", "external", "internal", "attachable", "ipam", "labels",
                           "enable_ipv4", "enable_ipv6"))
 NETWORK_DRIVERS = (None, "", "bridge", "overlay", "none", "null")       # host 는 따로 본다
+IPAM_KEYS = frozenset(("driver", "config"))
+IPAM_CONFIG_KEYS = frozenset(("subnet", "ip_range", "gateway", "aux_addresses"))
+PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
 NETWORK_OPTS = frozenset(("com.docker.network.driver.mtu", "com.docker.network.bridge.enable_icc"))
 VOLUME_KEYS = frozenset(("name", "driver", "driver_opts", "external", "labels"))
 FILE_KEYS = frozenset(("name", "file", "environment", "content", "external", "labels"))     # secrets·configs
@@ -261,6 +267,31 @@ def _may_read(text):
     return any(w in text for w in READS + ("\\", "!")) or re.search(r"(?m)^\ufeff?%", text) is not None
 
 
+def _read_plain(path, limit):
+    """보통 파일만 limit 바이트까지 읽는다. FIFO·장치 파일은 열다가 멈추지 않고 OSError 로 알린다.
+
+    배포 폴더를 쓰기로 물린 컨테이너가 compose 파일 자리에 FIFO 를 만들어 둘 수 있다. 그냥 열면 쓰는 쪽이
+    붙을 때까지 기다리는데, 이 검사는 배포 잠금을 쥐고 돌아서 모든 스택의 배포가 같이 멈춘다.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"보통 파일이 아님: {path}")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read(limit)
+    finally:
+        os.close(fd)
+
+
+def _plain(path):
+    """compose 가 열어도 멈추지 않는 것인가: 없거나 보통 파일이거나 폴더(compose 가 오류로 알린다)."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return True
+    return stat.S_ISREG(mode) or stat.S_ISDIR(mode)
+
+
 def outside_reads(deploy_dir, files, binds, parse):
     """compose 가 설정을 합치면서 읽을 파일 가운데 배포 폴더 밖의 것. 반환: 막을 것의 문구들.
 
@@ -287,8 +318,7 @@ def outside_reads(deploy_dir, files, binds, parse):
             out.append(f"{shown}: 배포 폴더 밖의 파일을 가리킴 — 허락하려면 allow.binds")
             continue
         try:
-            with open(path, "rb") as f:
-                raw = f.read((1 << 20) + 1)
+            raw = _read_plain(path, (1 << 20) + 1)
             text = raw.decode("utf-8")
         except FileNotFoundError:
             continue                                 # compose 가 없다고 알린다
@@ -318,8 +348,11 @@ def outside_reads(deploy_dir, files, binds, parse):
                 full = p if p.startswith("/") else f"{at}/{p}"
                 norm = os.path.normpath(full)        # compose 는 .. 을 글자로 풀고, 커널은 링크를 따라가며 푼다
                 if _inside(full, roots) and _inside(norm, roots):
-                    return norm
-                why = f"배포 폴더 밖의 파일 {p} 를 읽음 — 허락하려면 allow.binds"
+                    if _plain(norm):
+                        return norm
+                    why = f"{p} 는 보통 파일이 아님 (FIFO·장치 파일은 읽다가 멈춘다)"
+                else:
+                    why = f"배포 폴더 밖의 파일 {p} 를 읽음 — 허락하려면 allow.binds"
             out.append(f"{shown}: {what} — {why}")
             return None
 
@@ -401,8 +434,13 @@ def violations(cfg, deploy_dir, allow, held=()):
                 out.append(f"{name}: ports 형식 오류")
                 continue
             if not _private_ip(p.get("host_ip")):
-                pub = str(p.get("published") or p.get("target") or "?")
-                if pub not in allow["ports"] and "*" not in allow["ports"]:
+                pub = "?" if _empty(p.get("published")) or str(p["published"]) == "0" else str(p["published"])     # 0 도 "아무 포트"다
+                if pub == "?":
+                    # 호스트 포트를 적지 않으면 docker 가 빈 포트를 골라 연다. 허락한 번호(allow.ports)와 견줄 것이 없다
+                    if "*" not in allow["ports"]:
+                        out.append(f"{name}: 포트 * 를 모든 주소에 연다 — 호스트 포트를 적지 않은 {p.get('target')} 은 docker 가 고른 "
+                                   f"포트로 열린다. 포트와 주소를 정하거나(127.0.0.1:8080:{p.get('target')}) 허락하려면 allow.ports 에 \"*\"")
+                elif pub not in allow["ports"] and "*" not in allow["ports"]:
                     out.append(f"{name}: 포트 {pub} 를 모든 주소에 연다 — 주소를 정하거나(127.0.0.1:{pub}:…) 허락하려면 allow.ports")
         # 호스트가 메모리에 몰릴 때 호스트 프로세스(sshd 등)보다 오래 살아남게 하는 설정
         if (isinstance(svc.get("oom_score_adj"), int) and svc["oom_score_adj"] < 0 or svc.get("oom_kill_disable")) \
@@ -522,6 +560,8 @@ def violations(cfg, deploy_dir, allow, held=()):
                 used.append((name, "빌드 dockerfile", p))
                 if not _inside(p, [dd]):
                     out.append(f"{name}: 빌드 dockerfile 이 배포 폴더 밖 ({p})")
+            elif isinstance(df, str) and df.startswith("/"):       # 원격 context 에 호스트의 파일을 Dockerfile 로 준다
+                out.append(f"{name}: 빌드 dockerfile 이 배포 폴더 밖 ({df[:120]}) — 원격 context 에는 그 안의 Dockerfile 만 쓴다")
             for key in ("cache_from", "cache_to"):
                 for entry in b.get(key) or []:
                     at = _cache_attrs(entry)
@@ -554,6 +594,7 @@ def violations(cfg, deploy_dir, allow, held=()):
         if not _docker_name(net.get("name") or nname):      # "container:이름" 이면 남의 컨테이너에 붙는다
             out.append(f"networks.{nname}: 이름 {net.get('name') or nname} 을 쓸 수 없음 (영문·숫자·_.- 만)")
         out += _unknown(f"networks.{nname}", net, NETWORK_KEYS)
+        out += _ipam(nname, net.get("ipam"))
         if net.get("driver") not in NETWORK_DRIVERS + ("host",):
             out.append(f"networks.{nname}: driver {net.get('driver')} — 서버에서 직접 만든 네트워크를 external 로 쓸 것")
         opts = net.get("driver_opts")
@@ -590,6 +631,39 @@ def violations(cfg, deploy_dir, allow, held=()):
         for svc, what, p in used:
             if _passes(p, top):
                 out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 물고 있는 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
+    return out
+
+
+def _ipam(nname, ipam):
+    """네트워크의 주소 대역. 사설 대역만 받는다. 반환: 막을 것의 문구들.
+
+    docker 는 대역을 적은 네트워크를 만들면서 호스트에 그 대역으로 가는 길을 놓는다. 공인 주소 대역을 적으면
+    호스트와 다른 컨테이너가 그 주소(이름 풀이 서버 등)로 보내는 것이 이 네트워크의 컨테이너로 간다.
+    """
+    if _empty(ipam):
+        return []
+    where = f"networks.{nname}: ipam"
+    if not isinstance(ipam, dict):
+        return [f"{where} 형식 오류"]
+    out = _unknown(where, ipam, IPAM_KEYS)
+    if ipam.get("driver") not in (None, "", "default"):
+        out.append(f"{where} driver {ipam.get('driver')} — 서버에서 직접 만든 네트워크를 external 로 쓸 것")
+    conf = ipam.get("config")
+    for item in conf if isinstance(conf, list) else [] if _empty(conf) else [None]:
+        if not isinstance(item, dict):
+            out.append(f"{where} 형식 오류")
+            continue
+        out += _unknown(where, item, IPAM_CONFIG_KEYS)
+        if _empty(item):
+            continue
+        try:
+            net = ipaddress.ip_network(str(item.get("subnet")).strip(), strict=False)
+        except ValueError:
+            out.append(f"{where} 의 subnet 을 읽을 수 없음 ({str(item.get('subnet'))[:60]})")
+            continue
+        if not any(net.version == p.version and net.subnet_of(p) for p in PRIVATE_NETS):
+            out.append(f"{where} 의 subnet {net} 은 사설 대역이 아님 (호스트가 그 주소로 보내는 것이 이 네트워크로 온다) — "
+                       "사설 대역을 쓰거나, 서버에서 직접 만든 네트워크를 external 로 쓸 것")
     return out
 
 

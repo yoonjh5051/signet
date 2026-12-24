@@ -281,12 +281,20 @@ def approval_of(b):
 
 def drop(obj):
     """요청을 root 부품이 읽는 곳에 내려놓는다. 점으로 시작하는 이름에 다 쓴 뒤 옮긴다."""
+    try:                # 파일을 만들기 전에 바꾼다. 적지 못할 글자(짝 없는 대리 문자)에 빈 파일을 남기지 않는다
+        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise OSError(f"요청을 적을 수 없음: {e.reason}") from None
     rid = f"{int(time.time() * 1000)}-{secrets.token_hex(6)}"
     tmp = f"{ENROLL}/.{rid}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    os.rename(tmp, f"{ENROLL}/{rid}.json")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.rename(tmp, f"{ENROLL}/{rid}.json")
+    except BaseException:
+        c.discard(tmp)
+        raise
 
 
 # 현재 비밀번호를 root 부품에 보이는 자리. systemd 가 준 실행 폴더(/run, 메모리에만 있다)다. main 이 정한다.
@@ -314,6 +322,16 @@ def sweep():
         try:
             if fn.startswith("proof-") and now - os.stat(f"{d}/{fn}").st_mtime > 120:
                 os.unlink(f"{d}/{fn}")
+        except OSError:
+            pass
+    try:                # 쓰다가 죽어 남은 요청 파일. root 부품은 점으로 시작하는 이름을 읽지 않아서 그대로 쌓인다
+        names = os.listdir(ENROLL)
+    except OSError:
+        names = []
+    for fn in names:
+        try:
+            if fn.startswith(".") and fn.endswith(".tmp") and now - os.lstat(f"{ENROLL}/{fn}").st_mtime > 120:
+                os.unlink(f"{ENROLL}/{fn}")
         except OSError:
             pass
 
@@ -613,9 +631,20 @@ class H(BaseHTTPRequestHandler):
             return None
         try:
             obj = json.loads(self.rfile.read(n).decode("utf-8"))
-        except (ValueError, OSError):
+            # "\ud800" 처럼 짝 없는 대리 문자는 읽히기는 해도 파일이나 응답에 적지 못한다. 여기서 거른다
+            json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        except (ValueError, OSError, RecursionError):       # 너무 깊게 겹친 JSON 은 RecursionError
             return None
         return obj if isinstance(obj, dict) else None
+
+    def route(self):
+        """요청 줄의 경로. 읽을 수 없는 주소(http://[/ 등)면 404 를 보내고 None."""
+        try:
+            return urlsplit(self.path)
+        except ValueError:
+            self.close_connection = True
+            self.send(404, {"error": "not_found"})
+            return None
 
     @staticmethod
     def device_mac(name, rec, exp):
@@ -761,7 +790,9 @@ class H(BaseHTTPRequestHandler):
                 _sessions[k] = hit[:3] + ((cred_stamp(rec), cred_stamp({**rec, **new})),)
 
     def do_POST(self):
-        u = urlsplit(self.path)
+        u = self.route()
+        if u is None:
+            return
         path = u.path[len(PREFIX):] if u.path.startswith(PREFIX + "/") else ""
         acc = accounts.load()
         if not acc or path not in c.OPS_POST or (path.startswith("/web/") and not WEB["on"]):
@@ -787,7 +818,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad_request"})
             # 웹 화면이 보내는 것은 로그인과 로그아웃뿐이다. 요청은 전부 앱에서 한다.
             name = b.get("username") if isinstance(b.get("username"), str) else ""
-            got = self.login(acc, b, trusted=self.device_ok(name, acc))
+            known = self.device_ok(name, acc)
+            got = self.login(acc, b, trusted=known)
             if not got:
                 return
             # OTP 필수인 서버에서도 로그인은 받는다. OTP 를 켜기 전에는 계정 화면만 열린다(아래 SETUP_*).
@@ -805,8 +837,9 @@ class H(BaseHTTPRequestHandler):
                 web_store_save()
             # 세션 값은 쿠키로만 준다(스크립트가 읽지 못한다). 본문에는 싣지 않는다.
             self.extra_headers = [("Set-Cookie", self.cookie(token, WEB["ttl"]))]
-            # "이 브라우저에서 OTP 요구 안 함": OTP 코드를 넣어 로그인했을 때만 30일짜리 표를 준다
-            if b.get("remember") is True and got[1] and isinstance(b.get("otp"), str) and b.get("otp"):
+            # "이 브라우저에서 OTP 요구 안 함": OTP 코드를 넣어 로그인했을 때만 30일짜리 표를 준다.
+            # 이미 표가 있어 OTP 를 묻지 않은 로그인에는 새로 주지 않는다. 주면 표 하나로 기한을 끝없이 늘린다.
+            if b.get("remember") is True and got[1] and not known:
                 dev = self.device_cookie(got[0], acc)
                 if dev:
                     self.extra_headers.append(("Set-Cookie", dev))
@@ -979,7 +1012,8 @@ class H(BaseHTTPRequestHandler):
                   "/stacks/pause": "stack_pause", "/stacks/resume": "stack_resume",
                   "/stacks/rollback": "stack_rollback", "/stacks/accept-history": "history_accept",
                   "/deploys/approve": "deploy_approve"}[path]
-        if not STACK_RE.match(text("name")):
+        # 새로 만드는 이름은 좁게 받는다. 이미 있는 스택은 서버에서 손으로 적은 이름(대문자, 밑줄, 점)일 수 있다
+        if not (STACK_RE if action == "stack_add" else c.NAME_RE).match(text("name")):
             return self.send(400, {"error": "invalid_name"})
         req = {"action": action, "name": text("name"), "ip": ip, "otp": who[1], "account": who[0], "at": at}
         if action == "stack_add":
@@ -1159,7 +1193,9 @@ class H(BaseHTTPRequestHandler):
         return self.send(202, {"status": "accepted", "op": req["op"]})
 
     def do_GET(self):
-        u = urlsplit(self.path)
+        u = self.route()
+        if u is None:
+            return
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == UI and WEB["on"]:
             self.send_response(308)
@@ -1311,7 +1347,7 @@ class H(BaseHTTPRequestHandler):
                     continue
                 addr_ = e.get("ip")
                 e = {k: v for k, v in e.items() if k != "ip"}
-                if isinstance(addr_, str) and len(addr_) >= 3 and isinstance(e.get("detail"), str):
+                if c.is_address(addr_) and isinstance(e.get("detail"), str):       # "local" 은 주소가 아니다
                     e["detail"] = e["detail"].replace(f"{addr_}에서 ", "").replace(addr_, "-")
                 if e.get("type") == "deploy_approval_pending":
                     if who_ok is None:

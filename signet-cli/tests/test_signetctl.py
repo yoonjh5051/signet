@@ -427,6 +427,23 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("\x07", out)
         self.assertNotIn("\r", out)
         self.assertIn("12:00:00 ok\n", out)
+        # 표 밖에 따로 찍는 값(결과, 커밋, 걸린 시간, 컨테이너 수)도 거른다
+        self.state["detail"].update(result="\x1b[2Jok", commit="\x1b[31mabc", steps=[{"name": "빌드", "ok": True, "seconds": "\x1b[1m3"}])
+        self.state["status"]["containers"] = {"total": 2, "running": "\x1b[5m2", "unhealthy": []}
+        for argv in (("deploy", self.state["detail"]["id"]), ("status",)):
+            _, out, _ = self.run_cli(*argv)
+            self.assertNotIn("\x1b", out, argv)
+
+    def test_json_output_keeps_the_terminal_safe(self):
+        """--json 은 서버의 응답을 그대로 내되, 터미널을 움직이거나 보이는 글을 바꾸는 글자는 \\u 표기로 낸다. 읽으면 같은 값이다."""
+        self.enrolled()
+        name = "a\x9b31mb\u202ec\x7fd\U000e0041e 가\n나"
+        self.state["status"]["server_name"] = name
+        _, out, _ = self.run_cli("status", "--json")
+        self.assertEqual(json.loads(out), self.state["status"])
+        for ch in ("\x9b", "\u202e", "\x7f", "\U000e0041"):
+            self.assertNotIn(ch, out)
+        self.assertIn("\\u009b31mb\\u202ec\\u007fd\\udb40\\udc41e 가\\n나", out)
 
     # ── 주소 ──
     def test_only_https_except_this_pc(self):

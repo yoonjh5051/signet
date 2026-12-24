@@ -60,7 +60,7 @@ def build(ev, s):
     if s["format"] != "json":            # 사람이 읽는 형식에는 요청한 주소와 키 지문을 싣지 않는다(json 에만)
         for k, alt in (("ip", "어떤 주소"), ("fingerprint", "그 키")):
             v = ev.get(k)
-            if isinstance(v, str) and len(v) >= 3:
+            if isinstance(v, str) and len(v) >= 3 and (k != "ip" or c.is_address(v)):      # "local" 은 주소가 아니다
                 detail = detail.replace(f"{v}에서", f"{alt}에서").replace(f"지문은 {v}입니다.", "").replace(v, alt)
     if s["format"] == "slack":           # <url|글>, <!channel> 같은 표기를 글자로 보낸다
         title, detail = (x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") for x in (title, detail))

@@ -84,11 +84,15 @@ fn call_tray(req: &Request) -> std::io::Result<Response> {
 }
 
 /// 셸을 통해 띄운다 — git 이 준 표준 입출력 핸들을 트레이 앱이 물려받지 않게 하기 위해서다.
+/// 작업 폴더는 앱이 있는 폴더로 준다. 주지 않으면 지금 폴더(커밋하던 저장소)를 물려받아, 앱이 떠 있는 동안
+/// 그 저장소 폴더를 지우거나 옮길 수 없다.
 fn start_tray() {
     let exe = wide(&paths::tray_exe().to_string_lossy());
     let arg = wide("--background");
+    let dir = paths::exe_dir().map(|d| wide(&d.to_string_lossy()));
+    let dir = dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
     unsafe {
-        ShellExecuteW(None, windows::core::w!("open"), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), PCWSTR::null(), SW_SHOWNORMAL);
+        ShellExecuteW(None, windows::core::w!("open"), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), dir, SW_SHOWNORMAL);
     }
 }
 

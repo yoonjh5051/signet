@@ -313,13 +313,16 @@ def with_login(send, user=None):
 
 
 # ── 보여 주기 ────────────────────────────────────────────────────
+UNSAFE = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")       # 터미널을 움직이거나 보이는 글을 바꾸는 글자의 분류
+
+
 def clean(text, keep_newlines=False):
     """서버에서 온 글자를 터미널에 그대로 내지 않는다. 제어 문자(색·커서 이동 포함)는 ? 로 바꾼다."""
     out = []
     for ch in str(text):
         if ch == "\n" and keep_newlines or ch == "\t":
             out.append(ch)
-        elif unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"):
+        elif unicodedata.category(ch) in UNSAFE:
             out.append("?")
         else:
             out.append(ch)
@@ -356,7 +359,7 @@ def age(iso):
 
 
 def short(sha):
-    return sha[:7] if isinstance(sha, str) and sha else "-"
+    return clean(sha[:7]) if isinstance(sha, str) and sha else "-"
 
 
 def dump(obj):
@@ -365,7 +368,17 @@ def dump(obj):
         text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
     except UnicodeEncodeError:          # 파이프로 받는 옛 코드 페이지: 글자를 잃지 않게 \\u 표기로 낸다
         text = json.dumps(obj, indent=2)
-    print(text)
+    # json 은 0x20 아래의 제어 문자만 \\u 로 적는다. 터미널을 움직이는 나머지(0x80–0x9f, 글 방향을 바꾸는 글자 등)도
+    # \\u 표기로 낸다. 이런 글자는 문자열 안에만 있으므로 읽는 쪽에는 같은 JSON 이다.
+    print("".join(ch if ch == "\n" or unicodedata.category(ch) not in UNSAFE else _escaped(ch) for ch in text))
+
+
+def _escaped(ch):
+    n = ord(ch)
+    if n > 0xFFFF:
+        n -= 0x10000
+        return f"\\u{0xD800 + (n >> 10):04x}\\u{0xDC00 + (n & 0x3FF):04x}"
+    return f"\\u{n:04x}"
 
 
 def signature_text(sig):
@@ -418,7 +431,7 @@ def cmd_status(a):
     box = st.get("containers") or {}
     if isinstance(box.get("total"), int):
         bad = ", ".join(clean(x) for x in box.get("unhealthy") or [] if isinstance(x, str))
-        notes.append(f"컨테이너 {box.get('running')}/{box['total']}" + (f" · 비정상: {bad}" if bad else ""))
+        notes.append(f"컨테이너 {clean(box.get('running'))}/{box['total']}" + (f" · 비정상: {bad}" if bad else ""))
     gh = st.get("github")
     if isinstance(gh, dict) and gh.get("token") not in (None, "ok"):
         notes.append("GitHub 토큰이 거부됐습니다. CI 를 확인하지 못합니다.")
@@ -464,13 +477,13 @@ def cmd_deploy(a):
     if a.json:
         return dump(d)
     res = RESULT.get(d.get("result"), d.get("result") or "?")
-    print(f"{clean(d.get('stack'))} · {res} · {short(d.get('commit'))} {clean(d.get('subject') or '')}")
+    print(f"{clean(d.get('stack'))} · {clean(res)} · {short(d.get('commit'))} {clean(d.get('subject') or '')}")
     print(f"시작 {when(d.get('started_at'))} · 끝 {when(d.get('finished_at'))} · 서명자 {clean(d.get('signer') or '-')}")
     if d.get("reason"):
         print(f"사유: {clean(d['reason'])}")
     for s in d.get("steps") or []:
         if isinstance(s, dict):
-            print(f"  {mark(s.get('ok'))} {clean(s.get('name'))} ({s.get('seconds')}초)")
+            print(f"  {mark(s.get('ok'))} {clean(s.get('name'))} ({clean(s.get('seconds'))}초)")
     if isinstance(d.get("log"), str) and d["log"]:
         print()
         print(clean(d["log"], keep_newlines=True).rstrip("\n"))

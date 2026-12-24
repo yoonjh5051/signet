@@ -167,6 +167,27 @@ class PolicyTest(unittest.TestCase):
         # 배포 폴더 안의 상위 폴더로 가는 것은 막지 않는다
         self.assertEqual(self.reads({**plain, "sub/m.yaml": {"include": ["../c.yaml"]}}, start=("sub/m.yaml",)), [])
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO 를 만들 수 있어야 한다")
+    def test_fifo_does_not_stop_the_check(self):
+        """compose 파일 자리에 FIFO 가 있어도 검사가 멈추지 않는다. 멈추면 배포 잠금을 쥔 채라 모든 스택이 같이 멈춘다."""
+        import threading
+        os.mkfifo(f"{self.dd}/p.yaml")
+        cases = (({"compose.yaml": {"include": ["p.yaml"]}}, ("compose.yaml",)),
+                 ({"compose.yaml": {"include": [{"path": "c.yaml", "env_file": "p.yaml"}]}, "c.yaml": {"services": {}}}, ("compose.yaml",)),
+                 ({"compose.yaml": {"services": {"w": {"extends": {"file": "p.yaml", "service": "w"}}}}}, ("compose.yaml",)),
+                 ({"compose.yaml": {"services": {"w": {"label_file": "p.yaml"}}}}, ("compose.yaml",)),
+                 ({}, ("p.yaml",)))
+        for files, start in cases:
+            got = []
+            t = threading.Thread(target=lambda: got.append(self.reads(files, start=start)), daemon=True)
+            t.start()
+            t.join(10)
+            self.assertFalse(t.is_alive(), files)
+            self.assertEqual(len(got[0]), 1, (files, got))
+            self.assertIn("p.yaml", got[0][0])
+        os.mkdir(f"{self.dd}/d.yaml")                                    # 폴더는 compose 가 오류로 알린다. 여기서는 멈추지만 않으면 된다
+        self.assertEqual(len(self.reads({}, start=("d.yaml",))), 1)
+
     def test_yaml_is_wrapped_as_a_whole(self):
         """줄 하나라도 담긴 곳을 빠져나오면 그 줄은 검사하지 않은 것이 된다."""
         got = policy.wrap_yaml("\ufeffa: 1\r\n--- {b: 2}\n---x: 3\n...\n# c")
@@ -192,6 +213,38 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(policy.suggest(got), {"ports": ["8080", "53"]})
         self.assertEqual(self.check(svc, {"ports": [8080, "53"]}), [])
         self.assertEqual(self.check(svc, {"ports": ["*"]}), [])
+
+    def test_port_without_a_host_port(self):
+        """호스트 포트를 적지 않은 포트는 docker 가 고른 포트로 열린다. 컨테이너 쪽 번호를 허락한 것으로 치지 않는다."""
+        svc = {"web": {"image": "x", "ports": [{"target": 80, "protocol": "tcp"}]}}
+        for allow in ({}, {"ports": [80]}, {"ports": ["80"]}):
+            got = self.check(svc, allow)
+            self.assertEqual(len(got), 1, allow)
+            self.assertEqual(policy.suggest(got, policy.read_allow({"allow": allow}))["ports"][-1], "*")
+        self.assertEqual(self.check(svc, {"ports": ["*"]}), [])
+        svc["web"]["ports"][0]["published"] = "0"                       # 0 도 docker 가 고른다
+        self.assertEqual(len(self.check(svc, {"ports": [0, 80]})), 1)
+        svc["web"]["ports"][0]["host_ip"] = "127.0.0.1"
+        self.assertEqual(self.check(svc), [])
+
+    def test_network_address_range(self):
+        """대역을 적은 네트워크는 사설 대역만 받는다. 공인 대역을 적으면 호스트가 그 주소로 보내는 것이 컨테이너로 간다."""
+        net = lambda **ipam: self.check({"x": {"image": "x"}}, networks={"n": {"ipam": ipam}})    # noqa: E731
+        for ok in ("10.9.0.0/24", "172.28.0.0/16", "192.168.50.0/24", "fd12:3456::/64", " 10.1.2.3/24 "):
+            self.assertEqual(net(config=[{"subnet": ok, "gateway": "10.9.0.1"}]), [], ok)
+        self.assertEqual(net(driver="default", config=[]), [])
+        self.assertEqual(self.check({"x": {"image": "x"}}, networks={"n": {"ipam": {}}}), [])
+        for bad in ("8.8.8.0/24", "0.0.0.0/0", "1.1.1.1/32", "100.64.0.0/10", "172.0.0.0/8", "2001:4860::/32", "::/0", "x", None):
+            got = net(config=[{"subnet": bad}])
+            self.assertEqual(len(got), 1, (bad, got))
+            self.assertIn("subnet", got[0])
+        self.assertEqual(len(net(driver="infoblox")), 1)
+        self.assertEqual(len(net(options={"a": "b"})), 1)                           # 모르는 항목
+        self.assertEqual(len(net(config=[{"subnet": "10.9.0.0/24", "bridge": "x"}])), 1)
+        self.assertEqual(len(net(config="10.9.0.0/24")), 1)
+        # 서버에서 만든 바깥 네트워크는 여기서 보지 않는다
+        self.assertEqual(self.check({"x": {"image": "x", "networks": ["n"]}}, {"networks": ["n"]},
+                                    networks={"n": {"external": True, "ipam": {"config": [{"subnet": "8.8.8.0/24"}]}}}), [])
 
     def test_port_address_spellings(self):
         """모든 주소를 뜻하는 표기는 다 같이 본다. 루프백·사설 주소만 허락 없이 받는다."""
@@ -347,7 +400,11 @@ class PolicyTest(unittest.TestCase):
               "cache_from": ["user/app:cache", "type=registry,ref=user/app:cache", "type=gha"],
               "cache_to": ["type=inline", f"type=local,dest={dd}/.cache"]}
         self.assertEqual(self.check({"x": {"build": ok}}), [])
-        self.assertEqual(self.check({"x": {"build": {"context": "https://github.com/a/b.git", "dockerfile": "/in/repo"}}}), [])
+        # 원격 context 의 Dockerfile 은 그 안에 있다. 절대 경로로 적으면 buildx 가 호스트의 파일을 읽는다
+        self.assertEqual(self.check({"x": {"build": {"context": "https://github.com/a/b.git", "dockerfile": "docker/Dockerfile"}}}), [])
+        got = self.check({"x": {"build": {"context": "https://github.com/a/b.git", "dockerfile": "/srv/other/.env"}}})
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("dockerfile", got[0])
         self.assertEqual(self.check({"x": {"build": {"context": dd, "cache_to": ["type=local,dest=/srv/cache"]}}},
                                     {"binds": ["/srv/cache"]}), [])        # 허락한 경로에는 둘 수 있다
 

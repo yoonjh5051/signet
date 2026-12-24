@@ -265,7 +265,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `cert_expiring` | warning | — | 인증서 만료 14일 이내, 또는 이미 만료됨(제목이 `인증서 만료`) (하루 1번) |
 | `daily_summary` | info | — | 매일 07:00 KST 이후 첫 수집 때 |
 | `signer_added` | critical | `principal`, `fingerprint`, `ip`, `account`(0.15.6, 앱에서 승인했을 때 승인한 계정) | 새 서명 키가 등록됨(첫 키라 바로 허락됐거나, 앱의 서명한 승인 또는 서버 명령으로 승인함) |
-| `signer_pending` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 승인을 기다림. 앱에서 서명해 승인하거나(6.14 `POST /manage/signers/approve`) 서버에서 `signet approve-signer` 를 해야 효력이 생긴다 |
+| `signer_pending` | critical | `principal`, `fingerprint`, `ip` | 새 서명 키가 승인을 기다림. 앱에서 서명해 승인하거나(6.14 `POST /manage/signers/approve`) 서버에서 `signet approve-signer` 를 해야 효력이 생긴다. 이미 기다리는 키를 같은 이름과 계정으로 다시 요청한 것은 `warning` 이고 `repeated: true` 가 붙는다(0.15.13). 그때는 그 요청의 조회 토큰만 바뀐다 |
 | `signer_removed` | critical | `principal`, `fingerprint`, `account`(0.15.6, 앱에서 뺐을 때) | 앱이나 서버에서 서명 키를 폐기함 |
 | `token_revoked` | warning | `principal` | 서버에서 조회 토큰을 폐기함 |
 | `login_failed` | warning | `account`, `ip` | 10분 안에 틀린 로그인이 3번째가 됨 (같은 대상은 10분에 한 번) |
@@ -278,7 +278,7 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `signer_rejected` | warning | `principal`, `account`(0.15.7, 알 때만) | 등록 요청이 서버 검사에서 거부됨. 그 등록의 토큰은 `401 signer_declined` 다(0.15.7) |
 | `gh_token_rejected` | warning | — | GitHub 이 서버의 토큰을 거부함(만료·폐기) 또는 토큰 파일 형식 오류. 상태가 바뀔 때 한 번 |
 | `gh_token_ok` | info | — | 거부되던 토큰이 다시 통함 |
-| `requests_flood` | critical | — | 거부된 요청이 10분에 30건을 넘음. 창구가 알린 로그인·OTP 실패(`login_failed`·`otp_failed`)도 같은 30건에 센다. 그 뒤로 그 10분 동안의 거부와 `login_failed`·`otp_failed` 는 사건으로 남기지 않는다 (v0.13) |
+| `requests_flood` | critical | — | 거부된 요청이 10분에 30건을 넘음. 창구가 알린 로그인 실패(`login_failed`)도 같은 30건에 센다. OTP 실패(`otp_failed`, 0.15.10)와 기다리는 키를 다시 등록하는 요청(0.15.13)은 저마다 따로 30건을 센다. 넘은 종류는 그 10분 동안 사건으로 남기지 않는다 (v0.13) |
 | `gh_token_owner_changed` | critical | `owner` | 토큰을 다른 GitHub 계정의 것으로 바꿨다. 새 주인은 서명 승인으로 소유자에 더하기 전에는 믿지 않는다 (v0.13) |
 | `test` | info | — | 서버에서 손으로 넣은 시험 사건 |
 
@@ -575,7 +575,7 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 서버가 `[ops] web = true` 일 때만 있다. 앱은 쓰지 않는다. 웹 화면은 보기만 한다(v0.12): 브라우저가 보내는 요청은 로그인과 로그아웃뿐이고, 웹 세션으로 온 그 밖의 `POST` 는 `401 session_required` 다.
 
 - `GET /ops/ui/`, `/ops/ui/app.js`, `/ops/ui/app.css` — 정적 파일. 그 밖의 경로는 404.
-- `POST /web/login` `{"username", "password", "otp"?, "remember"?}` → `200 {"status": "ok"}` 와 세션 쿠키(`__Secure-signet_web`, `HttpOnly`·`Secure`·`SameSite=Strict`·`Path=/ops`). 본문에 세션 값은 없다. 오류는 6.1절과 같다. OTP 코드를 넣은 로그인에 `"remember": true` 가 있으면 30일짜리 쿠키 `__Secure-signet_dev` 를 같이 준다. 이 쿠키가 있는 브라우저는 그 계정의 웹 로그인에서 OTP 코드를 묻지 않는다(비밀번호는 묻는다). 계정의 비밀번호나 OTP 가 바뀌면 못 쓴다. `/session`·`/signers` 에는 통하지 않는다.
+- `POST /web/login` `{"username", "password", "otp"?, "remember"?}` → `200 {"status": "ok"}` 와 세션 쿠키(`__Secure-signet_web`, `HttpOnly`·`Secure`·`SameSite=Strict`·`Path=/ops`). 본문에 세션 값은 없다. 오류는 6.1절과 같다. OTP 코드를 넣은 로그인에 `"remember": true` 가 있으면 30일짜리 쿠키 `__Secure-signet_dev` 를 같이 준다. 이 쿠키가 있는 브라우저는 그 계정의 웹 로그인에서 OTP 코드를 묻지 않는다(비밀번호는 묻는다). 그렇게 들어온 로그인에는 새 쿠키를 주지 않는다(0.15.13). 계정의 비밀번호나 OTP 가 바뀌면 못 쓴다. `/session`·`/signers` 에는 통하지 않는다.
 - `POST /web/logout` → 쿠키를 지운다.
 - `GET /web/me` → `{"account", "role", "otp", "otp_required", "otp_set", "repos"}`, 세션이 없으면 401.
 - 웹 세션으로 읽는 것: `/status`, `/deploys`, `/deploys/{id}`, `/events`, `/signers`. `/repos` 는 주지 않는다.
@@ -765,6 +765,10 @@ v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 �
 - 계정을 지우면 그 계정이 보낸 승인 대기 중인 키 등록 요청도 버린다(0.15.4). 요청마다 `signer_declined` 사건이 나고, 그 토큰의 `401` 은 `signer_declined` 다.
 - 새 커밋을 받지 못하는 스택에 `/status` 의 `stacks[].watch_error` 가 붙고, 사건 `watch_failed`·`watch_recovered` 가 난다(0.15.6). 받는 역할은 배포 사건과 같다.
 - 요청이 버려진(거부, 계정 삭제) 키를 12분 안에 다른 이름이나 계정으로 다시 등록하면 root 부품이 받지 않는다(0.15.11). `POST /signers` 는 `202` 로 받고, 그 토큰의 `401` 은 `signer_declined`, 사건은 `signer_rejected` 다. 같은 이름과 계정이면 받는다.
+- 이미 기다리는 키를 같은 이름과 계정으로 다시 등록하면 사건 `signer_pending` 이 `warning` 으로 나고 `repeated: true` 가 붙는다(0.15.13). 전에는 그때마다 `critical` 이었다. 10분에 30건을 넘으면 `requests_flood` 가 한 번 나고 그 10분 동안은 남기지 않는다.
+- 이미 있는 스택에 보내는 요청(`/stacks/remove`·`redeploy`·`pause`·`resume`·`rollback`·`accept-history`, `/deploys/approve`)의 `name` 은 영문·숫자·`_`·`.`·`-` 로 64자까지 받는다(0.15.13). 서버에서 손으로 적은 이름의 스택에도 보낼 수 있다. 전에는 `400 invalid_name` 이었다. `POST /stacks` 의 `name` 은 그대로다(6.3).
+- 짝 없는 대리 문자(`\ud800` 등)가 든 본문과 너무 깊게 겹쳐 읽지 못한 본문은 `400 bad_request`, 읽을 수 없는 요청 주소는 `404 not_found` 다(0.15.13). 전에는 응답 없이 연결이 끊겼다.
+- `__Secure-signet_dev` 쿠키로 OTP 를 묻지 않은 웹 로그인에는 새 쿠키를 주지 않는다(0.15.13). 30일이 지나면 OTP 코드를 넣어 다시 받는다.
 - `POST /manage/otp` 의 `confirm` 이, `begin` 뒤에 비밀번호가 바뀌었으면 `400 bad_request` 로 답한다(0.15.10). 전에는 `202` 로 받고 뒤에서 거부했다.
 - 사건 `admin_rejected` 는 요청한 본인에게 역할·저장소 범위와 상관없이 온다(0.15.10). 전에는 `admin` 에게만 갔다.
 - 요청 본문을 16KB 까지 받는다(0.15.10). 전에는 4KB 였다.

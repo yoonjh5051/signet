@@ -514,7 +514,7 @@ def check(argv):
                     os.symlink(os.readlink(f"{dd}/{fn}"), f"{tmp}/{fn}")
             look, src = tmp, f"끝 커밋 {tip[:7]}"
     try:
-        if look and not any(os.path.exists(f"{look}/{fn}") for fn in project.COMPOSE_FILES):
+        if look and not any(os.path.exists(f"{look}/{fn}") for fn in project.COMPOSE_FILES) and not deploy.named_files(look):
             line(None if look == dd and not tip else False, "compose 파일", f"{src} 에 없음")
         elif look:
             seen = dict(st, deploy_dir=look)

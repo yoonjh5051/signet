@@ -39,11 +39,8 @@ step() { echo "::step:: $1"; shift; ( set -euo pipefail; "$@" ); }
 WAIT="${SIGNET_WAIT_TIMEOUT:-180}"
 
 check_compose() {
-  local found=""
-  for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
-    [ -f "$f" ] && found="$f" && break
-  done
-  [ -n "$found" ] || { echo "compose 파일 없음"; exit 1; }
+  # 읽는 것은 검사한 설정(SIGNET_COMPOSE_FILE)뿐이다. 배포 폴더에 기본 이름의 compose 파일이 있는지는 보지 않는다
+  # (.env 의 COMPOSE_FILE 로 다른 이름이나 하위 폴더의 파일을 쓰는 스택도 있다).
   echo "── 서비스"
   docker compose config --services
 }

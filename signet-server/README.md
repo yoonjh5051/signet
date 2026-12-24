@@ -392,7 +392,7 @@ step "헬스체크"      curl -fsS --retry 10 --retry-delay 3 http://127.0.0.1:8
 스크립트를 쓸 때 알아 둘 것들입니다.
 
 - root로 실행되고, 현재 폴더는 배포 폴더입니다. 환경 변수로 `DEPLOY_DIR`, `SIGNET_STACK`, `SIGNET_COMMIT`을 받습니다.
-- `::step:: 이름`을 출력한 줄이 단계의 경계가 됩니다. 기록의 `steps`와 `failed_step`에 이 이름이 남습니다.
+- `::step:: 이름`을 출력한 줄이 단계의 경계가 됩니다. 기록의 `steps`와 `failed_step`에 이 이름이 남습니다. 단계는 60개까지 기록하고, 그 뒤의 줄은 로그에만 남습니다.
 - 종료 코드가 0이 아니면 실패입니다. 제한 시간은 40분입니다.
 - 이 파일은 서버 설정입니다. 프로젝트 저장소에 무엇을 push하든 이 파일은 바뀌지 않습니다.
 - 타이머로 돌 때는 `/usr`, `/boot`, `/etc`가 읽기 전용이고 `/tmp`도 따로 씁니다(유닛의 `ProtectSystem=full`, `PrivateTmp`). 손으로 돌릴 때는 이 제한이 없습니다. 손으로는 되는데 자동으로는 실패한다면 이것부터 의심해 보세요.
@@ -454,14 +454,14 @@ sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 | 기본으로 막는 것 | 허락하는 곳 |
 |---|---|
 | 배포 폴더 밖의 호스트 경로 (`docker.sock` 같은 마운트, `driver_opts`로 묶은 볼륨, `secrets`·`configs`의 `file`, `env_file`·`label_file`, `build.ssh`의 키 파일, `build.cache_from`·`cache_to`의 `type=local`) | `binds` |
-| compose 파일이 합치며 읽는 배포 폴더 밖의 파일 (`include`와 그 `env_file`·`project_directory`, `extends`의 `file`, `label_file`, `.env`의 `COMPOSE_FILE`). 서버에만 있는 override 파일이 읽는 것도 같습니다 | `binds` |
+| compose 파일이 합치며 읽는 배포 폴더 밖의 파일 (`include`와 그 `env_file`·`project_directory`, `extends`의 `file`, `label_file`, `.env`의 `COMPOSE_FILE`). 서버에만 있는 override 파일이 읽는 것도 같습니다. 이 파일들은 보통 파일이어야 합니다(FIFO나 장치 파일은 받지 않습니다) | `binds` |
 | `include`·`extends`에 적은 원격 파일(git·OCI 주소), 이 항목들의 경로에 쓴 변수(`$`)와 `~` | 허락하지 않습니다 |
 | 영문·숫자로 시작하고 영문·숫자·`_`·`.`·`-`만 쓴 이름이 아닌 볼륨과 네트워크의 `name` (`/etc` 같은 이름은 docker가 호스트 경로로 읽습니다) | 허락하지 않습니다 |
 | `cap_add` | `cap_add` |
 | `devices`. 적은 폴더 아래도 허락되지만, 경로에 `..`이 있으면 받지 않습니다 | `devices` |
 | `security_opt` (`no-new-privileges` 말고 전부) | `security_opt` |
 | `privileged`, `device_cgroup_rules`, `use_api_socket`, `post_start`·`pre_stop`의 `privileged`, `build.privileged`·`build.entitlements`, `cgroup_parent`, `runc`이 아닌 `runtime`, `gpus`와 `deploy.resources`의 `devices` | `privileged` (서비스 이름) |
-| 루프백·사설 주소가 아닌 곳에 여는 포트 (주소를 적지 않았거나 `0.0.0.0`·`::`처럼 모든 주소를 뜻하는 표기, 공인 주소). docker가 연 포트는 ufw 같은 방화벽보다 앞에서 열립니다. `127.0.0.1:8080:80`, `10.0.0.5:8080:80`처럼 루프백·사설 주소를 적은 포트는 받습니다 | `ports` (호스트 쪽 포트 번호, 전부는 `"*"`) |
+| 루프백·사설 주소가 아닌 곳에 여는 포트 (주소를 적지 않았거나 `0.0.0.0`·`::`처럼 모든 주소를 뜻하는 표기, 공인 주소). docker가 연 포트는 ufw 같은 방화벽보다 앞에서 열립니다. `127.0.0.1:8080:80`, `10.0.0.5:8080:80`처럼 루프백·사설 주소를 적은 포트는 받습니다. 호스트 포트를 적지 않은 포트(`"80"`)는 docker가 고른 포트로 열리므로 `"*"`로만 허락됩니다 | `ports` (호스트 쪽 포트 번호, 전부는 `"*"`) |
 | `external`로 붙이거나 `network_mode`에 이름을 적은 바깥 네트워크, `name`이 이 프로젝트의 것(`<프로젝트>_<네트워크>`)이 아닌 네트워크. 그 네트워크의 다른 컨테이너(리버스 프록시 등)에 닿게 됩니다 | `networks` (네트워크 이름) |
 | `oom_score_adj` 음수, `oom_kill_disable` (메모리가 모자랄 때 호스트 프로세스보다 오래 살아남습니다) | `privileged` (서비스 이름) |
 | `json-file`·`local`·`journald`·`none`이 아닌 로그 드라이버, 로그를 다른 곳으로 보내는 주소 옵션(`syslog-address` 등) | `host` (서비스 이름) |
@@ -469,7 +469,8 @@ sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 | 쓰기로 물린(`driver_opts`로 묶은 볼륨도 같습니다) 폴더 안의 경로를 다른 서비스나 빌드가 다시 쓰는 것. `binds`로 허락한 폴더와, 앞 배포의 컨테이너가 지금 물고 있는 폴더도 봅니다. 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면 다음에 docker가 호스트의 다른 곳을 읽습니다. 따로 두거나 쓰는 쪽을 `:ro`로 물리세요 | 허락하지 않습니다 |
 | 다른 스택이나 signet 밖에서 쓰는 compose 프로젝트 이름(`name`). 그 프로젝트의 컨테이너를 덮어쓰게 됩니다 | 허락하지 않습니다 |
 | 호스트의 `network_mode`·`pid`·`ipc`·`userns_mode`·`cgroup`·`uts`, 이름이 `host`인 네트워크, 다른 컨테이너에 붙기(`container:`, `external_links`), `build.network = "host"` | `host` (서비스 이름) |
-| 배포 폴더 밖의 빌드 컨텍스트·`additional_contexts`·`dockerfile`, `cwd://`처럼 signet이 모르는 주소 | 허락하지 않습니다 |
+| 배포 폴더 밖의 빌드 컨텍스트·`additional_contexts`·`dockerfile`(원격 컨텍스트에 적은 절대 경로도 같습니다), `cwd://`처럼 signet이 모르는 주소 | 허락하지 않습니다 |
+| 네트워크의 `ipam`에 적은 사설 대역(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7)이 아닌 `subnet`, `ipam`의 `driver`·`options`. 대역을 적은 네트워크는 호스트가 그 주소로 보내는 것을 받게 됩니다 | 허락하지 않습니다. 서버에서 직접 만들어 `external`로 붙이세요 |
 | `provider` 서비스 (호스트에서 프로그램을 실행합니다) | 허락하지 않습니다 |
 | `bridge`·`overlay`·`none`(`null`) 말고 네트워크 드라이버, `mtu`·`enable_icc` 말고 네트워크의 `driver_opts`, `local`이 아닌 볼륨 드라이버, `registry`·`inline`·`gha`·`local` 말고 빌드 캐시 | 허락하지 않습니다. 서버에서 직접 만들어 `external`로 붙이세요 |
 | 모르는 항목 (`models`, 옛 표기 `net`·`volume_driver` 등) | 허락하지 않습니다 |

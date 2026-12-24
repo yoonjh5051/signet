@@ -197,8 +197,11 @@ impl App {
                 self.close_prompt();
             }
         } else if r.wrong_pass {
-            // 보관해 둔 암호가 더는 맞지 않으면(키가 바뀜) 잠근다.
-            self.vault.lock();
+            // 보관해 둔 암호가 더는 맞지 않으면(키가 바뀜) 잠근다. 암호 창에 방금 친 것이 틀렸을 때는
+            // 보관해 둔 암호와 상관없으므로 풀린 것을 그대로 둔다.
+            if !from_prompt {
+                self.vault.lock();
+            }
             if from_prompt || self.prompt.is_none() {
                 self.open_prompt(Some(Box::new(r.job)), Some("암호가 맞지 않습니다.".into()));
             } else {
