@@ -94,7 +94,7 @@ sudo signet doctor                                  # 서버 전체 점검
 | `signet add-stack <이름> <소유자/저장소>` | 읽기 전용 배포 키, 배포 폴더(전용 계정 소유), 빈 `.env`(root 600), `/etc/signet/stacks.d/<이름>.toml`을 만듭니다. `--branch`, `--dir`, `--url`, `--ci`, `--enforce` | GitHub (등록할 공개 키와 주소를 보여 줍니다) |
 | `signet check <이름>` | 설정·권한, 끝 커밋의 서명과 이력, compose 정책, `.env.example`에는 있는데 서버의 `.env`에 없는 이름을 봅니다. 정책에 걸리면 **그대로 붙여 넣을 허락 목록**을 보여 줍니다 | 아무것도 바꾸지 않습니다 |
 | `signet doctor` | 유닛, 창구 주소와 허용 주소·믿을 프록시의 짝, 배포 키로 GitHub에 닿는지, 토큰, docker, 계정, 스택별 권한을 한 화면에 보여 줍니다. 문제가 있으면 종료 코드가 1입니다 | 아무것도 바꾸지 않습니다 |
-| `signet remove-stack <이름>` | 스택을 설정에서 뺍니다(`<이름>.toml.off`로 옮김) | 폴더, 컨테이너 |
+| `signet remove-stack <이름>` | 스택을 설정에서 뺍니다(`<이름>.toml.off`로 옮김). 앱에서 추가한 스택은 제외 표시를 남기고, `projects.toml`에 적은 스택은 그 파일에서 직접 지우라고 알려 줍니다 | 폴더, 컨테이너 |
 
 `add-stack`으로 더한 스택은 배포 폴더가 비어 있으므로, `mode = "enforce"`로 두면 서명한 첫 커밋부터 바로 배포됩니다. 이미 파일이 든 폴더를 가리키게 했다면 [손으로 한 번 배포](#3-손으로-한-번-배포)가 필요합니다.
 
@@ -139,7 +139,7 @@ cd /opt/signet/signet-server
 ### 3. 설치
 
 ```bash
-python3 -I -m unittest discover -s tests     # 시험 (선택)
+sudo python3 -I -m unittest discover -s tests   # 시험 (선택). root 가 아니면 권한을 보는 시험은 건너뜁니다
 sudo ./install.sh                            # 설치본과의 차이를 보여 주고 물어본 뒤 설치합니다. --yes 를 붙이면 묻지 않습니다
 ```
 
@@ -256,9 +256,9 @@ template = "compose"             # 배포 절차. 아래 "배포 켜기" 참고
 | `approval`, `approvers` | | 승인을 받은 뒤에 배포합니다. `"merges"`면 GitHub 병합으로 받은 배포만 승인을 받습니다 ([승인](#관리자의-승인을-받도록-하기-선택)) |
 | `require_signed` | | `"all"`이면 끝 커밋만이 아니라 이전 배포본 뒤의 모든 커밋에 서명을 요구합니다 |
 | `accept_merges` | | 기본은 GitHub 병합 단추로 만든 병합 커밋을 서버가 다시 계산해 같을 때 받습니다. `false`면 받지 않습니다 ([GitHub에서 병합하기](#github에서-병합하기)) |
-| `rollback` | | `true`면 배포가 실패했을 때 컨테이너도 이전 이미지로 되돌립니다 ([실패한 배포는 되돌립니다](#실패한-배포는-되돌립니다)) |
+| `rollback` | | `true`면 배포가 실패했을 때 컨테이너도 이전 이미지로 되돌립니다. `template = "compose"`인 스택에서만 됩니다 ([실패한 배포는 되돌립니다](#실패한-배포는-되돌립니다)) |
 | `trust_deploy_owner` | | 배포 폴더의 주인이 로그인 계정이어도 배포합니다 ([배포 폴더의 주인](#배포-폴더의-주인)) |
-| `group`, `url` | | 화면에 보일 묶음 표시와 주소. 표시만 합니다 |
+| `group`, `url` | | 화면에 보일 묶음 표시와 주소. 표시만 합니다. `url`은 `https://` 주소만 보입니다 |
 | `deployed_git_dir`, `deployed_commit_file` | | signet을 쓰기 전부터 돌던 스택에서 지금 배포본이 무엇인지 알려 주는 방법. 둘 중 하나만 씁니다 |
 
 스택 말고 적을 수 있는 표는 이렇습니다.
@@ -307,6 +307,8 @@ python3 -c 'import tomllib; tomllib.load(open("/etc/signet/projects.toml","rb"))
 ```
 
 ### 6. 서명 키 등록
+
+**커밋을 올리기 전에 키부터 등록하세요.** 서명은 감시가 그 커밋을 처음 볼 때와 배포할 때 한 번씩 판정합니다. 키가 없어서 `untrusted`나 `rejected`가 된 커밋은 나중에 키를 넣어도 다시 판정하지 않습니다. 그럴 때는 새 커밋을 하나 올립니다(`git commit --allow-empty`도 됩니다).
 
 커밋에 서명하는 PC의 **공개 키**를 `/etc/signet/allowed_signers`에 한 줄 넣습니다.
 
@@ -431,13 +433,13 @@ signet은 배포 폴더에서 `docker compose`를 root로 돌립니다. 그 폴�
 
 - 배포 폴더의 주인은 root이거나 **로그인할 수 없는 계정**(셸이 `nologin`·`false`)입니다.
 - 배포 폴더, compose 파일, `.env`, compose override를 그룹이나 다른 계정이 쓸 수 없습니다.
-- `.env`와 override의 주인은 root이거나 배포 폴더의 주인입니다.
+- compose 파일, `.env`, override의 주인은 root이거나 배포 폴더의 주인입니다.
 
 전용 계정을 만들어 쓰는 것을 권합니다.
 
 ```bash
 sudo useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent --no-create-home signet-deploy
-sudo chown signet-deploy: /srv/myapp && sudo chmod 755 /srv/myapp
+sudo chown -R signet-deploy: /srv/myapp && sudo chmod 755 /srv/myapp    # 앞서 든 파일까지. 볼륨 자료가 이 안에 있으면 그 폴더는 빼고 하세요
 sudo chown root:root /srv/myapp/.env && sudo chmod 600 /srv/myapp/.env
 ```
 
@@ -504,7 +506,7 @@ networks = ["proxy"]                # external 로 붙이는 네트워크
 
 - 틀린 시도는 주소당 10분에 5번, 계정당 20번까지입니다. 이미 등록한 PC의 앱은 자기 조회 토큰을 같이 보내므로 계정 단위 제한에 걸리지 않습니다. 남이 틀린 비밀번호를 계속 보내도 주인의 PC에서는 로그인됩니다.
 - 틀린 시도가 3번 쌓이면 `login_failed` 알림이 옵니다(같은 대상은 10분에 한 번).
-- 비밀번호는 맞았는데 OTP가 틀리면 `otp_failed`(긴급) 알림이 옵니다. 비밀번호가 새어 나갔다는 뜻일 수 있습니다. 5번 이어지면 그 계정의 OTP 확인을 10분 잠그고, 잠글 때마다 두 배로 늘려 하루까지 갑니다.
+- 비밀번호는 맞았는데 OTP가 3번 이어서 틀리면 `otp_failed`(긴급) 알림이 옵니다. 비밀번호가 새어 나갔다는 뜻일 수 있습니다. 5번 이어지면 그 계정의 OTP 확인을 10분 잠그고, 잠글 때마다 두 배로 늘려 하루까지 갑니다.
 
 ### 창구에 닿는 길
 
@@ -522,7 +524,7 @@ trusted_proxies = ["172.17.0.5"]    # 리버스 프록시 컨테이너의 고정
 
 - 배포 폴더 `.env`의 값(8자 이상)과 같은 문자열은 배포 기록에서 `***`로 가립니다.
 - 배포가 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이라 무엇이 찍힐지 모릅니다. 그래서 창구로 나가는 배포 기록에 싣지 않고 `/var/lib/signet/deploy-private/<배포 id>.log`(root만 읽음)에 둡니다. 앱에서도 보고 싶으면 `[ops] expose_container_logs = true`를 적습니다.
-- 배포 로그는 90일, 배포 기록은 1000건을 남깁니다. `[retention] deploy_logs_days`, `deploys_keep`으로 바꿉니다.
+- 배포 로그는 90일, 배포 기록은 1000건을 남깁니다. `[retention] deploy_logs_days`(1~3650), `deploys_keep`(20~100000)으로 바꿉니다.
 
 ## 배포가 처리되는 과정
 
@@ -605,7 +607,7 @@ CI 결과는 품질을 확인하는 용도입니다. 배포를 허락하는 것�
 | `배포 전: <이름>` | `docker compose run --rm -T <서비스> <명령>` | 저장소의 `[deploy] before`. 새 이미지로 한 번 실행합니다. DB 마이그레이션을 넣는 자리입니다 |
 | `컨테이너 교체·확인` | `docker compose up -d` → 옛 이미지로 남은 컨테이너 다시 만들기 → `docker compose up -d --wait` | 모든 컨테이너가 실행되고, `healthcheck`가 있는 서비스는 `healthy`가 될 때까지 기다립니다(기본 180초). 안 되면 `docker compose ps -a`를 기록에 남기고 실패합니다. 컨테이너마다 로그 끝 200줄은 root만 읽는 파일(`deploy-private/<배포 번호>.log`)에 두고 기록에는 그 경로만 적습니다. `[ops] expose_container_logs = true`면 끝 60줄을 기록에 바로 싣습니다([배포 기록에 담기는 것](#배포-기록에-담기는-것)) |
 | `배포 후: <이름>` | `docker compose exec -T <서비스> <명령>` | 저장소의 `[deploy] after`. 올라온 컨테이너 안에서 실행합니다 |
-| `이미지 정리` | `docker image prune -f --filter label=com.docker.compose.project=<프로젝트>` | 성공하든 실패하든 마지막에 돕니다. 그 스택이 빌드하다 남긴 이름 없는 이미지만 지웁니다. `[deploy] prune_images = false`면 돌지 않습니다 |
+| `이미지 정리` | `docker image prune -f --filter label=com.docker.compose.project=<프로젝트>` | 성공하든 실패하든 마지막에 돕니다. 그 스택이 빌드하다 남긴 이름 없는 이미지만 지웁니다. `projects.toml`에 `[deploy] prune_images = false`를 적으면 돌지 않습니다(저장소의 `signet.config.toml`이 아닙니다) |
 
 헬스체크는 저장소의 compose 파일이나 Dockerfile이 정합니다. signet은 docker의 판정을 따를 뿐입니다.
 
@@ -789,6 +791,14 @@ COMPOSE_PROJECT_NAME=blog
 EDGE_NETWORK=edge-net
 ```
 
+바깥 네트워크는 서버가 허락한 것만 [정책 검사](#compose-정책-검사)를 지납니다. 스택 설정에 실제 네트워크 이름을 적습니다. 적지 않으면 배포가 `정책 검사`에서 멈춥니다.
+
+```toml
+# /etc/signet/stacks.d/blog.toml
+[allow]
+networks = ["edge-net"]
+```
+
 그다음 프록시 설정에 블록을 더하고 프록시가 다시 읽게 합니다. Caddy라면 이렇습니다.
 
 ```
@@ -802,7 +812,7 @@ docker exec <caddy 컨테이너> caddy validate --config /etc/caddy/Caddyfile   
 docker exec <caddy 컨테이너> caddy reload   --config /etc/caddy/Caddyfile
 ```
 
-프록시를 호스트에 직접 설치했다면 서비스의 포트를 `127.0.0.1:<포트>`로 내어 놓고 그 주소로 넘기면 됩니다. DNS 레코드도 직접 추가합니다.
+프록시를 호스트에 직접 설치했다면 서비스의 포트를 `127.0.0.1:<포트>`로 내어 놓고 그 주소로 넘기면 됩니다. 주소를 적지 않고 모든 주소에 여는 포트는 `[allow] ports`에 그 번호를 적어야 지나갑니다. DNS 레코드도 직접 추가합니다.
 
 ### 프록시 설정도 서명한 커밋으로 바꾸고 싶다면
 
@@ -1024,7 +1034,7 @@ sudo signet set-role bob viewer
 - 앱에서 계정을 만들 때는 역할을 꼭 고릅니다. 서버 명령으로 만들 때 역할을 적지 않으면 `admin`입니다.
 - 서버 명령으로 마지막 `admin`의 역할을 내리려 하면 한 번 더 묻습니다. 막지는 않습니다. 서버에서 `signet set-role`로 언제든 되돌릴 수 있기 때문입니다. 앱의 관리 화면에서는 마지막 `admin`을 내리거나 지울 수 없습니다.
 - `viewer`는 서명 키를 등록할 수 없으므로 앱의 조회 토큰도 받지 못합니다. 웹 화면으로 보게 하거나, 조회 토큰을 따로 발급해 줍니다(`token.sh`).
-- 스택 요청, 승인, 키 등록, 앱의 관리가 낸 사건에는 요청한 계정의 이름(`account`)이 함께 남습니다. 이 이름은 창구가 적어 넘긴 값이라, 창구가 뚫리면 꾸밀 수 있습니다.
+- 스택 요청, 승인, 서명 키의 등록·승인·거부·제거, 앱의 관리가 낸 사건에는 요청한 계정의 이름(`account`)이 함께 남습니다. 이 이름은 창구가 적어 넘긴 값이라, 창구가 뚫리면 꾸밀 수 있습니다.
 - 역할은 서명 위에 더하는 조건입니다. 어떤 역할도 서명 없는 커밋을 배포시키지 못합니다.
 
 ### 서명 키 등록
@@ -1114,7 +1124,7 @@ approvers = ["alice"]      # 승인할 계정. 적지 않으면 admin 계정 누
 - 72시간 안에 승인이 없으면 건너뜁니다(`[approval] timeout_hours`, 1~720). 건너뛰거나 거부된 커밋은 재배포 요청으로 다시 열 수 있고, 그때 승인도 새로 받습니다.
 - 배포 기록에 `approved_by`가 남습니다.
 - `--force`로 하는 손 배포는 승인을 보지 않습니다.
-- 앱에서 추가한 스택 전체에 적용하려면 `[remote_stacks] approval = "required"`를 적습니다.
+- 앱에서 추가한 스택 전체에 적용하려면 `[remote_stacks] approval = "required"`를 적습니다. 승인할 계정은 `[remote_stacks] approvers = ["alice"]`로 정하고, 적지 않으면 `admin` 계정 누구나입니다.
 - `approval = "merges"`로 적으면 [GitHub 병합](#github에서-병합하기)으로 받은 배포만 승인을 기다리고, 직접 서명해서 올린 커밋은 바로 배포합니다. 병합 단추는 GitHub에 쓸 수 있는 사람이면 누구나 누를 수 있어서, 그 배포만 사람이 한 번 더 확인하게 하는 설정입니다.
 
 ### 이전 배포본으로 되돌리기
@@ -1164,9 +1174,9 @@ web = true
 
 ## 앱에서 하는 관리
 
-서버를 설치할 때 만든 관리자 계정으로 앱에 로그인해서 나머지를 전부 합니다. 서버에 다시 들어갈 일은 없습니다.
+서버를 설치할 때 만든 관리자 계정으로 앱에 로그인해서 나머지를 합니다. 앱에서 스택을 추가하려면 먼저 서버의 `projects.toml`에 `[remote_stacks] deploy_root`를 적어 둡니다([스택 추가·제외·재배포](#스택-추가제외재배포)). `.env`처럼 서버에만 두는 파일과 `[allow]` 허락, 리버스 프록시도 서버에서 직접 합니다.
 
-1. `sudo signet init`이 첫 관리자 계정의 아이디와 비밀번호를 묻습니다(물어볼 수 없는 환경에서는 `--admin <아이디>`를 받고 비밀번호를 만들어 한 번 보여 줍니다).
+1. `sudo signet init`이 첫 관리자 계정의 아이디와 비밀번호를 묻습니다(물어볼 수 없는 환경에서는 `--proxy host|container|none`을 꼭 적어야 하고, `--admin <아이디>`를 받아 비밀번호를 만들어 한 번 보여 줍니다. `--proxy container`면 `--proxy-ip`도 적습니다. `--domain <이름>`은 보여 주는 프록시 설정의 도메인입니다).
 2. 앱에서 그 계정으로 로그인해 OTP를 켭니다. QR 코드가 같이 나옵니다.
 3. 앱에서 이 PC의 서명 키를 등록합니다. **허용된 키, 승인을 기다리는 키, 폐기한 키가 모두 없는 서버의 첫 키는 승인 없이 들어갑니다**(`admin` 계정이 보낸 요청일 때). 승인에 서명할 키가 아직 없기 때문입니다. 키를 한 번이라도 폐기한 서버에서는 `sudo signet add-signer`로 넣습니다.
 4. 계정, GitHub 토큰과 저장소 소유자, 스택, 설정을 앱에서 합니다.
@@ -1174,7 +1184,7 @@ web = true
 | 역할 | 앱에서 할 수 있는 것 |
 |---|---|
 | 조회(`viewer`) | 보기. 자기 비밀번호 바꾸기, 자기 OTP 켜기 |
-| 배포(`deployer`) | 위에 더해 재배포 요청, 일시정지·재개, 승인자로 지정된 스택의 승인·거부, 서명 키 등록 요청 |
+| 배포(`deployer`) | 위에 더해 재배포 요청, 일시정지·재개, 승인자로 지정된 스택의 승인·거부, 이력 이어 받기(서명한 승인), 서명 키 등록 요청 |
 | 관리(`admin`) | 위에 더해 계정 추가·삭제·역할·비밀번호 재설정·OTP 끄기, 계정별 저장소 범위, GitHub 토큰 교체와 저장소 소유자, 스택 추가·제외, 서명 키 제거와 대기 중인 키의 승인·거부, 설정, (켠 서버에서) 되돌리기 |
 
 - 앱의 요청은 창구가 세션과 역할, 형식만 보고 내려놓고, root 부품이 계정과 역할을 다시 확인한 뒤 반영합니다. 결과는 알림으로 옵니다.
@@ -1209,7 +1219,7 @@ sudo signet add-signer alice-pc ssh-ed25519 AAAA…  # 또는 한 줄 그대로
 sudo signet approve-signer alice-pc                # 대기 중인 요청을 서버에서 승인
 ```
 
-`add-signer`는 조회 토큰을 만들지 않습니다. 그 PC의 앱에서 같은 키로 등록하면 이미 허용된 키라서, 그 키로 서명해 토큰만 받습니다.
+`add-signer`는 조회 토큰을 만들지 않습니다. 그 PC의 앱에서 같은 키로 등록하면 이미 허용된 키라서, 그 키로 서명해 토큰만 받습니다. 기기 이름은 여기서 넣은 이름과 같아야 합니다. 다르면 앱이 맞는 이름을 알려 줍니다.
 
 ### 역할별 알림
 
@@ -1220,13 +1230,13 @@ sudo signet approve-signer alice-pc                # 대기 중인 요청을 서
 | 배포(서명·병합 확인, 시작, 재시도, 성공, 실패, 자동 되돌림, 서명 거부, 강제 푸시 감지) | ○ | ○ | ○ |
 | 배포 조작(일시정지, 재개, 승인 대기·승인·거부, 요청 거부, 이력 이어 받음) | ○ | ○ | ○ |
 | 이력 이어 받기 요청 | | ○ | ○ |
-| 스택 추가·제외, 컨테이너 비정상·정상화 | ○ | ○ | ○ |
+| 스택 추가·제외, 컨테이너 비정상·정상화, 새 커밋을 받지 못함·다시 받음 | ○ | ○ | ○ |
 | 서명 키 등록·제거 | | ○ | ○ |
 | 서명 키 승인 대기·요청 거부, 조회 토큰 | | | ○ |
 | 서버(인증서 만료, 재부팅 필요, UPS, 백업, 일일 요약) | | | ○ |
 | 계정, 로그인·OTP 실패, SSH 차단, 설정, GitHub 토큰, 저장소 소유자 | | | ○ |
 
-- **자기 계정의 일은 본인에게 갑니다.** 내 비밀번호·OTP·역할이 바뀌었거나 내 계정으로 로그인·OTP 실패가 이어지면 역할과 무관하게 받습니다.
+- **자기 계정의 일은 본인에게 갑니다.** 내 비밀번호·OTP·역할이 바뀌었거나 내 계정으로 로그인·OTP 실패가 이어지면 역할이나 저장소 범위와 무관하게 받습니다.
 - **배포 승인 대기**는 그 스택의 승인자로 적힌 계정과 `admin`에게 경고로 가고, 나머지에게는 정보로 갑니다. `admin`은 승인자를 따로 적은 스택이어도 경고로 받습니다. 계정이 적혀 있지 않은 조회 토큰도 `admin`과 같습니다.
 - 요청한 주소(IP)는 `admin`에게만 보입니다. 앱 밖 알림(Discord, Slack, ntfy)에는 주소와 키 지문을 싣지 않습니다. `json` 형식만 사건을 그대로 보냅니다.
 - 기록이 넘쳐 알림으로 나가기 전에 사건이 밀려나면, 몇 건이 빠졌는지 먼저 알립니다. 긴급 사건은 기록을 자를 때도 따로 남깁니다.
@@ -1253,14 +1263,17 @@ sudo signet set-repos alice --all                        # 전부(기본)
 PC가 꺼져 있을 때도 중요한 사건을 받도록 Discord·Slack·ntfy나 자기 서버로 보낼 수 있습니다. signet이 밖으로 거는 연결이고, 들어오는 길은 늘지 않습니다.
 
 ```bash
-echo 'https://discord.com/api/webhooks/…' | sudo tee /etc/signet/notify-url >/dev/null
-sudo ./install.sh --yes        # 파일 권한을 맞춥니다 (root:signet-notify 640)
-sudo signet notify-test
+sudo install -o root -g signet-notify -m 640 /dev/null /etc/signet/notify-url
+sudoedit /etc/signet/notify-url      # 주소 한 줄. 명령줄에 적으면 셸 기록에 남습니다
+sudoedit /etc/signet/projects.toml   # 아래 [notify] 를 적습니다
+sudo signet notify-test              # 형식을 적은 뒤에 시험합니다
 ```
+
+`format`을 적지 않으면 `json`으로 보내는데, Discord와 Slack은 그 형식을 받지 않습니다.
 
 ```toml
 [notify]
-format = "discord"         # discord · slack · ntfy · json
+format = "discord"         # discord · slack · ntfy · json(기본)
 min_severity = "critical"  # critical(기본) · warning · info
 ```
 
@@ -1282,7 +1295,8 @@ sudo ls -t /var/lib/signet/state/deploy-logs | head      # 배포 로그
 
 # 다시 배포 / 특정 커밋으로 되돌리기 (서명·이력·CI 확인 없음, root 의 판단)
 sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force
-sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force --commit <40자>
+sudo python3 -I -B /usr/local/lib/signet/run.py deploy --stack myapp --force --commit <40자> --pause
+                                                         # --pause 가 없으면 다음 주기에 끝 커밋이 다시 올라갑니다
 
 sudo signet doctor                                       # 서버 전체 점검
 sudo signet check myapp                                  # 스택 하나를 배포 없이 미리 확인
@@ -1302,8 +1316,8 @@ sudo signet revoke-token <기기>                          # 그 기기의 조�
 
 | 증상 | 볼 곳 |
 |---|---|
-| 새 커밋이 안 잡힌다 | `journalctl -u signet-watch`. 배포 키와 `known_hosts`를 확인합니다 |
-| `signature.status`가 `untrusted` | `allowed_signers`에 그 키가 없습니다. GitHub의 병합 단추로 만든 커밋을 받지 못했을 때도 이렇게 나오고, 그때는 `signature.note`에 까닭이 있습니다 ([GitHub에서 병합하기](#github에서-병합하기)) |
+| 새 커밋이 안 잡힌다 | 10분 넘게 받지 못하면 앱과 웹 화면에 까닭이 나오고 `새 커밋을 받지 못함` 알림이 옵니다. 자세한 기록은 `journalctl -u signet-watch -u signet-verify`. 배포 키와 `known_hosts`를 확인합니다 |
+| `signature.status`가 `untrusted` | 그 커밋을 볼 때 `allowed_signers`에 그 키가 없었습니다. 키를 등록한 뒤 새 커밋을 올립니다(이미 본 커밋은 다시 판정하지 않습니다). GitHub의 병합 단추로 만든 커밋을 받지 못했을 때도 이렇게 나오고, 그때는 `signature.note`에 까닭이 있습니다 ([GitHub에서 병합하기](#github에서-병합하기)) |
 | `rejected` · `이력` · "배포본(…)의 후속 커밋이 아님" | 브랜치의 이력이 다시 쓰였습니다. 의도한 것이면 앱에서 이어 받습니다 ([이력을 다시 썼을 때](#이력을-다시-썼을-때)) |
 | 배포가 시작되지 않는다 | 스택의 `mode`, 그리고 `/var/lib/signet/state/deploy/<스택>.json`의 `waiting`과 `result` |
 | `rejected` · `이력` · "현재 배포 커밋 확인 불가" | 손으로 한 번 배포합니다 ([배포 켜기 3](#3-손으로-한-번-배포)) |
@@ -1342,17 +1356,19 @@ sudo signet doctor
 | `/etc/signet/projects.toml` | 스택, 창구 주소, 수집 항목 | root |
 | `/etc/signet/allowed_signers` | 배포를 허락하는 서명 키 | root |
 | `/etc/signet/deploy/<스택>.sh` | 서버 스크립트 방식의 배포 절차 | root 700 |
-| `/etc/signet/watch/` | 저장소별 읽기 전용 배포 키, `known_hosts` | `signet` |
+| `/etc/signet/watch/` | 저장소별 읽기 전용 배포 키, `known_hosts` | 폴더는 root:signet 750, 키는 `signet` 600 |
 | `/etc/signet/ops-tokens` | 조회 토큰의 해시 | root, `signet-ops` 읽기 |
 | `/etc/signet/accounts.json` | 계정(비밀번호 해시, OTP 키). `signet add-account`가 만듭니다 | root, `signet-ops` 읽기 |
 | `/usr/local/bin/signet` | 관리 명령 | root |
 | `/etc/signet/gh-token`, `gh-owner` | GitHub 토큰(선택)과 그 주인의 계정 이름 | root 600 / 644 |
-| `/etc/signet/owners.json` | 앱에서 더한 저장소 소유자 | root |
+| `/etc/signet/owners.json`, `settings.json` | 앱에서 더한 저장소 소유자, 앱에서 고른 설정(OTP 필수) | root |
+| `/etc/signet/server-id` | 이 서버의 식별자. 서명한 승인이 이 서버의 것인지 견줍니다 | root |
 | `/etc/signet/notify-url` | 앱 밖 알림을 보낼 주소(선택) | root, `signet-notify` 읽기 |
 | `/etc/signet/stacks.d/` | 스택별 설정(`<이름>.toml`), 앱에서 추가한 스택(`<이름>.json`), 제외 표시 | root |
 | `/etc/signet/pending_signers.json`, `revoked_signers` | 승인을 기다리는 서명 키, 폐기한 키 | root |
 | `/var/lib/signet/deploy-private/` | 실패한 배포의 컨테이너 로그 | root 700 |
 | `/var/lib/signet/mirror`, `pending` | 감시가 받은 원본과 넘기는 묶음. 신뢰하지 않는 영역입니다 | `signet` |
+| `/var/lib/signet/pub` | 검증이 끝난 커밋. 감시가 읽고 새 커밋인지 가립니다 | root |
 | `/var/lib/signet/intake` | 검증이 쓰는 저장소 보관소 | root |
 | `/var/lib/signet/stage` | 배포할 커밋을 잠깐 풀어 두는 곳 | root |
 | `/var/lib/signet/enroll` | 창구가 확인을 마친 요청을 내려놓는 곳. 신뢰하지 않는 영역입니다 | `signet-ops` |

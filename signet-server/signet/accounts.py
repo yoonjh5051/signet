@@ -80,6 +80,7 @@ EVENT_ROLE = {
     "deploy_approval_pending": "viewer", "deploy_approved": "viewer", "deploy_approval_declined": "viewer",
     "approval_rejected": "viewer", "stack_added": "viewer", "stack_removed": "viewer", "history_accepted": "viewer",
     "container_unhealthy": "viewer", "container_recovered": "viewer",
+    "watch_failed": "viewer", "watch_recovered": "viewer",
     # 이력 이어 받기를 요청했다: 스택 요청을 하는 사람부터
     "history_accept_requested": "deployer",
     # 서명 키가 늘거나 줄었다: 커밋에 서명하는 사람부터
@@ -89,12 +90,17 @@ EVENT_ROLE = {
 EVENT_SELF = ("account_changed", "login_failed", "otp_failed")
 
 
+def event_self(e, me):
+    """그 계정 자신에게 생긴 일인가. 역할과 저장소 범위에 상관없이 본인에게 간다."""
+    return bool(me) and e.get("type") in EVENT_SELF and e.get("account") == me
+
+
 def event_for(e, role, me=None):
     """이 알림이 그 역할의 계정에 가는가. role 이 None 이면 전부(계정을 적어 두기 전에 등록한 기기)."""
     if role is None or role == "admin":
         return True
     kind = e.get("type")
-    if me and kind in EVENT_SELF and e.get("account") == me:
+    if event_self(e, me):
         return True
     need = EVENT_ROLE.get(kind) if isinstance(kind, str) else None
     return need is not None and ROLES.index(role) >= ROLES.index(need)

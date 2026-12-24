@@ -2,6 +2,7 @@
 import json
 import os
 import pwd
+import re
 import sys
 import tempfile
 import tomllib
@@ -121,6 +122,13 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("host", st)
         self.assertEqual(c.git_url(st), "git@github.com:me/app.git")
 
+    def test_proxy_help_lists_every_post_path(self):
+        """프록시에서 경로를 골라 넘기는 사람이 이 안내만 보고 적는다. 창구가 받는 POST 경로가 빠지면 그 기능이 막힌다."""
+        text = setup.proxy_help("127.0.0.1:3300", None)
+        for p in c.OPS_POST:
+            want = "/ops/v1/manage/*" if p.startswith("/manage/") else "/ops/v1" + p
+            self.assertRegex(text, re.escape(want) + r"(?![\w/-])", p)
+
     def test_add_stack_on_other_host(self):
         out = setup.add_stack(["wiki", "me/wiki", "--host", "git.example.com:2222"])
         st = c.load_config()["stacks"]["wiki"]
@@ -138,6 +146,8 @@ class SetupTest(unittest.TestCase):
         self.assertNotIn("host", c.load_config()["stacks"]["w5"])
 
     def test_add_and_remove_stack(self):
+        with self.assertRaisesRegex(setup.Fail, "https://"):          # 화면에 나가지 않을 주소는 받지 않는다
+            setup.add_stack(["blog", "me/blog", "--url", "http://blog.example.com"])
         out = setup.add_stack(["blog", "me/blog", "--url", "https://blog.example.com", "--ci", "ci.yml"])
         dd = f"{self.d}/root/blog"
         st = c.load_config()["stacks"]["blog"]

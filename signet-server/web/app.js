@@ -53,7 +53,10 @@
   }
   function safeUrl(u) { return typeof u === "string" && /^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?(?:\/[^\s"'<>]*)?$/.test(u) ? u : null; }
 
+  // 로그인이 바뀌면 올라간다. 앞 로그인의 요청이 뒤늦게 답을 받으면 버린다(다음 계정의 화면에 섞이지 않게).
+  var login = 0;
   function api(method, path, body) {
+    var mine = login, gone = function () { return new Promise(function () {}); };
     var opt = { method: method, credentials: "same-origin", cache: "no-store", headers: {} };
     if (method === "POST") {
       opt.headers["Content-Type"] = "application/json";
@@ -62,9 +65,13 @@
     }
     return fetch(API + path, opt).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (j) {
+        if (mine !== login) return gone();
         if (r.status === 401 && path !== "/web/login") { signedOut(); }
         return { ok: r.ok, status: r.status, data: j, retry: r.headers.get("Retry-After") };
       });
+    }).catch(function (e) {
+      if (mine !== login) return gone();
+      throw e;
     });
   }
 
@@ -98,7 +105,9 @@
   // ── 로그인 ──
   function signedOut() {
     if (!S.me) return;
+    login++;
     S.me = null; S.status = null; S.deploys = null; S.events = []; S.cursor = "";
+    S.signers = null; S.detail = {}; S.open = null; S.unseen = 0; S.err = null; S.live = false;
     clearTimeout(timers.status); clearTimeout(timers.events);
     draw();
   }
@@ -174,7 +183,7 @@
     api("GET", q).then(function (res) {
       if (!S.me) return;
       if (!res.ok) throw new Error("events");
-      var evs = res.data.events || [];
+      var evs = res.data.events || [], wasLive = S.live, unseen = S.unseen;
       if (res.data.cursor) S.cursor = res.data.cursor;
       if (evs.length) {
         S.events = evs.slice().reverse().concat(S.events).slice(0, 300);
@@ -188,8 +197,8 @@
       if (!first) evs.forEach(function (e) {        // 거부된 요청은 바로 알린다
         if (/_rejected$/.test(e.type || "") && e.type !== "deploy_rejected") toast((e.title || "요청 거부") + (e.detail ? ": " + e.detail : ""), true);
       });
-      else if (S.tab === "account") { /* 입력 중인 칸을 지우지 않는다 */ }
-      else if (S.tab === "events" || evs.length) draw();
+      // 알림 탭은 새 알림이 오거나 "재연결 중"이 풀리면 다시 그린다. 다른 탭은 메뉴의 개수가 바뀔 때만
+      if (S.tab === "events" ? first || evs.length || !wasLive : S.unseen !== unseen) draw();
       // 바로 빈 응답이 오면(기다리는 자리가 찼을 때) 1초 쉰다
       timers.events = setTimeout(pollEvents, !evs.length && Date.now() - started < 1000 ? 1000 : 0);
     }).catch(function () {
@@ -230,7 +239,8 @@
           st.group ? h("span", { class: "tag", text: st.group }) : null,
           st.mode !== "enforce" ? h("span", { class: "tag", text: "관찰" }) : null),
         h("div", { class: "line2 mono repo", text: (st.host ? st.host + "/" : "") + (st.repo || "") + " @ " + (st.branch || "") })),
-      h("td", { "data-label": "상태" }, badge(STATE, st.state), why ? h("div", { class: "line2", text: why }) : null),
+      h("td", { "data-label": "상태" }, badge(STATE, st.state),
+        st.watch_error ? h("div", { class: "line2 sig bad", text: ago(st.watch_error.since) + "부터 새 커밋을 받지 못함" }) : null, why ? h("div", { class: "line2", text: why }) : null),
       h("td", { "data-label": "끝 커밋" },
         h("div", null, h("span", { class: "mono", text: sha(st.github_tip) }), " ", sigEl),
         h("div", { class: "line2 subject", title: st.github_tip_subject || "", text: st.github_tip_subject || "" })),
@@ -254,6 +264,7 @@
 
     var issues = [];
     if (stale) issues.push("상태 갱신 지연 · 마지막 갱신 " + ago(s.generated_at));
+    stacks.forEach(function (x) { if (x.watch_error) issues.push(x.name + ": 새 커밋을 받지 못함 · " + x.watch_error.reason); });
     trouble.forEach(function (x) { issues.push(x.name + ": " + ((x.last_deploy || {}).reason || STATE[x.state][0])); });
     unhealthy.forEach(function (n) { issues.push("컨테이너 비정상: " + n); });
     if (s.github && s.github.token && s.github.token !== "ok") issues.push("GitHub 토큰 거부됨 · CI 확인 불가");
@@ -269,7 +280,7 @@
         h("div", null, h("h1", { text: "개요" }),
           h("p", { class: "sub", text: "스택 " + stacks.length + "개 · 마지막 갱신 " + ago(s.generated_at) })),
         null),
-      issues.length ? h("div", { class: "notice" + (trouble.length || unhealthy.length ? " bad" : "") },
+      issues.length ? h("div", { class: "notice" + (trouble.length || unhealthy.length || stacks.some(function (x) { return x.watch_error; }) ? " bad" : "") },
         h("b", { text: "주의 " + issues.length + "건" }), h("ul", null, issues.map(function (t) { return h("li", { text: t }); }))) : null,
       h("dl", { class: "stats" },
         stat("최신 스택", synced + " / " + stacks.length, trouble.length ? "문제 " + trouble.length : "", "", true),

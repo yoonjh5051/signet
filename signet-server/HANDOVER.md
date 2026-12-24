@@ -4,7 +4,7 @@
 
 ## 0. 이 문서
 
-서버 쪽에서 정해 두고 지키는 것, 그 까닭, 남은 위험과 남은 일, 하지 않기로 한 것을 적는다. 지금 코드(`VERSION` 0.15.5) 기준이다.
+서버 쪽에서 정해 두고 지키는 것, 그 까닭, 남은 위험과 남은 일, 하지 않기로 한 것을 적는다. 지금 코드(`VERSION` 0.15.6) 기준이다.
 
 - 무엇이 언제 왜 바뀌었는지는 [../CHANGELOG.md](../CHANGELOG.md), 기존 서버에서 손볼 것은 [UPGRADING.md](UPGRADING.md), 창구의 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)에 있다. 여기에 옮겨 적지 않는다.
 - 먼저 읽을 것: [README.md](README.md)의 "보안 설정"과 "보안 설계", 명세, [../signet-client/HANDOVER.md](../signet-client/HANDOVER.md).

@@ -357,6 +357,7 @@ fn stack_state(s: &Stack) -> (&'static str, Tone) {
     match s.state {
         StackState::Deploying | StackState::Failed | StackState::Rejected | StackState::Skipped | StackState::WaitingRepo | StackState::Paused | StackState::WaitingApproval => state_label(s.state),
         _ if s.waiting_ci.is_some() => ("CI 대기", Tone::Accent),
+        _ if s.watch_error.is_some() => ("확인 불가", Tone::Danger), // 새 커밋을 받지 못해 최신인지 알 수 없다
         _ if s.in_sync => ("최신", Tone::Neutral),
         other => state_label(other),
     }

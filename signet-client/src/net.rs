@@ -202,8 +202,8 @@ pub enum NameCheckResult {
     /// 쓰이지 않는 이름이다 (또는 승인 없이 토큰을 다시 받던 옛 서버). 그대로 등록한다.
     Free,
     /// 이 키가 이미 허용돼 있다. 토큰만 다시 받는 등록이고, 이 키로 서명한 `token_renew` 승인을 붙인다 (v0.13).
-    /// `server_id` 는 그 승인의 `server:` 줄.
-    Renew { server_id: String },
+    /// `server_id` 는 그 승인의 `server:` 줄, `key_name` 은 그 키가 등록된 이름(0.15.6 서버부터 준다).
+    Renew { server_id: String, key_name: Option<String> },
     /// 같은 이름의 다른 기기가 있다. 등록하면 그 기기는 다시 등록해야 한다.
     InUse,
     /// 이 창구가 없는 옛 서버(404). 묻지 않고 등록하고 응답의 `replaces` 를 본다.
@@ -228,7 +228,7 @@ pub fn check_name(shared: Arc<Shared>, username: String, password: Secret, publi
         drop(password);
         let result = match outcome {
             Ok(NameCheckOutcome::Checked(c)) if c.same_key == Some(true) && c.server_id.is_some() => {
-                NameCheckResult::Renew { server_id: c.server_id.unwrap_or_default() }
+                NameCheckResult::Renew { server_id: c.server_id.unwrap_or_default(), key_name: c.key_name }
             }
             Ok(NameCheckOutcome::Checked(c)) if c.would_replace() => NameCheckResult::InUse,
             Ok(NameCheckOutcome::Checked(_)) => NameCheckResult::Free,
@@ -329,6 +329,7 @@ pub fn enroll_error_text(code: &str) -> String {
         "bad_request" => "요청이 올바르지 않습니다. 입력한 내용을 확인하세요.".into(),
         "rate_limited" => "시도 횟수를 넘었습니다. 10분 후 다시 시도하세요.".into(),
         "signature_required" => "이미 등록된 키입니다. 이 키로 서명해야 토큰을 다시 받습니다. 다시 '등록'을 누르세요.".into(),
+        "key_name" => "이 키는 다른 기기 이름으로 등록돼 있습니다. 처음 등록할 때 쓴 이름으로 다시 하세요.".into(),
         "not_found" => "서버에서 키 등록이 꺼져 있습니다.".into(),
         "unavailable" => "서버가 응답하지 않습니다. 잠시 후 다시 시도하세요.".into(),
         other => format!("등록하지 못했습니다 ({other})."),

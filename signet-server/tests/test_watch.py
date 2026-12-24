@@ -94,6 +94,36 @@ class WatchTest(unittest.TestCase):
             os.unlink(f"{c.PUB}/prod.tip")
 
 
+    def test_failures_are_noted(self):
+        """실패를 스택마다 적어 둔다(수집 부품이 읽어 알린다). 이어지는 동안 처음 시각을 지키고, 풀리면 지운다."""
+        def noted():
+            return c.read_json(c.watch_failures(), {})
+        self.git("branch", "-D", "dev")
+        self.watch()
+        got = noted()
+        self.assertEqual((list(got), got["dev"]["error"]), (["dev"], "조회 실패: dev 브랜치가 저장소에 없음"))
+        c.write_json(c.watch_failures(), {"dev": dict(got["dev"], since="2026-12-24T00:00:00Z"), "gone": got["dev"]})
+        self.watch()
+        got = noted()
+        self.assertEqual((list(got), got["dev"]["since"]), (["dev"], "2026-12-24T00:00:00Z"))     # 설정에 없는 스택은 지운다
+        self.git("branch", "dev")
+        self.watch()
+        self.assertEqual(noted(), {})
+        # 넘긴 커밋을 검증 부품이 가져가지 않는다
+        self.watch()
+        self.assertEqual(noted(), {})
+        old = os.stat(f"{c.PENDING}/dev.json").st_mtime - watch.STUCK - 60
+        os.utime(f"{c.PENDING}/dev.json", (old, old))
+        self.assertEqual(self.watch()[0], 1)
+        self.assertEqual(list(noted()), ["dev"])
+
+    def test_reason_is_readable(self):
+        self.assertTrue(watch.why("git@github.com: Permission denied (publickey).\nfatal: x").startswith("배포 키가 거부됨 (git@github.com"))
+        changed = "@" * 59 + "\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n" + "@" * 59 + "\nHost key verification failed."
+        self.assertTrue(watch.why(changed).startswith("저장소 서버의 호스트 키가 바뀜 (WARNING"))
+        self.assertEqual(watch.why("fatal: something\n else"), "fatal: something else")
+
+
 class TokenCommandTest(unittest.TestCase):
     """token.sh 는 '<sha256> <기기> [계정]' 줄에서 기기 이름만 본다."""
 

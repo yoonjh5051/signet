@@ -92,6 +92,9 @@ impl App {
                         None => add(Tone::Danger, format!("{}: 마지막 커밋이 허용되지 않은 키로 서명됐습니다.", s.name), open()),
                     }
                 }
+                if let Some(w) = &s.watch_error {
+                    add(Tone::Danger, format!("{}: 서버가 새 커밋을 받지 못하고 있습니다. {}", s.name, w.reason.as_deref().unwrap_or("")), open());
+                }
                 match self.unknown_tip(s) {
                     Some(true) => add(Tone::Danger, format!("{}: 내 키로 서명됐는데 이 PC의 서명 기록에 없습니다.", s.name), open()),
                     Some(false) => add(Tone::Warn, format!("{}: 마지막 커밋이 이 PC의 서명 기록에 없습니다.", s.name), open()),

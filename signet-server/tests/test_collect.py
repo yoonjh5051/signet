@@ -68,6 +68,40 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(ask(new=False), (A, "passed"))
         self.assertEqual(ask(new=True), (B, "unknown"))
 
+    def test_stalled_watch_is_reported(self):
+        """저장소를 읽지 못하는 일이 이어지면 상태와 사건으로 알린다. 한두 번의 끊김은 알리지 않는다."""
+        self.addCleanup(setattr, c, "MIRROR", c.MIRROR)
+        c.MIRROR = self.d
+        ago = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - s))    # noqa: E731
+        cfg = {"mode": "enforce", "stacks": {n: {"repo": f"o/{n}", "branch": "main", "deploy_dir": f"{self.d}/{n}"} for n in ("web", "api")}}
+        cfg["stacks"]["new"] = {"repo": "o/new", "branch": "main", "deploy_dir": f"{self.d}/new", "managed": True}
+        for n in ("web", "api"):
+            c.write_json(f"{c.STATE}/stacks/{n}.json", {"tip": A, "ci": {"state": "none"}})
+        prev = {}
+
+        def look(watch=None, verify=None):
+            nonlocal prev
+            c.write_json(c.watch_failures(), watch or {})
+            c.write_json(c.verify_failures(), verify or {})
+            prev = {"stacks": collect.stacks(cfg, prev)}
+            return {x["name"]: x["watch_error"]["reason"] for x in prev["stacks"] if x.get("watch_error")}
+        bad = lambda since, at=0, error="조회 실패: 배포 키가 거부됨": {"error": error, "since": ago(since), "at": ago(at)}   # noqa: E731
+        self.assertEqual(look({"web": bad(120)}), {})
+        self.assertEqual(self.events(), [])
+        # 배포 키를 아직 등록하지 않은 새 스택은 "저장소 대기"로 따로 보인다
+        self.assertEqual(look({"web": bad(900), "new": bad(900)}), {"web": "조회 실패: 배포 키가 거부됨"})
+        look({"web": bad(960)})
+        self.assertEqual([k for k, _ in self.events()], ["watch_failed"])               # 이어지는 동안 한 번만
+        self.assertEqual(look({}, {"api": bad(900, error="묶음 확인 실패: x")}), {"api": "묶음 확인 실패: x"})
+        self.assertEqual([k for k, _ in self.events()], ["watch_failed", "watch_recovered", "watch_failed"])
+        self.assertEqual(look({}, {"api": bad(9000, at=7200)}), {})                    # 지나간 실패
+        # 감시의 파일은 권한 없는 계정이 쓴다: 모양이 틀린 것은 버리고 글자는 다듬는다
+        self.assertEqual(look({"web": bad(900, error="a\x1b[31m\nb" + "x" * 500), "api": {"since": "어제"}, "x": 3}),
+                         {"web": ("a[31mb" + "x" * 500)[:200]})
+        with open(c.watch_failures(), "w") as f:
+            f.write("[1]")
+        self.assertEqual(collect.receive_errors(), {})
+
     def test_docker_silence_is_not_recovery(self):
         """docker 가 한 번 답하지 못했다고 "정상화"로 알리지 않는다. 그사이 정말 나아졌으면 그때 알린다."""
         bad = {"running": 1, "total": 2, "unhealthy": ["web-api-1"]}

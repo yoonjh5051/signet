@@ -96,8 +96,47 @@ class GithubTokenTest(unittest.TestCase):
         self.assertEqual(self.calls, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class LookupTest(unittest.TestCase):
+    """GitHub 의 답을 읽는 부분."""
+
+    def answer(self, value):
+        self.asked = []
+        self.addCleanup(setattr, c, "gh_get", c.gh_get)
+        c.gh_get = lambda path: (self.asked.append(path), value(path) if callable(value) else value)[1]
+
+    def test_ci_workflow_state(self):
+        """성공으로 읽는 것은 끝난 실행의 success 하나뿐이다. 모르면 unknown 이다(배포하지 않는 쪽)."""
+        sha = "a" * 40
+        run = lambda **k: {"workflow_runs": [k, {"status": "completed", "conclusion": "success"}]}    # noqa: E731
+        for got, want in ((run(status="completed", conclusion="success"), "passed"),
+                          (run(status="completed", conclusion="failure"), "failed"),
+                          (run(status="completed", conclusion="cancelled"), "failed"),
+                          (run(status="completed", conclusion=None), "failed"),
+                          (run(status="in_progress", conclusion=None), "pending"), (run(status="queued"), "pending"),
+                          ({"workflow_runs": []}, "none"), ({}, "unknown"), (None, "unknown"), ([], "unknown")):
+            self.answer(got)
+            self.assertEqual(c.ci_workflow_state("o/r", "ci.yml", sha), want, got)
+        self.assertEqual(self.asked, [f"repos/o/r/actions/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=5"])
+        for wf, s in (("../x.yml", sha), ("ci", sha), ("ci.yml", "main")):
+            self.assertEqual(c.ci_workflow_state("o/r", wf, s), "unknown")
+        self.assertEqual(len(self.asked), 1)                            # 형식이 틀리면 묻지 않는다
+
+    def test_org_repos_are_listed(self):
+        """허락한 소유자가 조직 하나뿐이어도 그 조직의 저장소를 받아 온다."""
+        from signet import repos
+
+        def reply(path):
+            if not path.startswith("user/repos"):
+                return [{"name": "main"}]
+            own = [{"name": "x", "full_name": "bot/x", "default_branch": "main"}]
+            return own + [{"name": "t", "full_name": "my-org/t", "default_branch": "main"}] * ("organization_member" in path)
+        self.answer(reply)
+        for name, value in (("gh_audit", lambda *a, **k: None), ("load_config", lambda: {}), ("gh_owner", lambda: "bot"), ("owners", None)):
+            self.addCleanup(setattr, c, name, getattr(c, name))
+            setattr(c, name, value)
+        for allowed, want in ((["My-Org"], ["my-org/t"]), (["Bot"], ["bot/x"]), (["bot", "my-org"], ["bot/x", "my-org/t"])):
+            c.owners = lambda cfg, allowed=allowed: allowed
+            self.assertEqual([r["full_name"] for r in repos.fetch()], want)
 
 
 class TokenAuditTest(unittest.TestCase):
@@ -205,3 +244,6 @@ class TokenOwnerTest(unittest.TestCase):
         open(c.GH_OWNER_FILE, "w").write("octocat\n")                    # 0.13 이전의 한 줄 형식
         self.assertEqual((c.gh_owner(), c.trusted_gh_owner(), c.owners({})), ("octocat", "octocat", ["octocat"]))
 
+
+if __name__ == "__main__":
+    unittest.main()

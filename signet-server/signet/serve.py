@@ -213,13 +213,13 @@ def any_signer():
     return False
 
 
-def key_allowed(key):
-    """이미 허용 목록에 있는 키인가(그러면 조회 토큰만 다시 받는 요청이다). 읽지 못하면 아니라고 본다."""
+def key_owner(key):
+    """이미 허용 목록에 있는 키면 그 이름(그러면 조회 토큰만 다시 받는 요청이다). 없거나 읽지 못하면 None."""
     try:
         with open(f"{c.ETC}/allowed_signers", encoding="utf-8") as f:
-            return any(key in ln.split() for ln in f if ln.strip() and not ln.startswith("#"))
+            return next((ln.split()[0] for ln in f if ln.strip() and not ln.startswith("#") and key in ln.split()), None)
     except OSError:
-        return False
+        return None
 
 
 def addr(text):
@@ -773,9 +773,12 @@ class H(BaseHTTPRequestHandler):
             sg = read_json("signers.json") or {}
             taken = (any(d == text("name") for d, _ in tokens().values())
                      or any(x.get("principal") == text("name") for x in sg.get("signers", [])))
+            owner = key_owner(m.group(2)) if m else None
             return self.send(200, {"name": text("name"), "in_use": taken,
                                    "pending": any(x.get("principal") == text("name") for x in sg.get("pending", [])),
-                                   "same_key": bool(m and key_allowed(m.group(2))),
+                                   "same_key": owner is not None,
+                                   # 그 키는 이 이름으로만 토큰을 다시 받는다
+                                   **({"key_name": owner} if owner is not None else {}),
                                    # 이미 허용된 키로 토큰을 다시 받을 때 서명할 서버 식별자(로그인을 한 번 더 하지 않게)
                                    "server_id": c.server_id()})
 
@@ -795,7 +798,10 @@ class H(BaseHTTPRequestHandler):
             # 이미 허용된 키로 토큰을 다시 받으려면 그 키로 서명한 승인(token_renew)을 붙인다(키를 가졌다는 증명)
             ap = b.get("approval")
             renew = None
-            if key_allowed(m.group(2)):
+            owner = key_owner(m.group(2))
+            if owner is not None:
+                if owner != text("name"):       # root 부품이 받지 않을 요청이다. 쓰지 못할 토큰을 내주지 않는다
+                    return self.send(400, {"error": "key_name", "name": owner})
                 if not (isinstance(ap, dict) and isinstance(ap.get("payload"), str) and isinstance(ap.get("signature"), str)
                         and 0 < len(ap["payload"]) <= 1000 and 0 < len(ap["signature"]) <= 4000):
                     return self.send(400, {"error": "signature_required"})
@@ -815,7 +821,7 @@ class H(BaseHTTPRequestHandler):
             res = {"status": "accepted", "principal": text("name"), "fingerprint": fp, "token": token}
             # 새 키가 서버의 승인을 기다리게 될 요청이면 앱에 미리 알려 준다(판단은 root 부품이 한다).
             # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
-            if not key_allowed(m.group(2)):
+            if owner is None:
                 first = not any_signer() and accounts.role_of(acc.get(got[0])) == "admin"    # 첫 키는 승인 없이 등록된다
                 if not first:                   # 그 밖의 새 키는 이미 허용된 키의 서명 승인을 기다린다
                     res["approval"] = "pending"
@@ -1171,17 +1177,20 @@ class H(BaseHTTPRequestHandler):
         def mine(lst):
             """역할이 받을 알림만 내보낸다(accounts.EVENT_ROLE). 범위를 정해 둔 계정에는 보이는 스택의 것만.
 
-            요청한 주소는 admin 에게만 간다. 배포 승인 대기는 승인할 수 있는 사람에게만 눈에 띄게 보낸다.
+            요청한 주소는 admin 에게만 간다(설명 글에 든 것도 뺀다). 배포 승인 대기는 승인할 수 있는 사람에게만 눈에 띄게 보낸다.
             """
             if seen is not None:
-                lst = [e for e in lst if e.get("stack") in seen]
+                lst = [e for e in lst if e.get("stack") in seen or accounts.event_self(e, me)]
             if full:
                 return lst
             out, who_ok = [], None
             for e in lst:
                 if not accounts.event_for(e, role, me):
                     continue
+                addr_ = e.get("ip")
                 e = {k: v for k, v in e.items() if k != "ip"}
+                if isinstance(addr_, str) and len(addr_) >= 3 and isinstance(e.get("detail"), str):
+                    e["detail"] = e["detail"].replace(f"{addr_}에서 ", "").replace(addr_, "-")
                 if e.get("type") == "deploy_approval_pending":
                     if who_ok is None:
                         who_ok = {x.get("name"): (x.get("approval") or {}).get("approvers")

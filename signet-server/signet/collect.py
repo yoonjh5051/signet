@@ -1,4 +1,5 @@
 """수집: 서버 상태를 모아 status.json 을 만들고, 달라진 것을 사건으로 남긴다. root, 1분마다."""
+import calendar
 import glob
 import json
 import os
@@ -211,8 +212,44 @@ def history_blocked(name, dep, tip):
     return out
 
 
+RECEIVE_GRACE = 600                     # 이만큼 이어진 실패만 알린다(한두 번의 끊김은 흔하다)
+
+
+def receive_errors():
+    """새 커밋을 받지 못하고 있는 스택. {이름: {"since", "reason"}}
+
+    감시가 저장소를 조회하지 못하거나 검증이 넘겨받은 커밋을 꺼내지 못하면 화면에는 마지막 상태가 그대로 남아
+    "최신"처럼 보인다. 그 부품들이 적어 둔 실패(common.note_failure)를 읽어, 이어지고 있는 것만 돌려준다.
+    """
+    def read(path):
+        try:                            # 감시의 파일은 권한 없는 계정이 쓴다: 링크·FIFO 를 따라가지 않는다
+            got = json.loads(c.read_untrusted(path, 1 << 20))
+        except (OSError, ValueError, RecursionError):
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    def secs(ts):
+        try:
+            return calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M:%SZ"))
+        except (TypeError, ValueError):
+            return None
+    out, now = {}, time.time()
+    # 검증의 실패는 감시가 다시 넘길 때(1분마다) 새로 적힌다. 오래된 것은 지나간 일이다(브랜치를 앞의 커밋으로 되돌린 경우)
+    for path, live in ((c.watch_failures(), None), (c.verify_failures(), 1800)):
+        for name, e in read(path).items():
+            if not isinstance(e, dict) or name in out:
+                continue
+            since, at = secs(e.get("since")), secs(e.get("at"))
+            if since is None or now - since < RECEIVE_GRACE or (live and (at is None or now - at > live)):
+                continue
+            text = e.get("error") if isinstance(e.get("error"), str) else "?"
+            out[name] = {"since": e["since"], "reason": "".join(ch for ch in text if ch.isprintable())[:200]}
+    return out
+
+
 def stacks(cfg, prev):
     res = []
+    stuck = receive_errors()
     for name, st in cfg["stacks"].items():
         s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
         tip = s.get("tip")
@@ -255,6 +292,13 @@ def stacks(cfg, prev):
             c.emit("deploy_observed", "info", f"{name} 배포 감지",
                    f"배포본이 바뀌었습니다({old['deployed_commit'][:7]} → {deployed[:7]}).", stack=name, commit=deployed)
         in_sync = bool(tip and deployed and tip == deployed)
+        # 아직 한 번도 읽지 못한 원격 추가 스택은 "저장소 대기"(배포 키 등록 전)로 따로 보인다
+        we = stuck.get(name) if tip or not st.get("managed") else None
+        if we and not old.get("watch_error"):
+            c.emit("watch_failed", "warning", f"{name} 새 커밋을 받지 못함",
+                   f"{we['reason']}. 고칠 때까지 새로 올린 커밋은 배포되지 않습니다.", stack=name)
+        elif old.get("watch_error") and not we:
+            c.emit("watch_recovered", "info", f"{name} 새 커밋을 다시 받음", "", stack=name)
         hb = history_blocked(name, dep, tip) if mode == "enforce" else None
         res.append({
             "name": name, "repo": st["repo"], "branch": st["branch"],
@@ -284,6 +328,8 @@ def stacks(cfg, prev):
             "in_sync": in_sync,
             # 이력이 바뀌어 거부된 끝 커밋(서명한 승인으로 이어 받을 수 있다). 그런 상태가 아니면 키를 넣지 않는다
             **({"history_blocked": hb} if hb else {}),
+            # 새 커밋을 받지 못하고 있으면 {"since", "reason"}. 그동안 끝 커밋과 상태는 마지막으로 받은 때의 것이다
+            **({"watch_error": we} if we else {}),
             "state": ("deploying" if dep.get("running") else
                       "paused" if c.paused(name) and mode == "enforce" else
                       "waiting_approval" if (dep.get("waiting") or {}).get("approval") == "pending"
