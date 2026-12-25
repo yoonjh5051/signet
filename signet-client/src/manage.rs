@@ -232,8 +232,9 @@ pub enum ApproveFor {
     Manage { login: u64, op: Op, body: Value },
     /// 이미 허용된 이 키로 조회 토큰을 다시 받는다 (등록 화면, `token_renew`).
     Renew,
-    /// 스택 요청 창의 이력 이어 받기 (`history_accept`). 세션은 창이 들고 있다. 그 스택과 커밋의 창에만 붙인다.
-    Stack { name: String, commit: String },
+    /// 스택 요청 창의 승인: 이력 이어 받기(`history_accept`), 추가(`stack_add`), 제외(`stack_remove`).
+    /// 세션은 창이 들고 있다. 같은 대상(`target`)을 기다리는 창에만 붙인다.
+    Stack { name: String, target: String, title: &'static str },
 }
 
 /// 서명한 승인을 기다리는 요청. 서명 창이 이것을 들고 있다.
@@ -261,16 +262,16 @@ impl ApproveJob {
         match &self.purpose {
             ApproveFor::Manage { op, .. } => op.label(),
             ApproveFor::Renew => "토큰 다시 받기".into(),
-            ApproveFor::Stack { .. } => "이력 이어 받기".into(),
+            ApproveFor::Stack { .. } => self.what.clone(),
         }
     }
 
     /// 서명 창의 제목.
     pub fn title(&self) -> &'static str {
-        match self.purpose {
+        match &self.purpose {
             ApproveFor::Manage { .. } => "관리 요청을 승인합니다",
             ApproveFor::Renew => "이 키로 토큰을 다시 받습니다",
-            ApproveFor::Stack { .. } => "바뀐 이력을 이어 받습니다",
+            ApproveFor::Stack { title, .. } => title,
         }
     }
 }
@@ -885,7 +886,7 @@ impl App {
                 self.manage_send(login, op, body);
             }
             ApproveFor::Renew => self.ob_renew_signed(approval, issued),
-            ApproveFor::Stack { name, commit } => self.stack_history_signed(&name, &commit, approval),
+            ApproveFor::Stack { name, target, .. } => self.stack_signed(&name, &target, approval),
         }
     }
 
@@ -893,7 +894,7 @@ impl App {
         match job.purpose {
             ApproveFor::Manage { .. } => self.mg_notice(NoticeKind::Error, why),
             ApproveFor::Renew => self.ob_renew_failed(why),
-            ApproveFor::Stack { name, commit } => self.stack_history_sign_failed(&name, &commit, why),
+            ApproveFor::Stack { name, target, .. } => self.stack_sign_failed(&name, &target, why),
         }
     }
 

@@ -522,8 +522,10 @@ pub struct StackArgs {
     pub reason: Option<String>,
     /// 승인·거부·되돌리기·이력 이어 받기의 대상 커밋.
     pub commit: Option<String>,
-    /// 서명한 승인 `{payload, signature}` (이력 이어 받기).
+    /// 서명한 승인 `{payload, signature}` (이력 이어 받기, 서버 0.16 부터는 추가·제외도).
     pub approval: Option<serde_json::Value>,
+    /// 제외하면서 치울 것 (서버 0.16).
+    pub cleanup: Option<&'static str>,
 }
 
 pub enum StackResult {
@@ -543,7 +545,7 @@ pub fn stack_request(shared: Arc<Shared>, op: StackOp, session: Secret, name: St
             StackOp::Reject => Some("reject"),
             _ => None,
         };
-        let req = StackRequest { name: &name, repo: args.repo.as_deref(), branch: args.branch.as_deref(), reason: args.reason.as_deref(), commit: args.commit.as_deref(), action, approval: args.approval.as_ref() };
+        let req = StackRequest { name: &name, repo: args.repo.as_deref(), branch: args.branch.as_deref(), reason: args.reason.as_deref(), commit: args.commit.as_deref(), action, approval: args.approval.as_ref(), cleanup: args.cleanup };
         let body = match serde_json::to_vec(&req) {
             Ok(b) => b,
             Err(e) => return post(Msg::StackRequest(StackResult::Failed(e.to_string()))),

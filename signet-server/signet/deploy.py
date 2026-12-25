@@ -144,6 +144,7 @@ def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, st
     d.pop("waiting", None)
     if result == "succeeded":
         d.update({"deployed_commit": tip, "deployed_at": at})
+        d.pop("down", None)             # 제외하면서 내렸던 컨테이너가 다시 올라왔다
     c.write_json(dstate_path(name), d)
     short = f"{tip[:7]} {(rec['subject'] or '')[:80]}".strip()
     kind, sev, label = {
@@ -1240,7 +1241,8 @@ def tick(name, st, cfg):
     if hist and d.get("attempt") == tip and d.get("result") == "rejected" and d.get("failed_step") == "이력":
         d.pop("attempt", None)          # 이력 때문에 거부했던 그 커밋을 다시 판정한다(서명 확인은 아래에서 똑같이)
         d.pop("waiting", None)
-    if tip == old or d.get("attempt") == tip:
+    # 제외하면서 컨테이너를 내린 스택을 되살렸으면(down), 배포본이 그대로여도 한 번 더 배포해 컨테이너를 올린다
+    if (tip == old and not d.get("down")) or d.get("attempt") == tip:
         return
     # 첫 배포: 원격으로 추가한 스택이거나, 서버에서 추가했고 배포 폴더가 아직 비어 있는 스택.
     # 어느 쪽이든 서명은 아래에서 똑같이 확인하고, 이미 무엇인가 든 폴더에는 풀지 않는다(prepare_new_dir).
@@ -1400,6 +1402,164 @@ def manual(argv):
     return 0 if rec["result"] == "succeeded" else 1
 
 
+TEARDOWN_KEEP = ("/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/opt", "/proc", "/root", "/run", "/sbin",
+                 "/srv", "/sys", "/tmp", "/usr", "/var")
+
+
+def own_containers(name, dd):
+    """이 스택이 올린 컨테이너. 반환: ([id], {compose 프로젝트 이름}). docker 에 묻지 못하면 RuntimeError.
+
+    프로젝트 이름만으로 고르지 않는다. 검사한 설정으로 올렸거나(정해진 절차) 배포 폴더에서 올린(서버 스크립트)
+    것만 이 스택의 것이다. 이름이 같은 남의 컨테이너를 건드리지 않는다.
+    """
+    fmt = "\t".join('{{.Label "%s"}}' % k for k in (PRUNE_LABEL, PRUNE_LABEL + ".config_files", PRUNE_LABEL + ".working_dir"))
+    rc, out, err = c.run(["docker", "ps", "-a", "--format", "{{.ID}}\t" + fmt], cwd="/", env=compose_env(), timeout=60)
+    if rc != 0:
+        raise RuntimeError(f"docker ps 실패: {last_line(err)}")
+    mine, real = checked_path(name), os.path.realpath(dd) if dd else None
+    ids, projects = [], set()
+    for line in out.splitlines():
+        cid, project, files, wd = (line.split("\t") + ["", "", ""])[:4]
+        if cid and (mine in files.split(",") or (real and wd and os.path.realpath(wd) == real)):
+            ids.append(cid)
+            if PROJECT_RE.match(project):
+                projects.add(project)
+    return ids, projects
+
+
+def take_down(name, dd):
+    """이 스택의 컨테이너와 그 프로젝트의 네트워크를 내린다. 이름 붙은 볼륨은 지우지 않는다. 반환: 내린 컨테이너 수.
+
+    compose 파일을 다시 읽지 않는다(배포 폴더의 파일은 검사 뒤에 바뀌었을 수 있다). docker 에 직접 시킨다.
+    """
+    ids, projects = own_containers(name, dd)
+    if ids:
+        c.run(["docker", "stop", "-t", "30", *ids], cwd="/", env=compose_env(), timeout=60 + 35 * len(ids))
+        rc, _, err = c.run(["docker", "rm", "-f", *ids], cwd="/", env=compose_env(), timeout=120)
+        left = own_containers(name, dd)[0]
+        if left:
+            raise RuntimeError(f"컨테이너 {len(left)}개를 지우지 못함: {last_line(err) or 'docker rm 실패'}")
+    for project in sorted(projects):
+        rc, out, _ = c.run(["docker", "network", "ls", "-q", "--filter", f"label={PRUNE_LABEL}={project}"],
+                           cwd="/", env=compose_env(), timeout=60)
+        for net in out.split() if rc == 0 else []:      # 다른 컨테이너가 붙어 있는 네트워크는 docker 가 지우지 않는다
+            c.run(["docker", "network", "rm", net], cwd="/", env=compose_env(), timeout=60)
+    return len(ids)
+
+
+def wipe_problem(name, dd, others):
+    """배포 폴더를 통째로 지워도 되는가. 반환: 안 되는 까닭 또는 None. others: 다른 스택의 배포 폴더 {이름: 경로}"""
+    if not isinstance(dd, str) or not dd.startswith("/") or ".." in dd.split("/"):
+        return "배포 폴더를 알 수 없음"
+    dd = os.path.normpath(dd)
+    if dd in TEARDOWN_KEEP or dd.count("/") < 2:
+        return f"{dd} 는 지우지 않음 (시스템 폴더이거나 너무 위의 폴더)"
+    try:
+        mode = os.lstat(dd).st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"배포 폴더를 볼 수 없음: {e.strerror}"
+    if not stat.S_ISDIR(mode):
+        return "배포 폴더가 링크이거나 폴더가 아님"
+    if os.path.ismount(dd):
+        return "배포 폴더에 다른 파일 시스템이 물려 있음"
+    real = os.path.realpath(dd)
+    inside = lambda a, b: a == b or a.startswith(b.rstrip("/") + "/")    # noqa: E731
+    for other, path in sorted(others.items()):
+        op = os.path.realpath(path) if isinstance(path, str) and path.startswith("/") else None
+        if other != name and op and (inside(op, real) or inside(real, op)):
+            return f"배포 폴더가 {other} 스택의 폴더와 겹침"
+    for own in (c.VAR, c.ETC, c.STATE):
+        op = os.path.realpath(own)
+        if inside(op, real) or inside(real, op):
+            return f"배포 폴더가 signet 의 폴더({own})와 겹침"
+    return None
+
+
+def forget_stack(name):
+    """모두 지운 스택에 대해 남겨 둔 것을 치운다: 배포 상태, 서명 판정, 검사한 설정과 .env 사본, 받아 둔 커밋, 한 번짜리 요청."""
+    for p in (dstate_path(name), f"{c.STATE}/stacks/{name}.json", checked_path(name), checked_env_path(name),
+              f"{HOME}/{name}.run.sh", f"{c.PUB}/{name}.tip", f"{c.PENDING}/{name}.json", f"{c.PENDING}/{name}.bundle",
+              c.approval_path(name), history_path(name), f"{c.STATE}/deploy/{name}.paused",
+              f"{c.STATE}/deploy/{name}.rollback", f"{c.STATE}/deploy/{name}.retry"):
+        c.discard(p)
+    shutil.rmtree(f"{STAGE}/{name}", ignore_errors=True)
+    rc, out, _ = c.run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}", f"signet-rollback/{name.lower()}"],
+                       cwd="/", env=compose_env(), timeout=60)
+    for tag in out.split() if rc == 0 else []:          # 되돌리기에 쓰려고 붙잡아 둔 이미지의 이름표
+        c.run(["docker", "rmi", tag], cwd="/", env=compose_env(), timeout=60)
+
+
+def teardown(name, req, cfg_all):
+    """제외하면서 맡긴 정리를 한다. 반환: 사건에 적을 문장. 못 하면 RuntimeError."""
+    cleanup, dd = req.get("cleanup"), req.get("deploy_dir")
+    if cleanup not in ("containers", "all"):
+        raise RuntimeError("무엇을 치울지 알 수 없는 요청")
+    known = (cfg_all["stacks"].get(name) or {}).get("deploy_dir")
+    if known is not None and (not isinstance(dd, str) or known.rstrip("/") != dd.rstrip("/")):
+        # 쪽지에 적힌 폴더가 설정의 것과 다르다. 쪽지를 믿고 지우지 않는다
+        raise RuntimeError("요청에 적힌 배포 폴더가 설정과 다름")
+    n = take_down(name, dd)
+    done = f"컨테이너 {n}개를 내렸습니다." if n else "돌고 있던 컨테이너는 없었습니다."
+    if cleanup == "containers":
+        d = c.read_json(dstate_path(name), {}) or {}
+        if d.get("deployed_commit"):        # 되살리면 같은 배포본으로 컨테이너를 다시 올린다(tick)
+            d["down"] = True
+            d.pop("attempt", None)
+            d.pop("waiting", None)
+            c.write_json(dstate_path(name), d)
+        return done + " 배포 폴더는 그대로입니다."
+    others = {k: st.get("deploy_dir") for k, st in cfg_all["stacks"].items()}
+    why = wipe_problem(name, dd, others)
+    if why:
+        raise RuntimeError(f"{done} 배포 폴더는 지우지 않았습니다: {why}")
+    try:
+        if os.path.lexists(dd):
+            shutil.rmtree(os.path.normpath(dd))
+    except OSError as e:
+        raise RuntimeError(f"{done} 배포 폴더를 다 지우지 못했습니다: {e.strerror or e}") from None
+    forget_stack(name)
+    c.write_json(f"{c.STATE}/deploy/{name}.gone", {"at": c.now()}, 0o640)
+    return done + f" 배포 폴더 {os.path.normpath(dd)} 를 지웠습니다."
+
+
+def teardowns(cfg):
+    """제외한 스택의 정리 요청(<이름>.teardown)을 처리한다. 스택마다 한 번만 한다.
+
+    실패해도 요청은 치우고 사건으로 알린다. 남겨 두면 주기마다 되풀이하다가, 나중에 사정이 바뀌었을 때
+    (같은 이름으로 다시 추가 등) 뜻하지 않은 것을 지운다. 다시 하려면 서버에서 signet remove-stack 을 쓴다.
+    """
+    folder = f"{c.STATE}/deploy"
+    for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        name = fn[:-len(".teardown")] if fn.endswith(".teardown") else None
+        if name is None:
+            continue
+        path = f"{folder}/{fn}"
+        if not c.NAME_RE.match(name) or name in cfg["stacks"]:      # 그 사이에 같은 이름으로 되살렸다: 건드리지 않는다
+            c.discard(path)
+            continue
+        try:
+            with stack_lock(name, wait=False):
+                req = c.read_json(path, {})
+                req = req if isinstance(req, dict) else {}
+                c.discard(path)
+                who = req.get("account") if isinstance(req.get("account"), str) else None
+                repo = req.get("repo") if isinstance(req.get("repo"), str) else None
+                try:
+                    text = teardown(name, req, c.load_config(include_removed=True))
+                except Exception as e:
+                    print(f"[{name}] 정리 실패: {type(e).__name__}: {e}", file=sys.stderr)
+                    c.emit("stack_cleanup_failed", "critical", f"{name} 스택 정리 실패",
+                           f"{str(e)[:300]} 서버에서 확인한 뒤 signet remove-stack 으로 다시 할 수 있습니다.",
+                           stack=name, repo=repo, account=who)
+                else:
+                    c.emit("stack_cleaned", "warning", f"{name} 스택 정리", text, stack=name, repo=repo, account=who,
+                           cleanup=req.get("cleanup"))
+        except BlockingIOError:
+            pass                        # 손으로 배포하는 중이다. 다음 주기에 한다
+
+
 def stack_lock(name, wait=True):
     """한 스택의 배포는 한 번에 하나만 돈다(주기마다 도는 것, 손으로 돌리는 것 모두 이 잠금을 잡는다)."""
     return c.Lock(f"deploy-{name}", wait=wait)
@@ -1552,6 +1712,10 @@ def main(argv=None):
             prune()
         except Exception as e:
             print(f"기록 정리: {type(e).__name__}: {e}", file=sys.stderr)
+        try:
+            teardowns(cfg)
+        except Exception as e:
+            print(f"제외한 스택 정리: {type(e).__name__}: {e}", file=sys.stderr)
         if OPTS["parallel"] > 1:
             return dispatch(cfg, (lock.fd,))
         for name, st in cfg["stacks"].items():

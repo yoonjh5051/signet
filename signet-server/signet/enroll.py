@@ -535,7 +535,7 @@ def check_approval(req, action, target, only_key=None):
     a = req.get("approval")
     if not (isinstance(a, dict) and isinstance(a.get("payload"), str) and isinstance(a.get("signature"), str)):
         raise ValueError("서명 키로 서명한 승인이 필요합니다. 앱에서 승인해 주세요.")
-    m = re.fullmatch(r"signet-approve v1\nserver: ([0-9a-f]{32})\naction: ([a-z_]{1,32})\ntarget: ([^\n]{1,200})\n"
+    m = re.fullmatch(r"signet-approve v1\nserver: ([0-9a-f]{32})\naction: ([a-z_]{1,32})\ntarget: ([^\n]{1,300})\n"
                      r"nonce: ([0-9a-f]{32})\nexpires: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\n", a["payload"])
     if not m:
         raise ValueError("승인의 형식이 올바르지 않습니다.")
@@ -807,6 +807,10 @@ def manage(req):
 def main():
     rc_all = 0
     with c.Lock("enroll"):
+        try:
+            stacks.forget_gone()
+        except Exception as e:
+            print(f"지운 스택의 정의를 치우지 못함: {type(e).__name__}: {e}", file=sys.stderr)
         for fn in sorted(os.listdir(ENROLL)) if os.path.isdir(ENROLL) else []:
             if not fn.endswith(".json") or fn.startswith("."):
                 continue
@@ -817,9 +821,11 @@ def main():
                 action = req.get("action") if isinstance(req, dict) else None
                 if action == "stack_add":
                     authorize(req, "stacks")
+                    check_approval(req, "stack_add", stacks.add_target(req))
                     stacks.add(req)
                 elif action == "stack_remove":
                     authorize(req, "stacks")
+                    check_approval(req, "stack_remove", stacks.remove_target(req))
                     stacks.remove(req)
                 elif action == "stack_redeploy":
                     authorize(req, "redeploy")

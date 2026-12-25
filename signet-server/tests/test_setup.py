@@ -182,6 +182,26 @@ class SetupTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             setup.remove_stack(["old"])                      # projects.toml 의 것은 그 파일에서 지운다
 
+    def test_remove_stack_can_clean_up(self):
+        """서버 명령으로 뺄 때도 컨테이너를 내리거나 폴더까지 지우게 맡길 수 있다. 이미 뺀 스택은 정리만 마저 맡긴다."""
+        from signet import stacks
+        for bad in (["blog", "--force"], ["blog", "--down", "--purge"], ["--down"], []):
+            with self.assertRaises(setup.Fail):
+                setup.remove_stack(bad)
+        os.makedirs(c.STACKS_D, exist_ok=True)
+        with open(f"{c.STACKS_D}/blog.toml", "w") as f:
+            f.write(f'repo = "me/blog"\ndeploy_dir = "{self.d}/srv/blog"\n')
+        self.assertIn("컨테이너를 내립니다", setup.remove_stack(["blog", "--down"]))
+        t = c.read_json(stacks.teardown_path("blog"))
+        self.assertEqual((t["cleanup"], t["deploy_dir"], t["by"]), ("containers", f"{self.d}/srv/blog", "서버 명령"))
+        os.unlink(stacks.teardown_path("blog"))
+        with self.assertRaises(setup.Fail):                 # 이미 뺐다: 무엇을 할지 적어야 한다
+            setup.remove_stack(["blog"])
+        self.assertIn("정리를 맡겼습니다", setup.remove_stack(["blog", "--purge"]))
+        self.assertEqual(c.read_json(stacks.teardown_path("blog"))["cleanup"], "all")
+        with self.assertRaises(setup.Fail):
+            setup.remove_stack(["nope", "--purge"])
+
     def test_add_stack_over_stale_removed_mark(self):
         """설정에서 지운 스택의 제외 표시가 남아 있으면, "더했다"고 하면서 감시하지 않았다."""
         os.makedirs(c.STACKS_D)

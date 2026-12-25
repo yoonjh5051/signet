@@ -419,6 +419,63 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class StackApprovalTest(unittest.TestCase):
+    """스택 추가와 제외(명세 6.3·6.4): 서명한 승인이 요청과 맞을 때만 반영한다(0.16)."""
+    tearDown, sign, first, events = EnrollTest.tearDown, EnrollTest.sign, EnrollTest.first, EnrollTest.events
+
+    def setUp(self):
+        EnrollTest.setUp(self)
+        d = self.d
+        for obj, name, value in ((c, "STACKS_D", f"{d}/stacks.d"), (c, "GH_OWNER_FILE", f"{d}/gh-owner"), (enroll, "ENROLL", f"{d}/enroll")):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
+            setattr(obj, name, value)
+        for p in ("enroll", "watch", "root"):
+            os.makedirs(f"{d}/{p}")
+        with open(c.GH_OWNER_FILE, "w") as f:
+            f.write("me\n")
+        with open(f"{d}/projects.toml", "w") as f:
+            f.write(f'[remote_stacks]\ndeploy_root = "{d}/root"\n')
+        accounts.save({"boss": {"pw": {}, "role": "admin"}})
+        self.first()                                       # pc1 이 허용된 키다
+
+    def run_req(self, action, **kw):
+        req = {"action": action, "name": "app", "account": "boss", "otp": True, "ip": "1.2.3.4", "at": c.now()}
+        req.update(kw)
+        with open(f"{enroll.ENROLL}/r.json", "w") as f:
+            json.dump(req, f)
+        return enroll.main()
+
+    def test_add_needs_a_matching_approval(self):
+        body = {"repo": "me/app", "branch": "main"}
+        self.assertEqual(self.run_req("stack_add", **body), 1)                                 # 승인이 없다
+        for action, target in (("stack_add", "app:me/other:main"), ("stack_add", "app:me/app:dev"), ("stack_add", "blog:me/app:main"),
+                               ("stack_remove", "app:me/app:main")):                           # 다른 저장소·브랜치·이름, 다른 일의 승인
+            self.assertEqual(self.run_req("stack_add", approval=self.sign(action, target), **body), 1, target)
+        self.assertEqual(list(c.load_config()["stacks"]), [])
+        ap = self.sign("stack_add", "app:me/app:main")
+        self.assertEqual(self.run_req("stack_add", approval=ap, **body), 0)
+        self.assertEqual(list(c.load_config()["stacks"]), ["app"])
+        self.assertEqual(self.events()[-1], "stack_added")
+        self.assertEqual(self.run_req("stack_add", name="app2", approval=ap, **body), 1)       # 쓴 승인은 다시 못 쓴다
+
+    def test_remove_approval_covers_what_is_cleaned(self):
+        """무엇을 치울지도 서명에 들어간다. 창구가 '그대로 두기'로 받은 승인에 '지우기'를 붙여 보내지 못한다."""
+        self.assertEqual(self.run_req("stack_add", repo="me/app", approval=self.sign("stack_add", "app:me/app:main")), 0)
+        self.assertEqual(self.run_req("stack_remove"), 1)
+        self.assertEqual(self.run_req("stack_remove", cleanup="all", approval=self.sign("stack_remove", "app:none")), 1)
+        self.assertEqual(self.run_req("stack_remove", cleanup="containers", approval=self.sign("stack_remove", "app:all")), 1)
+        self.assertEqual(self.run_req("stack_remove", approval=self.sign("stack_remove", "app:all")), 1)
+        self.assertEqual(list(c.load_config()["stacks"]), ["app"])
+        self.assertFalse(os.path.exists(stacks.teardown_path("app")))
+        self.assertEqual(self.run_req("stack_remove", cleanup="all", approval=self.sign("stack_remove", "app:all")), 0)
+        self.assertEqual(list(c.load_config()["stacks"]), [])
+        t = c.read_json(stacks.teardown_path("app"))
+        self.assertEqual((t["cleanup"], t["deploy_dir"], t["account"]), ("all", f"{self.d}/root/app", "boss"))
+        with open(c.EVENTS) as f:
+            ev = [json.loads(l) for l in f][-1]
+        self.assertEqual((ev["type"], ev["cleanup"], ev["account"]), ("stack_removed", "all", "boss"))
+
+
 class HistoryAcceptTest(unittest.TestCase):
     """이력 이어 받기(명세 6.15): 서명한 승인이 맞을 때만 .history 를 적는다."""
     tearDown, sign, first, events = EnrollTest.tearDown, EnrollTest.sign, EnrollTest.first, EnrollTest.events

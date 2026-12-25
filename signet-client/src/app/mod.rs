@@ -118,6 +118,9 @@ pub enum Action {
     StackOpOpen(net::StackOp, String),
     /// 되돌리기 창에서 배포본을 고른다 (목록의 순서).
     StackPickTarget(usize),
+    /// 제외 창: 컨테이너도 내릴지, 배포 폴더도 지울지.
+    StackToggleDown,
+    StackToggleWipe,
     StackSubmit,
     StackClose,
     /// 등록 창에서 저장소를 고른다 (목록의 순서).
@@ -423,14 +426,31 @@ pub struct StackDialog {
     /// 되돌릴 수 있는 배포본 (창을 열 때의 목록)과 고른 것.
     pub targets: Vec<RollbackTarget>,
     pub target: Option<usize>,
-    /// 이력 이어 받기에 붙일 서명한 승인. 서명 창이 끝나면 채우고, 보낼 때 비운다.
+    /// 요청에 붙일 서명한 승인(이력 이어 받기, 추가, 제외). 서명 창이 끝나면 채우고, 보낼 때 비운다.
     approval: Option<serde_json::Value>,
+    /// 서명 창에 맡긴 승인의 대상. 서명하는 사이에 고른 것이 바뀌었으면 그 승인을 쓰지 않는다.
+    sign_target: Option<String>,
+    /// 추가·제외에 서명한 승인을 받는 서버인가 (0.16 부터). 아니면 승인 없이 보내고 치우는 선택도 없다.
+    pub signed: bool,
+    /// 제외하면서 컨테이너도 내린다 / 배포 폴더도 지운다.
+    pub down: bool,
+    pub wipe: bool,
 }
 
 impl StackDialog {
-    /// 이 창이 그 스택과 커밋의 이력 이어 받기 승인을 기다리는가. 서명하는 사이에 닫고 다른 창을 열었으면 아니다.
-    pub fn awaits_approval(&self, name: &str, commit: &str) -> bool {
-        self.op == net::StackOp::AcceptHistory && self.phase == StackPhase::Ready && self.name == name && self.commit == commit
+    /// 이 창이 그 대상의 승인을 기다리는가. 서명하는 사이에 닫고 다른 창을 열었으면 아니다.
+    pub fn awaits_approval(&self, target: &str) -> bool {
+        self.phase == StackPhase::Ready && self.sign_target.as_deref() == Some(target)
+    }
+
+    /// 제외하면서 치울 것 (명세 6.4). 예전 서버에는 보내지 않는다.
+    pub fn cleanup(&self) -> &'static str {
+        match (self.signed, self.wipe, self.down) {
+            (false, _, _) => "none",
+            (_, true, _) => "all",
+            (_, _, true) => "containers",
+            _ => "none",
+        }
     }
 
     pub fn picked(&self) -> Option<&Repo> {
@@ -472,6 +492,10 @@ impl StackDialog {
             targets: Vec::new(),
             target: None,
             approval: None,
+            sign_target: None,
+            signed: true,
+            down: true,
+            wipe: false,
         }
     }
 }

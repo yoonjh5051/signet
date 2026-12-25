@@ -78,7 +78,8 @@ EVENT_ROLE = {
     "deploy_rollback": "viewer", "signature_rejected": "viewer", "non_fast_forward": "viewer",
     "stack_paused": "viewer", "stack_resumed": "viewer", "stack_rejected": "viewer", "rollback_rejected": "viewer",
     "deploy_approval_pending": "viewer", "deploy_approved": "viewer", "deploy_approval_declined": "viewer",
-    "approval_rejected": "viewer", "stack_added": "viewer", "stack_removed": "viewer", "history_accepted": "viewer",
+    "approval_rejected": "viewer", "stack_added": "viewer", "stack_removed": "viewer",
+    "stack_cleaned": "viewer", "stack_cleanup_failed": "viewer", "history_accepted": "viewer",
     "container_unhealthy": "viewer", "container_recovered": "viewer",
     "watch_failed": "viewer", "watch_recovered": "viewer",
     # 이력 이어 받기를 요청했다: 스택 요청을 하는 사람부터

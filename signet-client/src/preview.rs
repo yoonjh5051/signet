@@ -451,6 +451,15 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
     d.target = Some(1);
     app.stack_dlg = Some(d);
     shot_with(gfx, 880, 580, theme, dir, "app-rollback-small", |ui| crate::dialogs::stack(ui, &app));
+    // 제외 창: 컨테이너만 내리는 기본값과, 배포 폴더까지 지우는 선택 (서버 0.16).
+    let mut d = StackDialog::preview_op(crate::net::StackOp::Remove, "blog", "", None);
+    d.repo = "octocat/blog".into();
+    app.stack_dlg = Some(d);
+    shot_with(gfx, W, H, theme, dir, "app-remove", |ui| crate::dialogs::stack(ui, &app));
+    if let Some(d) = &mut app.stack_dlg {
+        d.wipe = true;
+    }
+    shot_with(gfx, W, H, theme, dir, "app-remove-wipe", |ui| crate::dialogs::stack(ui, &app));
     app.stack_dlg = None;
     app.alerts.push(Alert {
         title: "blog 배포 거부".into(),

@@ -35,6 +35,57 @@ class StacksTest(unittest.TestCase):
         except OSError:
             return []
 
+    def test_remove_can_ask_for_cleanup(self):
+        """제외하면서 고른 정리는 배포 부품에 맡긴다. 처리 전의 한 번짜리 요청은 치운다: 남으면 되살릴 때 옛 요청이 실행된다."""
+        self.assertEqual((stacks.add_target(self.req), stacks.remove_target({"name": "app", "cleanup": "all"}),
+                          stacks.remove_target({"name": "app"})), ("app:Me/app:main", "app:all", "app:none"))
+        for bad in ({"name": "app", "cleanup": "everything"}, {"name": 3}, {}):
+            with self.assertRaises(stacks.Rejected):
+                stacks.remove_target(bad)
+        stacks.add(self.req)
+        with self.assertRaises(stacks.Rejected):
+            stacks.remove({"name": "app", "cleanup": "everything"})
+        os.makedirs(f"{c.STATE}/deploy", exist_ok=True)
+        for ext in (".rollback", ".retry", ".approval.json", ".history", ".paused", ".json"):
+            c.write_json(f"{c.STATE}/deploy/app{ext}", {"x": 1})
+        stacks.remove({"name": "app", "otp": True, "account": "alice", "cleanup": "containers"})
+        self.assertEqual(sorted(os.listdir(f"{c.STATE}/deploy")), ["app.json", "app.paused", "app.teardown"])
+        t = c.read_json(stacks.teardown_path("app"))
+        self.assertEqual((t["cleanup"], t["deploy_dir"], t["repo"], t["account"]),
+                         ("containers", f"{self.d}/root/app", "me/app", "alice"))
+        with open(c.EVENTS) as f:
+            ev = [json.loads(l) for l in f][-1]
+        self.assertEqual((ev["type"], ev["cleanup"]), ("stack_removed", "containers"))
+        self.assertIn("컨테이너를 내립니다", ev["detail"])
+        with self.assertRaises(stacks.Rejected):                       # 정리가 끝나기 전에는 되살리지 않는다
+            stacks.add(self.req)
+        os.unlink(stacks.teardown_path("app"))
+        stacks.add(self.req)
+        c.write_json(f"{c.STATE}/deploy/app.retry", {})
+        stacks.remove({"name": "app", "otp": True})                    # 고르지 않으면 자동 배포만 멈춘다. 옛 요청은 그래도 치운다
+        self.assertEqual(sorted(os.listdir(f"{c.STATE}/deploy")), ["app.json", "app.paused"])
+
+    def test_name_is_free_after_everything_is_gone(self):
+        """배포 부품이 폴더까지 모두 지운 스택(.gone)은 정의도 치운다. 그 이름을 다른 저장소가 쓸 수 있다."""
+        stacks.add(self.req)
+        stacks.remove({"name": "app", "cleanup": "all"})
+        other = dict(self.req, repo="me/other")
+        with self.assertRaises(stacks.Rejected):                       # 정리하는 중
+            stacks.add(other)
+        os.unlink(stacks.teardown_path("app"))
+        with self.assertRaises(stacks.Rejected):                       # 정리하지 못했다: 폴더와 컨테이너가 남은 이름이다
+            stacks.add(other)
+        c.write_json(stacks.gone_path("app"), {"at": c.now()})
+        stacks.add(other)
+        self.assertEqual(c.load_config()["stacks"]["app"]["repo"], "me/other")
+        self.assertFalse(os.path.exists(stacks.gone_path("app")))
+        # 서버 설정에 적은 스택은 제외 표시를 지우면 되살아난다. 표시를 그대로 둔다
+        open(f"{c.STACKS_D}/old.removed", "w").close()
+        c.write_json(stacks.gone_path("old"), {})
+        stacks.forget_gone()
+        self.assertTrue(os.path.exists(f"{c.STACKS_D}/old.removed"))
+        self.assertEqual(sorted(c.load_config()["stacks"]), ["app"])
+
     def test_add_remove_restore(self):
         stacks.add(self.req)
         st = c.load_config()["stacks"]["app"]
