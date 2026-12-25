@@ -1,4 +1,4 @@
-# signet 운영 창구 — 인터페이스 (v0.15, 2026-12-21)
+# signet 운영 창구 — 인터페이스 (v0.16, 2026-12-26)
 
 > 이 문서의 `example.com` · `octocat` · `alice` 는 자리 표시다. 실제 서버 주소는 저장소 최상위의 `.signet.env`(`SIGNET_SERVER_URL`, 올리지 않는 파일)에 둔다. 형식은 [`.signet.env.example`](../.signet.env.example).
 
@@ -243,7 +243,9 @@ signet 이 판정한 기록(v0.4 부터)에는 필드가 더 있다:
 | `non_fast_forward` | critical | `stack`, `commit` | 브랜치가 과거로 되돌려짐(강제 push) |
 | `deploy_observed` | info | `stack`, `commit` | 배포본 커밋이 바뀜 (관찰 모드 스택) |
 | `stack_added` | critical | `stack`, `repo`, `ip`, `deploy_key` | 스택 추가 또는 복구 (6절) |
-| `stack_removed` | critical | `stack`, `repo`, `ip` | 스택 제외 |
+| `stack_removed` | critical | `stack`, `repo`, `ip`, `cleanup`(0.16) | 스택 제외. `cleanup` 은 같이 맡긴 정리(`none`·`containers`·`all`, 6.4) |
+| `stack_cleaned` | warning | `stack`, `repo`, `cleanup` | 제외한 스택의 컨테이너를 내렸거나 배포 폴더까지 지움 (0.16) |
+| `stack_cleanup_failed` | critical | `stack`, `repo` | 제외한 스택을 정리하지 못함 (0.16) |
 | `stack_rejected` | warning | `stack`, `account` | 스택 요청 거부 — `detail` 에 사유. `account` 는 요청한 계정이고, 둘 다 요청에서 읽지 못하면 없다 |
 | `deploy_started` | info | `stack`, `commit`, `deploy_id` | signet 이 배포를 시작 |
 | `deploy_succeeded` | info | `stack`, `commit`, `deploy_id` | 배포 완료 |
@@ -432,11 +434,12 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 `Authorization: Bearer sgs_…` (세션).
 
 ```json
-{"name": "myapp", "repo": "octocat/myapp", "branch": "main"}
+{"name": "myapp", "repo": "octocat/myapp", "branch": "main", "approval": {"payload": "…", "signature": "…"}}
 ```
 
 | 필드 | 설명 |
 |---|---|
+| `approval` | (0.16) 6.14 의 서명한 승인. `action` 은 `stack_add`, `target` 은 `<name>:<repo>:<branch>` 이다(보낸 값 그대로. `branch` 를 생략했으면 `main`). 없거나 형식이 아니면 `400 signature_required`, 서명이나 대상이 맞지 않으면 `stack_rejected` 사건이 온다 |
 | `name` | 스택 이름. 영문 소문자·숫자·`-`, 1~32자, 첫 글자는 영문·숫자. 배포 폴더 이름이 된다. 앱은 저장소 이름을 소문자로 바꾸고 허용되지 않는 글자를 `-` 로 바꿔 기본값으로 채운다. 같은 저장소의 두 번째 브랜치는 `<저장소>-<브랜치>` |
 | `repo` | `repos[].full_name` 그대로 |
 | `branch` | 고른 브랜치. 생략하면 `main` |
@@ -446,11 +449,20 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 `Authorization: Bearer sgs_…` (세션).
 
 ```json
-{"name": "myapp"}
+{"name": "myapp", "cleanup": "containers", "approval": {"payload": "…", "signature": "…"}}
 ```
 
-설정에서 빼서 감시와 배포를 멈춘다. **서버의 폴더·컨테이너, GitHub 저장소는 그대로다.** 제외할 수 있는 것은 원격으로 추가한 스택뿐이다(서버가 `[remote_stacks] manage_all = true` 면 전부, 6.8).
-같은 `name`·`repo`·`branch` 로 다시 등록하면 복구된다.
+| 필드 | 설명 |
+|---|---|
+| `cleanup` | (0.16) 제외하면서 치울 것. `none`(기본): 자동 배포만 멈춘다. `containers`: 그 스택의 컨테이너와 네트워크를 내린다. `all`: 컨테이너를 내리고 배포 폴더를 통째로 지운다. 다른 값은 `400 bad_request` |
+| `approval` | (0.16) 6.14 의 서명한 승인. `action` 은 `stack_remove`, `target` 은 `<name>:<cleanup>` 이다(`cleanup` 을 생략했으면 `none`). 무엇을 치울지도 서명에 들어간다. 없거나 형식이 아니면 `400 signature_required` |
+
+설정에서 빼서 감시와 배포를 멈춘다. GitHub 저장소와 이름 붙은 볼륨은 그대로다. 제외할 수 있는 것은 원격으로 추가한 스택뿐이다(서버가 `[remote_stacks] manage_all = true` 면 전부, 6.8).
+
+- `none`·`containers` 로 제외한 스택은 같은 `name`·`repo`·`branch` 로 다시 등록하면 복구된다. `containers` 였으면 복구할 때 같은 배포본을 한 번 더 배포해 컨테이너를 올린다.
+- `all` 로 제외해 정리가 끝난 스택은 서버에 남는 것이 없다. 그 이름으로 다른 저장소를 등록할 수 있다. `.env` 와 폴더 안의 데이터도 지워지고 되돌릴 수 없다.
+- 정리는 배포 부품이 다음 주기(30초 안)에 한다. `stack_removed` 뒤에 `stack_cleaned`(warning) 나 `stack_cleanup_failed`(critical) 사건이 온다. 실패하면 다시 하지 않는다(서버에서 `signet remove-stack <이름> --down` 또는 `--purge`). 정리가 끝나기 전에 같은 이름으로 등록하면 `stack_rejected` 다.
+- 제외하면 그 스택에 처리 전으로 남아 있던 재배포·되돌리기 요청, 배포 승인, 이력 이어 받기 승인을 버린다(0.16). 일시정지는 남는다.
 
 ### 6.5 등록·제외의 응답
 
@@ -461,6 +473,7 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 | 403 | `{"error": "forbidden"}` | 그 계정의 역할로는 할 수 없는 일(6.1 끝), 또는 그 계정의 저장소 범위 밖 스택. 스택 추가·제외·되돌리기는 `admin`, 재배포·일시정지·재개·승인·이력 이어 받기는 `deployer` 이상. `POST /signers` 도 `viewer` 계정이면 이 응답이다 |
 | 403 | `{"error": "otp_setup_required"}` | OTP 가 필요한 계정이 OTP 없이 받은 세션(6.1). OTP 를 켜고 코드를 넣어 다시 로그인한다 |
 | 400 | `invalid_name` / `invalid_repo` / `invalid_branch` / `invalid_commit` / `bad_request` | 입력 확인. `invalid_commit` 은 `commit` 이 40자 16진수가 아닐 때(6.11·6.12) |
+| 400 | `{"error": "signature_required"}` | 서명한 승인이 없거나 형식이 아니다(등록·제외는 0.16 부터, 이력 이어 받기 6.15) |
 | 404, 500 | 5절과 같다 | |
 
 202 뒤 몇 초 안에 서버가 요청을 다시 검사하고 사건 하나를 낸다. 앱은 `GET /events` 로 받는다. 예: [examples/events-stack.json](examples/events-stack.json)
@@ -468,7 +481,9 @@ OTP 필수인 서버에서, 그리고 서버 설정과 상관없이 `admin` 계�
 | 사건 | severity | 뜻 |
 |---|---|---|
 | `stack_added` | critical | 추가됨. `stack`, `repo`, `deploy_key`(공개 키) 필드. 제목이 `<이름> 스택 복구` 면 제외했던 것을 되살린 것 |
-| `stack_removed` | critical | 제외됨. `stack`, `repo` 필드 |
+| `stack_removed` | critical | 제외됨. `stack`, `repo`, `cleanup`(0.16) 필드 |
+| `stack_cleaned` | warning | (0.16) 제외하면서 맡긴 정리가 끝남. `detail` 에 내린 컨테이너 수와 지운 폴더. `stack`, `repo`, `cleanup` 필드 |
+| `stack_cleanup_failed` | critical | (0.16) 정리하지 못함. `detail` 에 사유. 컨테이너는 내렸지만 폴더를 지우지 못한 경우도 이 사건이다 |
 | `stack_rejected` | warning | 거부됨. `detail` 에 사유 — `bob 소유자의 저장소는 추가할 수 없습니다. 허용된 소유자는 octocat입니다.`, `myapp 스택이 이미 있습니다.`, `같은 저장소와 브랜치가 shop 스택으로 이미 등록돼 있습니다.`, `이 서버는 원격 스택 추가가 꺼져 있습니다.` 등 |
 
 ### 6.6 등록한 뒤 — 배포 키
@@ -625,6 +640,8 @@ wait_timeout = 180          # 준비 대기 한도(초, 30~900)
 | 다른 admin·승인자의 OTP 지우기 (v0.13) | `account_reset` | `clear_otp:<이름>` |
 | 이미 허용된 키로 토큰 다시 받기 (v0.13, 5절) | `token_renew` | 그 키의 지문. **그 키로** 서명한다 |
 | 이력 이어 받기 (v0.14, 6.15) | `history_accept` | `<스택>:<커밋 40자>` |
+| 스택 등록 (0.16, 6.3) | `stack_add` | `<스택>:<소유자/저장소>:<브랜치>` |
+| 스택 제외 (0.16, 6.4) | `stack_remove` | `<스택>:<치울 것>` (`none`·`containers`·`all`) |
 
 - `payload` 는 위 여섯 줄 그대로다(줄마다 `\n`, 마지막 줄 뒤에도). `server` 는 서버 식별자 `server_id` 다. 어디서 받아도 같은 값이다: `/manage/me`, `/status`(이력 이어 받기), `POST /signers/check`(토큰 다시 받기). `nonce` 는 앱이 만든 무작위 32자 hex, `expires` 는 지금부터 10분 안의 UTC 시각이다.
 - `signature` 는 그 `payload` 바이트를 이 PC 의 서명 키로 서명한 것이다: `ssh-keygen -Y sign -f <키> -n signet-approve` 의 출력 전체. 네임스페이스는 `signet-approve` 다(`git` 으로 한 서명은 받지 않는다).
@@ -755,6 +772,14 @@ v0.12: **웹 화면이 보기 전용이 됐다.** 관리와 스택 요청은 앱
 - 서버 설정 이름 `web_admin` → `remote_admin`(예전 이름도 읽는다). 웹 화면을 켜지 않은 서버에서도 `/manage/*` 는 된다.
 - OTP 필수인 서버에서 OTP 가 없는 계정의 `POST /session` 이 거절 대신 OTP 를 켜는 세션을 준다(`"otp_setup_required": true`, 6.1). `POST /signers` 는 그대로 `403 otp_setup_required` 다.
 - `/events` 가 역할에 맞는 사건만 준다. `viewer`: 배포·배포 조작·스택 추가와 제외·컨테이너. `deployer`: 거기에 `signer_added`·`signer_removed`. 나머지(서명 키 승인 대기, 서버 상태, 계정·보안)는 `admin` 만. 자기 계정의 `account_changed`·`login_failed`·`otp_failed` 는 역할과 무관하게 온다. `deploy_approval_pending` 은 승인할 수 없는 계정에는 `severity` 가 `info` 로 온다. `container_unhealthy`·`container_recovered` 에 `stack` 이 붙는다. 서버가 모르는 종류는 `admin` 에게만 준다. 앱은 고칠 것이 없다(오지 않는 사건이 생길 뿐이다).
+
+v0.16: 스택 등록과 제외에 서명한 승인이 붙어야 한다. 제외하면서 컨테이너와 배포 폴더를 치울 수 있다.
+
+- `POST /stacks`·`POST /stacks/remove` 에 `approval`(6.14, `stack_add`·`stack_remove`)이 필요하다. 없으면 `400 signature_required`. **0.15 까지의 앱은 이 두 요청을 보내지 못한다.**
+- `POST /stacks/remove` 에 `cleanup`(`none`·`containers`·`all`, 6.4). 사건 `stack_removed` 에 `cleanup`, 새 사건 `stack_cleaned`·`stack_cleanup_failed`.
+- 제외하면 그 스택의 처리 전 요청(재배포·되돌리기, 배포 승인, 이력 이어 받기 승인)을 버린다. 전에는 같은 이름으로 되살릴 때 적용됐다.
+- `all` 로 제외해 정리가 끝난 이름은 다른 저장소로 다시 등록할 수 있다. 전에는 제외한 이름을 같은 저장소·브랜치로만 되살릴 수 있었다.
+- 앱은 `/status` 의 `server_version.version` 이 0.16 이상일 때만 승인을 붙이고 `cleanup` 을 보낸다.
 
 v0.15: GitHub 병합으로 받은 배포를 더 드러낸다. 경로와 요청 형식은 그대로다.
 

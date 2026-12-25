@@ -59,6 +59,7 @@ impl App {
         }
         self.scroll.remove(&ScrollId::Repos);
         self.scroll.remove(&ScrollId::Targets);
+        let signed = self.status.as_ref().is_some_and(|s| s.signed_stacks());
         self.stack_dlg = Some(StackDialog {
             op,
             name: name.unwrap_or_default(),
@@ -80,6 +81,11 @@ impl App {
             target: if targets.len() == 1 { Some(0) } else { None },
             targets,
             approval: None,
+            sign_target: None,
+            signed,
+            // 기본은 컨테이너까지 내리는 것이다. 배포 폴더는 고를 때만 지운다.
+            down: signed,
+            wipe: false,
         });
         self.focus_edit(m, EditId::User);
         self.invalidate(m);
@@ -270,6 +276,23 @@ impl App {
         self.invalidate(WinKind::Main);
     }
 
+    /// 제외 창의 선택. 폴더를 지우려면 컨테이너부터 내려야 하므로 둘을 맞춘다.
+    pub(super) fn stack_toggle_cleanup(&mut self, wipe: bool) {
+        let Some(d) = &mut self.stack_dlg else { return };
+        if d.phase != StackPhase::Ready || d.op != net::StackOp::Remove || !d.signed {
+            return;
+        }
+        if wipe {
+            d.wipe = !d.wipe;
+            d.down |= d.wipe;
+        } else {
+            d.down = !d.down;
+            d.wipe &= d.down;
+        }
+        d.error = None;
+        self.invalidate(WinKind::Main);
+    }
+
     pub(super) fn stack_pick_branch(&mut self, branch: String) {
         let Some(d) = &mut self.stack_dlg else { return };
         if d.phase != StackPhase::Ready || d.picked().is_none_or(|r| taken_by(r, &branch).is_some()) {
@@ -302,14 +325,8 @@ impl App {
                 };
                 args.commit = Some(t.commit.clone());
             }
-            net::StackOp::AcceptHistory => {
-                args.commit = Some(d.commit.clone());
-                // 서명한 승인을 먼저 받는다. 서명이 끝나면 `stack_history_signed` 가 이 함수를 다시 부른다.
-                match &d.approval {
-                    Some(a) => args.approval = Some(a.clone()),
-                    None => return self.stack_sign_history(),
-                }
-            }
+            net::StackOp::AcceptHistory => args.commit = Some(d.commit.clone()),
+            net::StackOp::Remove if d.signed => args.cleanup = Some(d.cleanup()),
             _ => {}
         }
         let (name, repo, branch) = if op == net::StackOp::Add {
@@ -334,6 +351,36 @@ impl App {
         } else {
             (d.name.clone(), None, None)
         };
+        // 서명한 승인이 필요한 요청: 승인을 먼저 받는다. 서명이 끝나면 `stack_signed` 가 이 함수를 다시 부른다.
+        // 승인은 고른 것(이름·저장소·브랜치, 치울 것)을 가리키므로, 서명한 뒤에 그것이 바뀌었으면 새로 서명한다.
+        let sign: Option<(&str, String, &str, &'static str, String)> = match op {
+            net::StackOp::AcceptHistory => Some((
+                "history_accept",
+                api::history_target(&name, &d.commit),
+                "이력 이어 받기",
+                "바뀐 이력을 이어 받습니다",
+                format!("{name} · {}", short_hash(&d.commit)),
+            )),
+            net::StackOp::Add if d.signed => {
+                let (r, b) = (repo.as_deref().unwrap_or_default(), branch.as_deref().unwrap_or_default());
+                Some(("stack_add", api::stack_add_target(&name, r, b), "스택 추가", "스택을 추가합니다", format!("{name} · {r} ({b})")))
+            }
+            net::StackOp::Remove if d.signed => {
+                let what = match d.cleanup() {
+                    "all" => "컨테이너를 내리고 배포 폴더를 지움",
+                    "containers" => "컨테이너를 내림",
+                    _ => "자동 배포만 멈춤",
+                };
+                Some(("stack_remove", api::stack_remove_target(&name, d.cleanup()), "스택 제외", "스택을 제외합니다", format!("{name} · {what}")))
+            }
+            _ => None,
+        };
+        if let Some((action, target, what, title, shown)) = sign {
+            match d.approval.as_ref().filter(|_| d.sign_target.as_deref() == Some(target.as_str())) {
+                Some(a) => args.approval = Some(a.clone()),
+                None => return self.stack_sign(name, action, target, what, title, shown),
+            }
+        }
         if let Some(d) = &mut self.stack_dlg {
             d.name = name.clone();
             if let Some(r) = &repo {
@@ -343,6 +390,7 @@ impl App {
             d.phase = StackPhase::Sending;
             // 승인은 한 번만 쓸 수 있다(nonce). 거부되면 다시 서명한다.
             d.approval = None;
+            d.sign_target = None;
         }
         args.repo = repo;
         args.branch = branch;
@@ -350,36 +398,37 @@ impl App {
         self.invalidate(m);
     }
 
-    /// 이력 이어 받기의 승인 서명 창을 띄운다 (명세 6.15, `history_accept`).
-    fn stack_sign_history(&mut self) {
-        let Some(d) = &self.stack_dlg else { return };
+    /// 스택 요청의 승인 서명 창을 띄운다 (명세 6.3·6.4·6.15: `stack_add`·`stack_remove`·`history_accept`).
+    fn stack_sign(&mut self, name: String, action: &str, target: String, what: &str, title: &'static str, shown: String) {
         let server_id = self.status.as_ref().and_then(|s| s.server_id.clone()).unwrap_or_default();
         if let Err(why) = self.approve_key_blocker(&server_id) {
             return self.stack_error(StackPhase::Ready, why);
         }
-        let target = api::history_target(&d.name, &d.commit);
+        let Some(d) = &mut self.stack_dlg else { return };
+        d.approval = None;
+        d.sign_target = Some(target.clone());
+        d.error = None;
         let issued = now_unix();
-        let payload = api::approval_payload(&server_id, "history_accept", &target, &random_hex(16), &iso_utc(issued + crate::manage::APPROVE_TTL_SECS));
-        let shown = format!("{} · {}", d.name, short_hash(&d.commit));
-        let purpose = crate::manage::ApproveFor::Stack { name: d.name.clone(), commit: d.commit.clone() };
+        let payload = api::approval_payload(&server_id, action, &target, &random_hex(16), &iso_utc(issued + crate::manage::APPROVE_TTL_SECS));
+        let purpose = crate::manage::ApproveFor::Stack { name, target, title };
         let server = self.server_label();
-        self.open_approve(crate::manage::ApproveJob { purpose, payload, issued, what: "이력 이어 받기".into(), target: shown, fp: None, server });
+        self.open_approve(crate::manage::ApproveJob { purpose, payload, issued, what: what.into(), target: shown, fp: None, server });
     }
 
-    /// 이력 이어 받기의 승인 서명이 끝났다. 붙여서 보낸다. 그 승인을 청한 창에서만 쓴다.
-    pub(crate) fn stack_history_signed(&mut self, name: &str, commit: &str, approval: serde_json::Value) {
-        match self.stack_dlg.as_mut().filter(|d| d.awaits_approval(name, commit)) {
+    /// 스택 요청의 승인 서명이 끝났다. 붙여서 보낸다. 그 승인을 청한 창에서만 쓴다.
+    pub(crate) fn stack_signed(&mut self, name: &str, target: &str, approval: serde_json::Value) {
+        match self.stack_dlg.as_mut().filter(|d| d.awaits_approval(target)) {
             Some(d) => {
                 d.approval = Some(approval);
                 self.stack_send();
             }
             // 서명하는 사이에 창을 닫았거나 로그인이 끝났다. 보내지 않은 것을 알린다.
-            None => self.tell_unsent(format!("{name}: 서명하는 사이에 요청 창이 닫히거나 로그인이 끝나 이력 이어 받기를 보내지 않았습니다. 다시 하세요.")),
+            None => self.tell_unsent(format!("{name}: 서명하는 사이에 요청 창이 닫히거나 로그인이 끝나 요청을 보내지 않았습니다. 다시 하세요.")),
         }
     }
 
-    pub(crate) fn stack_history_sign_failed(&mut self, name: &str, commit: &str, why: String) {
-        if self.stack_dlg.as_ref().is_some_and(|d| d.awaits_approval(name, commit)) {
+    pub(crate) fn stack_sign_failed(&mut self, name: &str, target: &str, why: String) {
+        if self.stack_dlg.as_ref().is_some_and(|d| d.awaits_approval(target)) {
             self.stack_error(StackPhase::Ready, why);
         } else {
             self.tell_unsent(format!("{name}: {why}"));
@@ -400,6 +449,7 @@ impl App {
             d.need_otp = false;
             // 서명한 승인은 5분만 쓸 수 있다. 로그인을 다시 하는 동안 지나므로 새로 서명한다.
             d.approval = None;
+            d.sign_target = None;
         }
         self.set_edit(m, EditId::Password, "");
         self.set_edit(m, EditId::Otp, "");

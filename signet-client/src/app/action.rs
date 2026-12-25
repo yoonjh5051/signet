@@ -65,6 +65,8 @@ impl App {
             Action::StackRedeployOpen(name) => self.stack_open(net::StackOp::Redeploy, Some(name)),
             Action::StackOpOpen(op, name) => self.stack_open(op, Some(name)),
             Action::StackPickTarget(i) => self.stack_pick_target(i),
+            Action::StackToggleDown => self.stack_toggle_cleanup(false),
+            Action::StackToggleWipe => self.stack_toggle_cleanup(true),
             Action::StackSubmit => self.stack_submit(),
             Action::StackClose => self.stack_close(),
             Action::StackPickRepo(i) => self.stack_pick_repo(i),

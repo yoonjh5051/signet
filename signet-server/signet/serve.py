@@ -1027,8 +1027,15 @@ class H(BaseHTTPRequestHandler):
             if not c.SHA_RE.match(text("commit")):
                 return self.send(400, {"error": "invalid_commit"})
             req["commit"] = text("commit")
-        if action == "history_accept":
-            # 이 PC 의 서명 키로 서명한 승인. 서명은 root 부품이 확인한다(창구는 만들어 낼 수 없다)
+        if action == "stack_remove":
+            # 제외하면서 무엇을 치울지: none(자동 배포만 멈춤)·containers(컨테이너를 내림)·all(배포 폴더까지 지움)
+            cleanup = text("cleanup") or "none"
+            if cleanup not in ("none", "containers", "all"):
+                return self.send(400, {"error": "bad_request"})
+            req["cleanup"] = cleanup
+        if action in ("history_accept", "stack_add", "stack_remove"):
+            # 이 PC 의 서명 키로 서명한 승인. 서명은 root 부품이 확인한다(창구는 만들어 낼 수 없다).
+            # 스택 추가와 제외도 받는다(0.16): 창구만 뚫어서는 서비스를 올리거나 내리지 못한다
             ap = approval_of(b)
             if not ap:
                 return self.send(400, {"error": "signature_required"})

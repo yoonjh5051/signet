@@ -10,7 +10,11 @@
   - 제외는 원격으로 추가한 스택만. 서버 설정에 적은 스택은 서버에서 뺀다
     ([remote_stacks] manage_all = true 를 적은 서버는 전부)
 
-제외는 설정에서 빼서 감시·배포를 멈출 뿐이다. 폴더·컨테이너·GitHub 저장소는 그대로다.
+제외는 설정에서 빼서 감시·배포를 멈춘다. 요청이 고르면(cleanup) 컨테이너를 내리거나 배포 폴더까지 지운다.
+그 일은 docker 와 배포 폴더를 다루는 배포 부품이 한다(여기서는 맡기는 쪽지만 남긴다). GitHub 저장소는 그대로다.
+
+추가와 제외는 이 PC 의 서명 키로 서명한 승인이 있어야 한다(0.16, enroll.check_approval). 창구가 뚫려도
+서비스를 올리거나 내리지 못하게 하려는 것이다.
 """
 import os
 import re
@@ -22,6 +26,9 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
 REPO_RE = re.compile(r"^([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})\Z")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 TEMPLATES = ("compose",)
+CLEANUPS = ("none", "containers", "all")       # 제외하면서 치울 것: 없음, 컨테이너, 컨테이너와 배포 폴더
+# 스택마다 남겨 두는 한 번짜리 요청. 제외한 뒤에 남으면 같은 이름으로 되살릴 때 옛 요청이 실행된다
+ONE_SHOT = (".rollback", ".retry", ".approval.json", ".history")
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
 
 
@@ -65,6 +72,68 @@ def ensure_watch_key(repo):
         return " ".join(f.read().split()[:2])
 
 
+def add_target(req):
+    """추가 승인이 가리키는 대상. 앱이 같은 글자에 서명한다(명세 6.3)."""
+    name, repo, branch = req.get("name"), req.get("repo"), req.get("branch") or "main"
+    if not all(isinstance(x, str) for x in (name, repo, branch)):
+        raise Rejected("요청 형식이 올바르지 않습니다.")
+    return f"{name}:{repo}:{branch}"
+
+
+def remove_target(req):
+    """제외 승인이 가리키는 대상. 무엇을 치울지도 서명에 들어간다: 창구가 '그대로 두기'를 '지우기'로 바꾸지 못한다(명세 6.4)."""
+    name, cleanup = req.get("name"), req.get("cleanup") or "none"
+    if not isinstance(name, str) or cleanup not in CLEANUPS:
+        raise Rejected("요청 형식이 올바르지 않습니다.")
+    return f"{name}:{cleanup}"
+
+
+def gone_path(name):
+    """배포 부품이 그 스택의 컨테이너·폴더·기록을 모두 지웠다는 표시."""
+    return f"{c.STATE}/deploy/{name}.gone"
+
+
+def teardown_path(name):
+    return f"{c.STATE}/deploy/{name}.teardown"
+
+
+def request_cleanup(name, st, cleanup, by, account=None):
+    """제외한 스택의 한 번짜리 요청을 치우고, 고른 정리를 배포 부품에 맡긴다.
+
+    배포 폴더와 프로젝트는 지금 설정에서 읽어 적어 둔다. 서버 명령으로 뺀 스택은 설정에서 사라져서,
+    배포 부품이 나중에 찾을 수 없다.
+    """
+    os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
+    for ext in ONE_SHOT:
+        c.discard(f"{c.STATE}/deploy/{name}{ext}")
+    if cleanup != "none":
+        c.write_json(teardown_path(name), {"cleanup": cleanup, "deploy_dir": st.get("deploy_dir"), "repo": st.get("repo"),
+                                           "by": by, "account": account, "at": c.now()}, 0o640)
+
+
+def cleanup_words(cleanup):
+    return {"none": "폴더와 컨테이너는 그대로입니다.", "containers": "컨테이너를 내립니다. 폴더는 그대로입니다.",
+            "all": "컨테이너를 내리고 배포 폴더를 지웁니다."}[cleanup]
+
+
+def forget_gone():
+    """모두 지운 스택(.gone)의 정의와 제외 표시를 치운다. 남길 폴더도 컨테이너도 없으니 그 이름을 묶어 둘 까닭이 없다.
+
+    앱에서 추가한 스택만이다. 서버 설정에 적은 스택은 제외 표시를 지우면 되살아나므로 그대로 둔다.
+    """
+    folder = f"{c.STATE}/deploy"
+    for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        name = fn[:-len(".gone")] if fn.endswith(".gone") else None
+        if not (name and c.NAME_RE.match(name)):
+            continue
+        if not os.path.exists(f"{c.STACKS_D}/{name}.removed"):       # 그 뒤에 같은 이름으로 다시 추가했다
+            c.discard(f"{folder}/{fn}")
+        elif os.path.exists(f"{c.STACKS_D}/{name}.json") and not os.path.exists(teardown_path(name)):
+            c.discard(f"{c.STACKS_D}/{name}.json")
+            c.discard(f"{c.STACKS_D}/{name}.removed")
+            c.discard(f"{folder}/{fn}")
+
+
 def clear_removed(name):
     """설정에 없는 스택의 제외 표시를 지운다. 남아 있으면 같은 이름으로 새로 추가한 스택이 말없이 빠진다."""
     try:
@@ -86,6 +155,7 @@ def add(req):
     if template not in TEMPLATES:
         raise Rejected("알 수 없는 배포 절차입니다.")
 
+    forget_gone()                      # 모두 지운 스택의 이름은 새 스택이 쓸 수 있다
     cfg = c.load_config(include_removed=True)
     root = (cfg.get("remote_stacks") or {}).get("deploy_root")
     if not (isinstance(root, str) and root.startswith("/") and ".." not in root.split("/")):
@@ -112,6 +182,8 @@ def add(req):
     if not (cur and not cur.get("managed")) and \
             sum(1 for st in stacks.values() if st.get("managed") and not st.get("removed")) >= cap:
         raise Rejected(f"원격으로 추가한 스택이 이미 {cap}개라서 더 추가할 수 없습니다.")
+    if cur and os.path.exists(teardown_path(name)):
+        raise Rejected(f"{name} 스택은 제외한 뒤의 정리가 아직 끝나지 않았습니다. 잠시 뒤에 다시 추가하세요.")
     if cur:
         os.unlink(f"{c.STACKS_D}/{name}.removed")      # 제외했던 것을 되살린다
         c.emit("stack_added", "critical", f"{name} 스택 복구",
@@ -134,9 +206,11 @@ def add(req):
 
 
 def remove(req):
-    name = req.get("name")
+    name, cleanup = req.get("name"), req.get("cleanup") or "none"
     if not (isinstance(name, str) and c.NAME_RE.match(name)):
         raise Rejected("스택 이름 형식이 올바르지 않습니다.")
+    if cleanup not in CLEANUPS:
+        raise Rejected("무엇을 치울지 알 수 없는 요청입니다.")
     cfg = c.load_config()
     st = cfg["stacks"].get(name)
     if not st:
@@ -147,9 +221,10 @@ def remove(req):
     fd = os.open(f"{c.STACKS_D}/{name}.removed", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"{c.now()} {_ip(req)}\n")
+    request_cleanup(name, st, cleanup, _who(req) or "?", _who(req))
     c.emit("stack_removed", "critical", f"{name} 스택 제외",
-           f"{_by(req)} 자동 배포에서 뺐습니다. 폴더와 컨테이너는 그대로입니다.", stack=name,
-           repo=st["repo"], ip=_ip(req), account=_who(req))
+           f"{_by(req)} 자동 배포에서 뺐습니다. {cleanup_words(cleanup)}", stack=name,
+           repo=st["repo"], ip=_ip(req), account=_who(req), cleanup=cleanup)
 
 
 def _clean(text, n=200):

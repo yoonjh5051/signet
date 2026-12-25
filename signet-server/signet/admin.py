@@ -16,7 +16,8 @@
 
     signet init                    서버를 한 번 준비한다(전용 계정, 창구 주소, 프록시에 넣을 설정 안내)
     signet add-stack <이름> <소유자/저장소>   스택을 더한다(배포 키·폴더·설정 파일)
-    signet remove-stack <이름>     스택을 설정에서 뺀다
+    signet remove-stack <이름> [--down | --purge]
+                                  스택을 설정에서 뺀다(--down 컨테이너도 내림, --purge 배포 폴더까지 지움)
     signet check <이름>            배포하지 않고 미리 본다(권한·서명·compose 정책·.env)
     signet doctor                  서버 상태를 한 번에 점검한다
     signet version                 설치된 버전

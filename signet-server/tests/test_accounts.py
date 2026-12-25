@@ -23,6 +23,9 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPp6Ucyo9rkOXH9hDzmaT2AmgD1Xb6f2c1oG4
 PW = "correct horse battery"
 
 
+AP = {"payload": "signet-approve v1\n", "signature": "sig"}       # 창구는 승인의 모양만 본다. 서명은 root 부품이 확인한다
+
+
 class AccountsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -207,7 +210,7 @@ class AccountsTest(unittest.TestCase):
         code, res = self.post("/session", {"username": "bob", "password": PW})          # OTP 는 선택이다
         self.assertEqual(code, 200)
         for path in ("/stacks", "/stacks/remove", "/stacks/redeploy"):                   # 켜지 않은 계정도 스택을 관리한다
-            self.assertEqual(self.post(path, {"name": "app", "repo": "me/app"}, auth=res["session"])[0], 202)
+            self.assertEqual(self.post(path, {"name": "app", "repo": "me/app", "approval": AP}, auth=res["session"])[0], 202)
         self.assertEqual(sorted((r.get("action"), r.get("otp"), r.get("account")) for r in self.dropped()),
                          [("repos_refresh", None, "bob"), ("stack_add", False, "bob"),
                           ("stack_redeploy", False, "bob"), ("stack_remove", False, "bob")])
@@ -228,12 +231,19 @@ class AccountsTest(unittest.TestCase):
                           ({"name": "app", "repo": "me/../x"}, "invalid_repo"),
                           ({"name": "app", "repo": "me/app", "branch": "a..b"}, "invalid_branch")):
             self.assertEqual(self.post("/stacks", body, auth=s)[1], {"error": err})
-        self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app"}, auth=s)[0], 202)
-        self.assertEqual(self.post("/stacks/remove", {"name": "app"}, auth=s)[0], 202)
+        # 추가와 제외는 서명한 승인이 붙어야 받는다(0.16). 서명은 root 부품이 확인하고, 창구는 모양만 본다
+        for path, body in (("/stacks", {"name": "app", "repo": "me/app"}), ("/stacks/remove", {"name": "app"}),
+                           ("/stacks/remove", {"name": "app", "approval": {"payload": "", "signature": "s"}})):
+            self.assertEqual(self.post(path, body, auth=s), (400, {"error": "signature_required"}), body)
+        self.assertEqual(self.post("/stacks/remove", {"name": "app", "cleanup": "everything", "approval": AP}, auth=s), (400, {"error": "bad_request"}))
+        self.assertEqual(self.post("/stacks", {"name": "app", "repo": "me/app", "approval": AP}, auth=s)[0], 202)
+        self.assertEqual(self.post("/stacks/remove", {"name": "app", "approval": AP}, auth=s)[0], 202)
+        self.assertEqual(self.post("/stacks/remove", {"name": "app", "cleanup": "all", "approval": AP}, auth=s)[0], 202)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=s)[0], 202)
         reqs = self.dropped()
-        reqs.sort(key=lambda r: ["stack_add", "stack_remove", "stack_redeploy"].index(r["action"]))
-        self.assertEqual([r["action"] for r in reqs], ["stack_add", "stack_remove", "stack_redeploy"])
+        reqs.sort(key=lambda r: (["stack_add", "stack_remove", "stack_redeploy"].index(r["action"]), r.get("cleanup") or ""))
+        self.assertEqual([(r["action"], r.get("cleanup"), r.get("approval")) for r in reqs],
+                         [("stack_add", None, AP), ("stack_remove", "all", AP), ("stack_remove", "none", AP), ("stack_redeploy", None, None)])
         self.assertEqual((reqs[0]["repo"], reqs[0]["branch"], reqs[0]["template"], reqs[0]["account"], reqs[0]["otp"]),
                          ("me/app", "main", "compose", "alice", True))
         self.assertEqual(self.post("/session/end", auth=s)[0], 200)
@@ -265,11 +275,11 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((v["role"], v["can"]), ("viewer", {"signer": False, "redeploy": False, "stacks": False, "accounts": False}))
         self.assertEqual((d["role"], d["can"]), ("deployer", {"signer": True, "redeploy": True, "stacks": False, "accounts": False}))
         self.assertEqual((o["role"], o["can"]["stacks"]), ("admin", True))
-        add = {"name": "app", "repo": "me/app"}
+        add = {"name": "app", "repo": "me/app", "approval": AP}
         self.assertEqual(self.post("/stacks", add, auth=v["session"]), (403, {"error": "forbidden"}))
         self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=v["session"])[0], 403)
         self.assertEqual(self.post("/stacks", add, auth=d["session"])[0], 403)
-        self.assertEqual(self.post("/stacks/remove", {"name": "app"}, auth=d["session"])[0], 403)
+        self.assertEqual(self.post("/stacks/remove", {"name": "app", "approval": AP}, auth=d["session"])[0], 403)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=d["session"])[0], 202)
         self.assertEqual(self.post("/stacks", add, auth=o["session"])[0], 202)
         # 이력 이어 받기: deployer 부터, 서명한 승인이 붙어야 한다(서명은 root 부품이 확인한다)

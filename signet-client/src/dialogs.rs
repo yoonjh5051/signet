@@ -535,13 +535,32 @@ const STACK_LOADING: &str = "저장소 목록을 불러오는 중입니다. 몇 
 const STACK_WAITING: &str = "요청이 접수됐습니다. 서버가 확인한 결과를 기다리는 중입니다. 보통 몇 초 걸립니다.";
 const STACK_NO_RESULT: &str = "요청은 접수됐지만 결과 알림이 아직 오지 않았습니다. 알림 화면에서 확인하세요.";
 const STACK_REMOVED: &str = "스택을 제외했습니다. 자동 배포를 멈췄습니다.";
+const STACK_REMOVED_CLEANUP: &str = "스택을 제외했습니다. 자동 배포를 멈췄습니다. 고른 정리는 서버가 30초 안에 하고, 결과는 알림으로 옵니다.";
+const STACK_DOWN_LABEL: &str = "컨테이너도 내리기";
+const STACK_WIPE_LABEL: &str = "배포 폴더도 지우기 (.env와 데이터 포함)";
+const CLEANUP_ROW_H: f32 = 34.0;
 const STACK_REQUESTED: &str = "재배포 요청이 접수됐습니다. 30초 안에 배포가 시작됩니다. 마지막 커밋이 이미 배포돼 있거나 실패 상태가 아니면 아무 일도 일어나지 않습니다.";
 const STACK_KEY_GUIDE: &str = "서버가 저장소를 읽으려면 이 배포 키를 GitHub에 등록해야 합니다. 등록할 때 'Allow write access'는 체크하지 않습니다.";
 const STACK_CONFIG_NOTE: &str = "도메인과 헬스체크는 여기서 입력하지 않습니다. 도메인은 저장소의 signet.config.toml이 정하고, compose 파일에 healthcheck가 있으면 서버가 통과할 때까지 기다립니다.";
 const STACK_NO_BRANCHES: &str = "서버가 이 저장소의 브랜치 목록을 읽지 못합니다. 브랜치 이름을 직접 입력하세요.";
 
-fn stack_remove_text(name: &str) -> String {
-    format!("{name}의 자동 배포만 멈춥니다. 서버의 폴더·컨테이너와 GitHub 저장소는 그대로입니다. 같은 이름·저장소·브랜치로 다시 등록하면 복구됩니다.")
+/// 제외 창의 안내. `cleanup` 은 고른 정리다 (`none`·`containers`·`all`). `signed` 는 서명한 승인을 받는 서버인가.
+fn stack_remove_text(name: &str, cleanup: &str, signed: bool) -> String {
+    let what = match cleanup {
+        "all" => "컨테이너를 내리고 서버의 배포 폴더를 통째로 지웁니다. 폴더에 둔 .env와 데이터도 같이 지워지고 되돌릴 수 없습니다. 이름 붙은 볼륨과 GitHub 저장소는 그대로입니다.",
+        "containers" => "컨테이너를 내립니다. 서버의 폴더와 볼륨, GitHub 저장소는 그대로입니다. 같은 이름·저장소·브랜치로 다시 등록하면 복구됩니다.",
+        _ => "서버의 폴더·컨테이너와 GitHub 저장소는 그대로입니다. 같은 이름·저장소·브랜치로 다시 등록하면 복구됩니다.",
+    };
+    let sign = if signed { " 이 PC의 서명 키로 승인합니다." } else { "" };
+    format!("{name}의 자동 배포를 멈춥니다. {what}{sign}")
+}
+
+fn stack_removed_text(d: &StackDialog) -> &'static str {
+    if d.cleanup() == "none" {
+        STACK_REMOVED
+    } else {
+        STACK_REMOVED_CLEANUP
+    }
 }
 
 fn stack_redeploy_text(name: &str) -> String {
@@ -553,7 +572,7 @@ fn stack_confirm_text(d: &StackDialog) -> String {
     let name = &d.name;
     let commit = short_hash(&d.commit);
     match d.op {
-        StackOp::Remove => stack_remove_text(name),
+        StackOp::Remove => stack_remove_text(name, d.cleanup(), d.signed),
         StackOp::Pause => format!("{name}의 배포를 멈춥니다. 감시와 서명 판정은 계속됩니다."),
         StackOp::Resume => format!("{name}의 배포를 재개합니다. 지금의 마지막 커밋부터 다시 판정합니다."),
         StackOp::Approve => format!("{name}의 {commit} 배포를 승인합니다. 승인한 계정이 배포 기록에 남습니다."),
@@ -588,6 +607,7 @@ const TARGET_ROW_H: f32 = 46.0;
 fn confirm_extra_height(d: &StackDialog, room: f32) -> f32 {
     match d.op {
         StackOp::Pause => 60.0 + 14.0,
+        StackOp::Remove if d.signed => CLEANUP_ROW_H * 2.0 + 14.0,
         StackOp::Rollback => {
             let all = d.targets.len() as f32 * TARGET_ROW_H + 8.0;
             all.min((room - 14.0).max(TARGET_ROW_H * 2.0 + 8.0)) + 14.0
@@ -601,6 +621,14 @@ fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32, extra: f3
     let t = ui.t;
     match d.op {
         StackOp::Pause => labeled_field(ui, x, y, w, "사유 (선택, 200자까지)", EditId::StackReason, false),
+        StackOp::Remove if d.signed => {
+            // 제외하면서 치울 것. 폴더를 지우려면 컨테이너부터 내려야 해서, 고르면 위의 것도 같이 켜진다.
+            for (i, (label, on, action)) in [(STACK_DOWN_LABEL, d.down, Action::StackToggleDown), (STACK_WIPE_LABEL, d.wipe, Action::StackToggleWipe)].into_iter().enumerate() {
+                let ry = y + i as f32 * CLEANUP_ROW_H;
+                ui.text(Rect::new(x + 2.0, ry, w - 56.0, 22.0), label, font(13.0), t.text);
+                ui.toggle(x + w - 40.0, ry, on, action);
+            }
+        }
         StackOp::Rollback => {
             let list = Rect::new(x, y, w, extra - 14.0);
             ui.fill_round(list, 9.0, t.field);
@@ -808,7 +836,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
         StackPhase::Added { deploy_key, .. } => {
             box_height(ui, &added_text, inner) + if deploy_key.is_some() { ui.wrap_height(STACK_KEY_GUIDE, font(13.0), inner) + 12.0 + 44.0 + 8.0 } else { 0.0 }
         }
-        StackPhase::Removed => box_height(ui, STACK_REMOVED, inner),
+        StackPhase::Removed => box_height(ui, stack_removed_text(d), inner),
         StackPhase::Requested => box_height(ui, STACK_REQUESTED, inner),
         StackPhase::NoResult => box_height(ui, STACK_NO_RESULT, inner),
     };
@@ -874,7 +902,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
             }
         }
         StackPhase::Removed => {
-            status_box(ui, x, y, inner, Tone::Ok, glyph::COMPLETED, STACK_REMOVED);
+            status_box(ui, x, y, inner, Tone::Ok, glyph::COMPLETED, stack_removed_text(d));
         }
         StackPhase::Requested => {
             status_box(ui, x, y, inner, Tone::Ok, glyph::COMPLETED, STACK_REQUESTED);

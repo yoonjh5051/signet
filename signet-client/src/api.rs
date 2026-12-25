@@ -78,6 +78,12 @@ impl Status {
     pub fn has_controls(&self) -> bool {
         self.server_version.as_ref().and_then(|v| v.version.as_deref()).and_then(parse_version).is_some_and(|v| v >= (0, 10))
     }
+
+    /// 스택 추가·제외에 서명한 승인을 받고, 제외하면서 컨테이너와 폴더를 치워 주는 서버인가 (0.16 부터).
+    /// 예전 서버에는 승인을 붙이지 않고 치우는 선택도 내놓지 않는다(받지 않는 것을 고르게 하지 않는다).
+    pub fn signed_stacks(&self) -> bool {
+        self.server_version.as_ref().and_then(|v| v.version.as_deref()).and_then(parse_version).is_some_and(|v| v >= (0, 16))
+    }
 }
 
 /// `"0.10.0"` → `(0, 10)`. 앞의 두 숫자만 본다.
@@ -618,6 +624,19 @@ pub struct StackRequest<'a> {
     pub action: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<&'a serde_json::Value>,
+    /// 제외하면서 치울 것: `none`·`containers`·`all` (서버 0.16).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<&'a str>,
+}
+
+/// 스택 추가 승인의 대상: `<스택>:<소유자/저장소>:<브랜치>` (명세 6.3, 서버 0.16).
+pub fn stack_add_target(stack: &str, repo: &str, branch: &str) -> String {
+    format!("{stack}:{repo}:{branch}")
+}
+
+/// 스택 제외 승인의 대상: `<스택>:<치울 것>` (명세 6.4, 서버 0.16). 무엇을 치울지도 서명에 들어간다.
+pub fn stack_remove_target(stack: &str, cleanup: &str) -> String {
+    format!("{stack}:{cleanup}")
 }
 
 /// 이력 이어 받기 승인의 대상: `<스택>:<끝 커밋>` (명세 6.15).
@@ -1087,6 +1106,21 @@ mod tests {
         let renew = EnrollRequest { approval: Some(&ap), ..r };
         let v: Value = serde_json::to_value(&renew).unwrap();
         assert_eq!(v["approval"]["signature"], "sig");
+    }
+
+    #[test]
+    fn stack_approvals_name_what_they_cover() {
+        // 서버가 같은 글자를 만들어 견준다(stacks.add_target, stacks.remove_target)
+        assert_eq!(stack_add_target("blog", "octocat/blog", "main"), "blog:octocat/blog:main");
+        assert_eq!(stack_remove_target("blog", "all"), "blog:all");
+        let ap = serde_json::json!({"payload": "p", "signature": "s"});
+        let r = StackRequest { name: "blog", cleanup: Some("containers"), approval: Some(&ap), ..Default::default() };
+        let v: Value = serde_json::to_value(&r).unwrap();
+        assert_eq!((v["cleanup"].as_str(), v["approval"]["signature"].as_str()), (Some("containers"), Some("s")));
+        // 예전 서버에는 보내지 않는다
+        assert!(!serde_json::to_string(&StackRequest { name: "blog", ..Default::default() }).unwrap().contains("cleanup"));
+        let at = |v: &str| Status { server_version: Some(ServerVersion { version: Some(v.into()), ..Default::default() }), ..Default::default() }.signed_stacks();
+        assert!(at("0.16.0") && at("1.0.0") && !at("0.15.13") && !at("x"));
     }
 
     #[test]

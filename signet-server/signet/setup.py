@@ -7,7 +7,7 @@
                      [--host <호스트[:SSH 포트]>]
         스택을 더한다. 배포 키, 배포 폴더(전용 계정 소유), 빈 .env, /etc/signet/stacks.d/<이름>.toml 을 만든다.
         --host 는 저장소가 GitHub 밖(Gitea, Forgejo, GitLab 등)에 있을 때 적는다. --ci 와 같이 쓸 수 없다.
-    signet remove-stack <이름>
+    signet remove-stack <이름> [--down | --purge]
         스택을 설정에서 뺀다(감시·배포를 멈춘다). 폴더와 컨테이너는 그대로다.
     signet check <이름>
         배포하지 않고 미리 본다: 설정·권한·서명·compose 정책·.env 에 빠진 변수. 정책에 걸리면 적을 허락 목록을 보여 준다.
@@ -389,14 +389,25 @@ def add_stack(argv):
 
 
 def remove_stack(argv):
-    if len(argv) != 1 or not c.NAME_RE.match(argv[0]):
-        raise Fail("사용법: signet remove-stack <이름>")
-    name = argv[0]
-    cfg = c.load_config()
+    from . import stacks
+    flags, names = [a for a in argv if a.startswith("--")], [a for a in argv if not a.startswith("--")]
+    if len(names) != 1 or not c.NAME_RE.match(names[0]) or len(flags) > 1 or any(f not in ("--down", "--purge") for f in flags):
+        raise Fail("사용법: signet remove-stack <이름> [--down | --purge]\n"
+                   "  --down   컨테이너도 내립니다(폴더는 둡니다)\n  --purge  컨테이너를 내리고 배포 폴더까지 지웁니다")
+    name = names[0]
+    cleanup = {"--down": "containers", "--purge": "all"}.get(flags[0] if flags else "", "none")
+    cfg = c.load_config(include_removed=True)
     st = cfg["stacks"].get(name)
-    if not st:
-        raise Fail(f"없는 스택: {name}")
     path = f"{c.STACKS_D}/{name}.toml"
+    if not st or st.get("removed"):
+        # 이미 뺀 스택: 정리만 마저 한다(앱에서 제외했는데 정리가 실패했을 때 등)
+        if not st and os.path.exists(path + ".off"):
+            with open(path + ".off", "rb") as f:
+                st = tomllib.load(f)
+        if not st or cleanup == "none":
+            raise Fail(f"없는 스택: {name}" if not st else f"{name} 은 이미 뺀 스택입니다. 마저 정리하려면 --down 이나 --purge 를 붙입니다.")
+        stacks.request_cleanup(name, st, cleanup, "서버 명령")
+        return f"스택 {name} 의 정리를 맡겼습니다. {stacks.cleanup_words(cleanup)}\n배포 부품이 다음 주기(30초 안)에 하고, 결과는 사건으로 남습니다."
     if os.path.exists(path):
         os.replace(path, path + ".off")
         how = f"{path}.off 로 옮겼습니다(되살리려면 이름을 되돌립니다)."
@@ -406,10 +417,13 @@ def remove_stack(argv):
         how = "제외 표시를 남겼습니다."
     else:
         raise Fail(f"{name} 은 {c.ETC}/projects.toml 에 적혀 있습니다. 그 파일에서 [stacks.{name}] 을 지워 주세요.")
+    stacks.request_cleanup(name, st, cleanup, "서버 명령")
     c.emit("stack_removed", "critical", f"{name} 스택 제외",
-           "서버에서 자동 배포에서 뺐습니다. 폴더와 컨테이너는 그대로입니다.",
-           stack=name, repo=st["repo"], ip="local")
-    return f"스택 {name} 을 뺐습니다. {how}\n폴더 {st.get('deploy_dir')} 와 컨테이너는 그대로입니다."
+           f"서버에서 자동 배포에서 뺐습니다. {stacks.cleanup_words(cleanup)}",
+           stack=name, repo=st["repo"], ip="local", cleanup=cleanup)
+    tail = (f"폴더 {st.get('deploy_dir')} 와 컨테이너는 그대로입니다." if cleanup == "none"
+            else f"{stacks.cleanup_words(cleanup)} 배포 부품이 다음 주기(30초 안)에 하고, 결과는 사건으로 남습니다.")
+    return f"스택 {name} 을 뺐습니다. {how}\n{tail}"
 
 
 # ── check ────────────────────────────────────────────────────────

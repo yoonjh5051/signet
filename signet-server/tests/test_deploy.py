@@ -1278,6 +1278,121 @@ class DeployTest(unittest.TestCase):
         os.unlink(f"{dd}/stack.yml"), os.symlink("/etc/passwd", f"{dd}/stack.yml")
         self.assertIn("stack.yml", deploy.perm_problem(st))
 
+    def fake_docker(self, rows, nets=("n1",)):
+        """docker 를 흉내 낸다. rows: [(id, 프로젝트, 설정 파일, 작업 폴더)]. 부른 명령은 self.ran 에 모인다."""
+        self.ran, left = [], {"rows": list(rows)}
+        for obj, name in ((c, "run"), (c, "load_config"), (c, "VAR")):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
+        c.VAR = f"{self.d}/var"                 # 시험의 배포 폴더가 signet 의 폴더 안이 되지 않게
+        c.load_config = lambda include_removed=False: self.cfg
+
+        def run(cmd, **kw):
+            self.ran.append(cmd)
+            if cmd[:3] == ["docker", "ps", "-a"]:
+                return 0, "".join("\t".join(r) + "\n" for r in left["rows"]), ""
+            if cmd[:3] == ["docker", "rm", "-f"]:
+                left["rows"] = [r for r in left["rows"] if r[0] not in cmd[3:]]
+            if cmd[:3] == ["docker", "network", "ls"]:
+                return 0, "\n".join(nets) + "\n", ""
+            if cmd[:2] == ["docker", "images"]:
+                return 0, "signet-rollback/s:0\n", ""
+            return 0, "", ""
+        c.run = run
+
+    def test_teardown_takes_down_only_this_stack(self):
+        """제외하면서 맡긴 정리: 이 스택이 올린 컨테이너만 내린다. 이름이 같은 남의 프로젝트는 건드리지 않는다."""
+        dd = f"{self.d}/dest"
+        self.fake_docker([("c1", "s", deploy.checked_path("s"), f"{self.d}/home"),          # 검사한 설정으로 올린 것
+                          ("c2", "s", "/x/compose.yaml", os.path.realpath(dd)),             # 배포 폴더에서 올린 것(서버 스크립트)
+                          ("c3", "s", "/elsewhere/compose.yaml", "/elsewhere"),             # 프로젝트 이름만 같은 남의 것
+                          ("c4", "other", deploy.checked_path("other"), f"{self.d}/home")])
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": "1" * 40, "attempt": "1" * 40})
+        text = deploy.teardown("s", {"cleanup": "containers", "deploy_dir": dd}, {"stacks": {}})
+        self.assertIn("컨테이너 2개", text)
+        self.assertIn(["docker", "rm", "-f", "c1", "c2"], self.ran)
+        self.assertIn(["docker", "network", "rm", "n1"], self.ran)
+        self.assertFalse(any("volume" in cmd for cmd in self.ran))                           # 볼륨은 지우지 않는다
+        self.assertTrue(os.path.isdir(dd))
+        d = c.read_json(deploy.dstate_path("s"))
+        self.assertEqual((d["down"], d.get("attempt"), d["deployed_commit"]), (True, None, "1" * 40))
+        with self.assertRaises(RuntimeError):
+            deploy.teardown("s", {"cleanup": "everything", "deploy_dir": dd}, {"stacks": {}})
+        # 쪽지에 적힌 폴더가 설정의 것과 다르면 아무것도 하지 않는다
+        self.ran.clear()
+        with self.assertRaises(RuntimeError):
+            deploy.teardown("s", {"cleanup": "all", "deploy_dir": f"{self.d}/work"}, {"stacks": {"s": self.st}})
+        self.assertEqual((self.ran, os.path.isdir(f"{self.d}/work")), ([], True))
+
+    def test_teardown_can_wipe_the_folder(self):
+        """폴더까지 지우기로 했으면 배포 폴더와 그 스택에 대해 남겨 둔 것을 치우고, 다 지웠다는 표시를 남긴다."""
+        dd = f"{self.d}/dest"
+        self.fake_docker([("c1", "s", deploy.checked_path("s"), "/x")])
+        kept = (deploy.dstate_path("s"), f"{c.STATE}/stacks/s.json", deploy.checked_path("s"), deploy.checked_env_path("s"),
+                f"{c.STATE}/deploy/s.paused", f"{c.STATE}/deploy/s.retry")
+        for p in kept:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            c.write_json(p, {"name": "s"})
+        text = deploy.teardown("s", {"cleanup": "all", "deploy_dir": dd},
+                               {"stacks": {"s": self.st, "t": {"deploy_dir": f"{self.d}/dest2"}}})
+        self.assertIn("지웠습니다", text)
+        self.assertFalse(os.path.exists(dd))
+        self.assertEqual([p for p in kept if os.path.exists(p)], [])
+        self.assertTrue(os.path.exists(f"{c.STATE}/deploy/s.gone"))
+        self.assertIn(["docker", "rmi", "signet-rollback/s:0"], self.ran)
+        # 겹치는 폴더는 지우지 않는다. 컨테이너는 이미 내렸다고 알린다
+        os.makedirs(f"{self.d}/dest2/inner")
+        with self.assertRaises(RuntimeError) as e:
+            deploy.teardown("t", {"cleanup": "all", "deploy_dir": f"{self.d}/dest2"}, {"stacks": {"u": {"deploy_dir": f"{self.d}/dest2/inner"}}})
+        self.assertIn("지우지 않았습니다", str(e.exception))
+        self.assertTrue(os.path.isdir(f"{self.d}/dest2/inner"))
+
+    def test_folders_that_are_never_wiped(self):
+        d = self.d
+        self.fake_docker([])
+        os.makedirs(f"{d}/dest/sub"), os.symlink(f"{d}/dest", f"{d}/link")
+        no = lambda dd, others=None: deploy.wipe_problem("s", dd, others or {})    # noqa: E731
+        self.assertIsNone(no(f"{d}/dest"))
+        self.assertIsNone(no(f"{d}/none"))                              # 이미 없다
+        for bad in (None, "", "dest", "/", "/srv", "/etc", "/home", "/opt/", f"{d}/dest/../x", f"{d}/link"):
+            self.assertIsNotNone(no(bad), bad)
+        self.assertIn("겹침", no(f"{d}/dest", {"t": f"{d}/dest/sub"}))       # 다른 스택이 그 안에 있다
+        self.assertIn("겹침", no(f"{d}/dest/sub", {"t": f"{d}/dest"}))       # 다른 스택의 안이다
+        self.assertIsNone(no(f"{d}/dest", {"s": f"{d}/dest", "t": f"{d}/dest2", "u": None}))
+        os.makedirs(f"{c.VAR}/x")
+        self.assertIn("signet", no(f"{c.VAR}/x"))
+        self.assertIn("signet", no(d))                                  # signet 의 폴더를 품은 폴더
+
+    def test_teardown_requests_run_once(self):
+        """정리 요청은 한 번만 한다. 실패해도 치우고 사건으로 알린다. 그 사이에 되살린 스택은 건드리지 않는다."""
+        dd = f"{self.d}/dest"
+        self.fake_docker([("c1", "s", deploy.checked_path("s"), "/x")])
+        c.write_json(f"{c.STATE}/deploy/s.teardown", {"cleanup": "all", "deploy_dir": dd})              # 그 사이에 되살렸다(설정에 있다)
+        c.write_json(f"{c.STATE}/deploy/old.teardown", {"cleanup": "all", "deploy_dir": "/etc", "account": "boss", "repo": "o/x"})
+        c.write_json(f"{c.STATE}/deploy/gone.teardown", {"cleanup": "containers", "deploy_dir": f"{self.d}/gone", "account": "boss"})
+        deploy.teardowns(self.cfg)
+        self.assertEqual([fn for fn in os.listdir(f"{c.STATE}/deploy") if fn.endswith(".teardown")], [])
+        self.assertTrue(os.path.isdir(dd))
+        self.assertNotIn(["docker", "rm", "-f", "c1"], self.ran)
+        with open(c.EVENTS) as f:
+            evs = [json.loads(l) for l in f]
+        self.assertEqual([(e["type"], e["severity"], e["stack"], e.get("account")) for e in evs],
+                         [("stack_cleaned", "warning", "gone", "boss"), ("stack_cleanup_failed", "critical", "old", "boss")])
+        self.assertIn("지우지 않", evs[1]["detail"])
+        deploy.teardowns(self.cfg)                                      # 다시 하지 않는다
+        self.assertEqual(len(open(c.EVENTS).readlines()), 2)
+
+    def test_stack_taken_down_comes_back_up(self):
+        """제외하면서 컨테이너를 내린 스택을 되살리면, 배포본이 그대로여도 한 번 더 배포해 컨테이너를 올린다."""
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        open(f"{self.d}/dest/a.txt", "w").write("1")
+        self.assertIsNone(self.tick().get("last_id"))                   # 평소에는 같은 배포본을 다시 배포하지 않는다
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a, "down": True})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"], d.get("down")), ("succeeded", a, None))
+        self.assertEqual(open(f"{self.d}/dest/ran.txt").read(), "1")
+        self.assertEqual(self.tick()["last_id"], d["last_id"])         # 한 번만이다
+
     def test_policy_keeps_what_it_checked(self):
         """정책 검사를 통과하면 검사한 설정의 원문을 root 600 으로 남기고, 통과하지 못하면 예전 것도 지운다.
         되돌리기의 compose 호출도 그 파일만 본다."""
