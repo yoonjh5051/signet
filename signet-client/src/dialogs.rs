@@ -51,8 +51,10 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     // 화면이 낮아 창이 줄었다: 표식을 빼고 사이를 좁혀 암호 칸과 단추가 창 안에 남게 한다.
     let tight = h < prompt_height(p) - 1.0;
 
-    // 제목 표시줄이 없는 창이라 닫기 단추를 직접 둔다. 바탕 어디를 잡아도 창이 움직인다.
-    ui.caption_button(Rect::new(w - 46.0, 0.0, 46.0, 32.0), glyph::WIN_CLOSE, Action::PromptCancel, true);
+    // Windows 에서는 제목 표시줄이 없는 창이라 닫기 단추를 직접 둔다. 바탕 어디를 잡아도 창이 움직인다.
+    if cfg!(windows) {
+        ui.caption_button(Rect::new(w - 46.0, 0.0, 46.0, 32.0), glyph::WIN_CLOSE, Action::PromptCancel, true);
+    }
     if !tight {
         ui.mark(Rect::new((w - 52.0) / 2.0, 26.0, 52.0, 52.0), rgb(0x6B7482));
         // 잠금 상태를 알리는 작은 배지
@@ -541,7 +543,7 @@ const STACK_WIPE_LABEL: &str = "배포 폴더도 지우기 (.env와 데이터 �
 const CLEANUP_ROW_H: f32 = 34.0;
 const STACK_REQUESTED: &str = "재배포 요청이 접수됐습니다. 30초 안에 배포가 시작됩니다. 마지막 커밋이 이미 배포돼 있거나 실패 상태가 아니면 아무 일도 일어나지 않습니다.";
 const STACK_KEY_GUIDE: &str = "서버가 저장소를 읽으려면 이 배포 키를 GitHub에 등록해야 합니다. 등록할 때 'Allow write access'는 체크하지 않습니다.";
-const STACK_CONFIG_NOTE: &str = "도메인과 헬스체크는 여기서 입력하지 않습니다. 도메인은 저장소의 signet.config.toml이 정하고, compose 파일에 healthcheck가 있으면 서버가 통과할 때까지 기다립니다.";
+const STACK_CONFIG_NOTE: &str = "도메인과 헬스체크는 여기서 입력하지 않습니다. 도메인은 서버의 리버스 프록시에 직접 적고, compose 파일에 healthcheck가 있으면 서버가 통과할 때까지 기다립니다.";
 const STACK_NO_BRANCHES: &str = "서버가 이 저장소의 브랜치 목록을 읽지 못합니다. 브랜치 이름을 직접 입력하세요.";
 
 /// 제외 창의 안내. `cleanup` 은 고른 정리다 (`none`·`containers`·`all`). `signed` 는 서명한 승인을 받는 서버인가.

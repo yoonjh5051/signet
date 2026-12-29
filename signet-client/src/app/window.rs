@@ -2,8 +2,6 @@
 
 use std::collections::HashMap;
 
-use windows::Win32::Foundation::HWND;
-
 use signet::settings;
 
 use crate::gfx::{Gfx, Input, Theme};
@@ -15,7 +13,7 @@ use super::{App, EditId, WinKind};
 impl App {
     // ── 창 ──
 
-    pub fn hwnd(&self, k: WinKind) -> Option<HWND> {
+    pub fn hwnd(&self, k: WinKind) -> Option<win::Handle> {
         self.wins[k as usize].as_ref().map(|w| w.hwnd)
     }
 
@@ -38,13 +36,14 @@ impl App {
                 WinKind::Prompt => dialogs::prompt(&mut ui, self),
                 WinKind::Alert => dialogs::alert(&mut ui, self),
             }
-            if k == WinKind::Main {
+            // macOS 는 창에 단추가 달려 있다.
+            if k == WinKind::Main && cfg!(windows) {
                 views::caption_buttons(&mut ui, zoomed);
             }
-            let (hits, scrolls, edits) = w.surface.end(ui);
-            w.hits = hits;
-            w.scrolls = scrolls;
-            w.place_edits(&edits);
+            let frame = w.surface.end(ui);
+            w.hits = frame.hits;
+            w.scrolls = frame.scrolls;
+            w.place_edits(&frame.edits);
             for s in &w.scrolls {
                 let max = (s.content - s.rect.h).max(0.0);
                 if let Some(o) = self.scroll.get_mut(&s.id) {
@@ -127,10 +126,9 @@ impl App {
         self.theme = theme;
         win::set_edit_theme(&theme);
         self.tray.set_dark(theme.dark);
-        let (small, big) = self.tray.window_icons();
         for k in [WinKind::Main, WinKind::Prompt, WinKind::Alert] {
             if let Some(h) = self.hwnd(k) {
-                win::set_window_icons(h, small, big);
+                self.tray.dress(h);
                 win::apply_dark_title(h, theme.dark);
                 win::invalidate(h);
             }

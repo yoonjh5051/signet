@@ -6,23 +6,19 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, HICON, SM_CXICON, SM_CXSMICON};
 
-use crate::app::WM_APP_TRAY;
+pub use crate::app::{Level, TrayState};
 use crate::gfx::{self, rgb, Color, Gfx, Rect, Theme, BRAND, BRAND_DARK};
+use crate::win::{self, WM_APP_TRAY};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum TrayState {
-    Locked,
-    Unlocked,
-    /// 확인하지 않은 경보가 있다.
-    Alert,
+/// 알림을 켜는 시스템 설정 화면.
+pub const NOTIFY_SETTINGS: &str = "ms-settings:notifications";
+
+/// macOS 와 이름을 맞춘 것. Windows 에서는 알림이 꺼져 있는지 보지 않는다.
+pub fn notifications_off() -> bool {
+    false
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Level {
-    Info,
-    Warning,
-    Critical,
-}
+pub fn check_notifications() {}
 
 pub struct Tray {
     hwnd: HWND,
@@ -85,11 +81,11 @@ impl Tray {
         tray
     }
 
-    /// 창과 작업 표시줄에 쓸 아이콘 (작은 것, 큰 것). 늘 파란색이고, 어두운 테마에서는 조금 어둡다.
+    /// 창과 작업 표시줄의 아이콘을 단다. 늘 파란색이고, 어두운 테마에서는 조금 어둡다.
     /// 트레이 아이콘은 색으로 잠금 상태를 알리므로 따로 다룬다.
-    pub fn window_icons(&self) -> (HICON, HICON) {
+    pub fn dress(&self, h: HWND) {
         let i = self.dark as usize;
-        (self.unlocked[i], self.big[i])
+        win::set_window_icons(h, self.unlocked[i], self.big[i]);
     }
 
     /// 테마가 바뀌었다. 트레이의 파란 아이콘도 그 테마의 것으로 바꾼다.

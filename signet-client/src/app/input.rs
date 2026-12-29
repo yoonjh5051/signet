@@ -110,6 +110,7 @@ impl App {
             }
         }
         if self.main_visible() {
+            crate::tray::check_notifications();
             self.invalidate(WinKind::Main);
         }
     }
@@ -239,6 +240,11 @@ impl App {
             }
             Msg::Events { events, cursor, backlog } => self.on_events(events, cursor, backlog),
             Msg::NameCheck { name, result } => self.on_name_check(name, result),
+            Msg::TokenLoaded => {
+                if !self.net.has_token() && matches!(self.conn, Conn::Connecting) {
+                    self.conn = Conn::NoToken;
+                }
+            }
             Msg::Enroll(r) => self.on_enroll(r),
             Msg::EnrollVisible(visible) => {
                 // 그사이 창을 닫고 새로 열었으면 그 창의 일이 아니다.

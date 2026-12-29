@@ -1,24 +1,20 @@
-//! 화면 그리기. Direct2D·DirectWrite 위에 얹은 작은 도구 모음이다.
+//! 화면 그리기. 운영체제의 2D 그리기(Windows 는 Direct2D·DirectWrite, macOS 는 Quartz·CoreText) 위에 얹은 작은 도구 모음이다.
 //!
 //! 매 프레임 화면 전체를 다시 그리면서, 누를 수 있는 영역(`Hit`)과 입력 칸의 자리를 함께 모은다.
+//! 도형과 글자는 `backend` 의 `Canvas` 가 그리고, 단추 같은 부품은 여기의 `Ui` 가 그것으로 만든다.
+
+#[cfg(windows)]
+#[path = "gfx/d2d.rs"]
+mod backend;
+#[cfg(target_os = "macos")]
+#[path = "gfx/quartz.rs"]
+mod backend;
 
 use std::collections::HashMap;
 
-use windows::core::{Interface, BOOL, PCWSTR};
-use windows::Foundation::Numerics::Vector2;
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Direct2D::Common::*;
-use windows::Win32::Graphics::Direct2D::*;
-use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HGDIOBJ,
-};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetClientRect, HICON, ICONINFO};
+pub use backend::*;
 
 use crate::app::{Action, EditId, ScrollId};
-use signet::util::wide;
 
 // ───────────────────────── 기본 도형 ─────────────────────────
 
@@ -53,9 +49,6 @@ impl Rect {
         let b = self.bottom().min(o.bottom());
         Rect::new(x, y, (r - x).max(0.0), (b - y).max(0.0))
     }
-    fn d2d(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.x, top: self.y, right: self.right(), bottom: self.bottom() }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,10 +64,8 @@ impl Color {
     }
     pub const WHITE: Color = rgb(0xFFFFFF);
     pub const CLEAR: Color = Color(0.0, 0.0, 0.0, 0.0);
-    fn d2d(self) -> D2D1_COLOR_F {
-        D2D1_COLOR_F { r: self.0, g: self.1, b: self.2, a: self.3 }
-    }
     /// GDI 색(0x00BBGGRR). 입력 칸에 쓴다.
+    #[cfg(windows)]
     pub fn colorref(self) -> u32 {
         let c = |v: f32| (v * 255.0).round() as u32;
         c(self.0) | (c(self.1) << 8) | (c(self.2) << 16)
@@ -188,6 +179,7 @@ pub enum Tone {
 pub enum Family {
     Ui,
     Mono,
+    #[cfg(windows)]
     Icon,
 }
 
@@ -221,7 +213,7 @@ pub enum Align {
     Right,
 }
 
-/// 아이콘 글꼴(Segoe Fluent Icons / Segoe MDL2 Assets)의 글리프.
+/// 아이콘 글꼴(Segoe Fluent Icons / Segoe MDL2 Assets)의 글리프. macOS 에서는 같은 뜻의 SF Symbols 로 바꿔 그린다.
 pub mod glyph {
     pub const LOCK: char = '\u{E72E}';
     pub const UNLOCK: char = '\u{E785}';
@@ -255,75 +247,6 @@ pub mod glyph {
     pub const CHEVRON_UP: char = '\u{E70E}';
 }
 
-// ───────────────────────── 공용 자원 ─────────────────────────
-
-pub struct Gfx {
-    pub d2d: ID2D1Factory,
-    pub dw: IDWriteFactory,
-    formats: HashMap<(u32, u16, Family, bool), IDWriteTextFormat>,
-    icon_family: &'static str,
-}
-
-impl Gfx {
-    pub fn new() -> windows::core::Result<Gfx> {
-        unsafe {
-            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            // Windows 11 에는 Fluent 아이콘 글꼴이 있고, 없으면 Windows 10 의 MDL2 를 쓴다.
-            let mut icon_family = "Segoe MDL2 Assets";
-            let mut coll: Option<IDWriteFontCollection> = None;
-            if dw.GetSystemFontCollection(&mut coll, false).is_ok() {
-                if let Some(c) = coll {
-                    let name = wide("Segoe Fluent Icons");
-                    let (mut idx, mut exists) = (0u32, BOOL(0));
-                    if c.FindFamilyName(PCWSTR(name.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool() {
-                        icon_family = "Segoe Fluent Icons";
-                    }
-                }
-            }
-            Ok(Gfx { d2d, dw, formats: HashMap::new(), icon_family })
-        }
-    }
-
-    fn format(&mut self, f: Font, wrap: bool) -> Option<IDWriteTextFormat> {
-        let key = ((f.size * 4.0) as u32, f.weight, f.family, wrap);
-        if let Some(x) = self.formats.get(&key) {
-            return Some(x.clone());
-        }
-        let family = wide(match f.family {
-            Family::Ui => "Segoe UI",
-            Family::Mono => "Consolas",
-            Family::Icon => self.icon_family,
-        });
-        let locale = wide("ko-kr");
-        unsafe {
-            let fmt = self
-                .dw
-                .CreateTextFormat(
-                    PCWSTR(family.as_ptr()),
-                    None,
-                    DWRITE_FONT_WEIGHT(f.weight as i32),
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    f.size,
-                    PCWSTR(locale.as_ptr()),
-                )
-                .ok()?;
-            if wrap {
-                let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
-            } else {
-                let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                if let Ok(sign) = self.dw.CreateEllipsisTrimmingSign(&fmt) {
-                    let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-                    let _ = fmt.SetTrimming(&trim, &sign);
-                }
-            }
-            self.formats.insert(key, fmt.clone());
-            Some(fmt)
-        }
-    }
-}
-
 // ───────────────────────── 한 프레임 ─────────────────────────
 
 /// 누를 수 있는 영역.
@@ -347,10 +270,16 @@ pub struct Input {
     pub scroll: HashMap<ScrollId, f32>,
 }
 
+/// 한 프레임을 그리며 모은 것.
+pub struct Frame {
+    pub hits: Vec<Hit>,
+    pub scrolls: Vec<ScrollArea>,
+    /// 입력 칸을 둘 자리.
+    pub edits: Vec<(EditId, Rect)>,
+}
+
 pub struct Ui<'a> {
-    gfx: &'a mut Gfx,
-    rt: ID2D1RenderTarget,
-    brush: ID2D1SolidColorBrush,
+    canvas: Canvas<'a>,
     pub t: Theme,
     pub w: f32,
     pub h: f32,
@@ -368,31 +297,28 @@ pub enum Btn {
 }
 
 impl<'a> Ui<'a> {
-    fn new(gfx: &'a mut Gfx, rt: ID2D1RenderTarget, t: Theme, w: f32, h: f32, input: Input) -> Option<Ui<'a>> {
-        let brush = unsafe { rt.CreateSolidColorBrush(&Color::WHITE.d2d(), None).ok()? };
-        Some(Ui { gfx, rt, brush, t, w, h, input, clips: Vec::new(), hits: Vec::new(), scrolls: Vec::new(), edits: Vec::new() })
+    fn new(canvas: Canvas<'a>, t: Theme, w: f32, h: f32, input: Input) -> Ui<'a> {
+        Ui { canvas, t, w, h, input, clips: Vec::new(), hits: Vec::new(), scrolls: Vec::new(), edits: Vec::new() }
     }
 
-    fn set(&self, c: Color) {
-        unsafe { self.brush.SetColor(&c.d2d()) };
+    /// 프레임을 마친다: 남은 자르기를 풀고, 모은 것을 돌려준다.
+    fn finish(self) -> (Canvas<'a>, Frame) {
+        let Ui { mut canvas, clips, hits, scrolls, edits, .. } = self;
+        clips.iter().for_each(|_| canvas.pop_clip());
+        (canvas, Frame { hits, scrolls, edits })
     }
 
     pub fn fill(&mut self, r: Rect, c: Color) {
-        self.set(c);
-        unsafe { self.rt.FillRectangle(&r.d2d(), &self.brush) };
+        self.canvas.fill(r, c);
     }
 
     pub fn fill_round(&mut self, r: Rect, radius: f32, c: Color) {
-        self.set(c);
-        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
-        unsafe { self.rt.FillRoundedRectangle(&rr, &self.brush) };
+        self.canvas.fill_round(r, radius, c);
     }
 
     pub fn stroke_round(&mut self, r: Rect, radius: f32, c: Color, width: f32) {
-        self.set(c);
         // 선이 픽셀 경계에 걸치지 않게 반 픽셀 안쪽으로 그린다.
-        let rr = D2D1_ROUNDED_RECT { rect: r.inset(width / 2.0).d2d(), radiusX: radius, radiusY: radius };
-        unsafe { self.rt.DrawRoundedRectangle(&rr, &self.brush, width, None) };
+        self.canvas.stroke_round(r.inset(width / 2.0), radius, c, width);
     }
 
     pub fn hline(&mut self, x: f32, y: f32, w: f32, c: Color) {
@@ -404,24 +330,14 @@ impl<'a> Ui<'a> {
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, c: Color) {
-        self.set(c);
-        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: r, radiusY: r };
-        unsafe { self.rt.FillEllipse(&e, &self.brush) };
+        self.canvas.circle(cx, cy, r, c);
     }
 
     pub fn ring(&mut self, cx: f32, cy: f32, r: f32, width: f32, c: Color) {
-        self.set(c);
-        let e = D2D1_ELLIPSE { point: Vector2 { x: cx, y: cy }, radiusX: r, radiusY: r };
-        unsafe { self.rt.DrawEllipse(&e, &self.brush, width, None) };
+        self.canvas.ring(cx, cy, r, width, c);
     }
 
     // ── 글자 ──
-
-    fn layout(&mut self, s: &str, f: Font, wrap: bool, w: f32, h: f32) -> Option<IDWriteTextLayout> {
-        let fmt = self.gfx.format(f, wrap)?;
-        let text: Vec<u16> = s.encode_utf16().collect();
-        unsafe { self.gfx.dw.CreateTextLayout(&text, &fmt, w.max(0.0), h.max(0.0)).ok() }
-    }
 
     /// 한 줄. 넘치면 말줄임표로 자르고, 세로로는 가운데에 둔다.
     pub fn text(&mut self, r: Rect, s: &str, f: Font, c: Color) {
@@ -429,40 +345,19 @@ impl<'a> Ui<'a> {
     }
 
     pub fn text_aligned(&mut self, r: Rect, s: &str, f: Font, c: Color, align: Align) {
-        if s.is_empty() || r.w <= 0.0 {
-            return;
-        }
-        let Some(l) = self.layout(s, f, false, r.w, r.h) else { return };
-        unsafe {
-            let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = l.SetTextAlignment(match align {
-                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-            });
-            self.set(c);
-            self.rt.DrawTextLayout(Vector2 { x: r.x, y: r.y }, &l, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        if !s.is_empty() && r.w > 0.0 {
+            self.canvas.text_aligned(r, s, f, c, align);
         }
     }
 
     /// 한 줄로 그렸을 때의 너비.
     pub fn measure(&mut self, s: &str, f: Font) -> f32 {
-        let Some(l) = self.layout(s, f, false, 4000.0, 100.0) else { return 0.0 };
-        let mut m = DWRITE_TEXT_METRICS::default();
-        unsafe {
-            let _ = l.GetMetrics(&mut m);
-        }
-        m.widthIncludingTrailingWhitespace.ceil()
+        self.canvas.measure(s, f)
     }
 
     /// 여러 줄로 감싸 그렸을 때의 높이.
     pub fn wrap_height(&mut self, s: &str, f: Font, w: f32) -> f32 {
-        let Some(l) = self.layout(s, f, true, w, 4000.0) else { return 0.0 };
-        let mut m = DWRITE_TEXT_METRICS::default();
-        unsafe {
-            let _ = l.GetMetrics(&mut m);
-        }
-        m.height.ceil()
+        self.canvas.wrap_height(s, f, w)
     }
 
     /// 여러 줄로 감싸 그린다. 그린 높이를 돌려준다.
@@ -475,41 +370,24 @@ impl<'a> Ui<'a> {
         if s.is_empty() || w <= 0.0 {
             return 0.0;
         }
-        let Some(l) = self.layout(s, f, true, w, 4000.0) else { return 0.0 };
-        let mut m = DWRITE_TEXT_METRICS::default();
-        unsafe {
-            let _ = l.SetTextAlignment(match align {
-                Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-            });
-            let _ = l.GetMetrics(&mut m);
-            self.set(c);
-            self.rt.DrawTextLayout(Vector2 { x, y }, &l, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
-        m.height.ceil()
+        self.canvas.text_wrap_aligned(x, y, w, s, f, c, align)
     }
 
     pub fn icon(&mut self, r: Rect, g: char, size: f32, c: Color) {
-        let mut buf = [0u8; 4];
-        let s: &str = g.encode_utf8(&mut buf);
-        self.text_aligned(r, s, Font { size, weight: 400, family: Family::Icon }, c, Align::Center);
+        self.canvas.icon(r, g, size, c);
     }
 
     // ── 자르기, 누르기 ──
 
     pub fn clip(&mut self, r: Rect) {
-        let r = match self.clips.last() {
-            Some(c) => r.intersect(c),
-            None => r,
-        };
-        unsafe { self.rt.PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
+        let r = self.visible(r);
+        self.canvas.push_clip(r);
         self.clips.push(r);
     }
 
     pub fn unclip(&mut self) {
         if self.clips.pop().is_some() {
-            unsafe { self.rt.PopAxisAlignedClip() };
+            self.canvas.pop_clip();
         }
     }
 
@@ -705,146 +583,7 @@ impl<'a> Ui<'a> {
     }
 }
 
-// ───────────────────────── 창에 그리기 ─────────────────────────
-
-/// 창 하나의 그리기 대상.
-pub struct Surface {
-    pub hwnd: HWND,
-    rt: Option<ID2D1HwndRenderTarget>,
-    px: (u32, u32),
-    dpi: f32,
-}
-
-impl Surface {
-    pub fn new(hwnd: HWND) -> Surface {
-        Surface { hwnd, rt: None, px: (0, 0), dpi: 96.0 }
-    }
-
-    /// 화면 배율 (1.0 = 96 DPI).
-    pub fn scale(&self) -> f32 {
-        (unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0).max(0.5)
-    }
-
-    pub fn begin<'a>(&mut self, gfx: &'a mut Gfx, theme: Theme, input: Input) -> Option<Ui<'a>> {
-        let mut rc = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut rc).ok()? };
-        let px = ((rc.right - rc.left).max(1) as u32, (rc.bottom - rc.top).max(1) as u32);
-        let dpi = self.scale() * 96.0;
-        unsafe {
-            if self.rt.is_none() {
-                let props = D2D1_RENDER_TARGET_PROPERTIES {
-                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
-                    dpiX: dpi,
-                    dpiY: dpi,
-                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-                };
-                let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd: self.hwnd,
-                    pixelSize: D2D_SIZE_U { width: px.0, height: px.1 },
-                    presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-                };
-                self.rt = gfx.d2d.CreateHwndRenderTarget(&props, &hprops).ok();
-                self.px = px;
-                self.dpi = dpi;
-            }
-            let rt = self.rt.as_ref()?;
-            if self.px != px {
-                let _ = rt.Resize(&D2D_SIZE_U { width: px.0, height: px.1 });
-                self.px = px;
-            }
-            if self.dpi != dpi {
-                rt.SetDpi(dpi, dpi);
-                self.dpi = dpi;
-            }
-            let base: ID2D1RenderTarget = rt.cast().ok()?;
-            base.BeginDraw();
-            base.Clear(Some(&theme.bg.d2d()));
-            let s = dpi / 96.0;
-            Ui::new(gfx, base, theme, px.0 as f32 / s, px.1 as f32 / s, input)
-        }
-    }
-
-    /// 프레임을 끝낸다. 그리기 대상이 사라졌으면(그래픽 장치 변경 등) 다음에 다시 만든다.
-    pub fn end(&mut self, ui: Ui) -> (Vec<Hit>, Vec<ScrollArea>, Vec<(EditId, Rect)>) {
-        let Ui { rt, hits, scrolls, edits, mut clips, .. } = ui;
-        unsafe {
-            while clips.pop().is_some() {
-                rt.PopAxisAlignedClip();
-            }
-            if rt.EndDraw(None, None).is_err() {
-                self.rt = None;
-            }
-        }
-        (hits, scrolls, edits)
-    }
-}
-
-/// 작은 그림을 그려 아이콘으로 만든다 (트레이 아이콘, 창 아이콘).
-pub fn make_icon(gfx: &mut Gfx, size: i32, theme: Theme, draw: impl FnOnce(&mut Ui)) -> Option<HICON> {
-    unsafe {
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size,
-                biHeight: -size,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-        let hdc = CreateCompatibleDC(None);
-        let old = SelectObject(hdc, HGDIOBJ(dib.0));
-
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        let mut icon = None;
-        if let Ok(dc) = gfx.d2d.CreateDCRenderTarget(&props) {
-            let rc = RECT { left: 0, top: 0, right: size, bottom: size };
-            if dc.BindDC(hdc, &rc).is_ok() {
-                if let Ok(base) = dc.cast::<ID2D1RenderTarget>() {
-                    base.BeginDraw();
-                    base.Clear(Some(&Color::CLEAR.d2d()));
-                    if let Some(mut ui) = Ui::new(gfx, base.clone(), theme, size as f32, size as f32, Input::default()) {
-                        draw(&mut ui);
-                    }
-                    let drawn = base.EndDraw(None, None).is_ok();
-                    if drawn && !bits.is_null() {
-                        // Direct2D 는 알파를 미리 곱해 쓰고, 아이콘은 곱하지 않은 값을 받는다.
-                        let px = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
-                        for p in px.as_chunks_mut::<4>().0 {
-                            let a = p[3] as u32;
-                            if a > 0 && a < 255 {
-                                for c in &mut p[..3] {
-                                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                                }
-                            }
-                        }
-                        let mask = CreateBitmap(size, size, 1, 1, None);
-                        let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: dib };
-                        SelectObject(hdc, old);
-                        icon = CreateIconIndirect(&info).ok();
-                        let _ = DeleteObject(HGDIOBJ(mask.0));
-                    }
-                }
-            }
-        }
-        SelectObject(hdc, old);
-        let _ = DeleteDC(hdc);
-        let _ = DeleteObject(HGDIOBJ(dib.0));
-        icon
-    }
-}
+// ───────────────────────── 미리 보기 ─────────────────────────
 
 /// 개발용: 그린 것을 그림 파일로 남긴다 (`signet --preview <폴더>`, 디버그 빌드에만 있다).
 /// 파일은 `너비 높이\n` 다음에 BGRA 화소가 위에서부터 이어진다. 입력 칸(실제 EDIT 컨트롤)은 빈 칸으로 나온다.
@@ -872,52 +611,8 @@ pub fn render_raw_input(
     path: &std::path::Path,
     draw: impl FnOnce(&mut Ui),
 ) -> std::io::Result<()> {
-    unsafe {
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(std::io::Error::other)?;
-        let hdc = CreateCompatibleDC(None);
-        let old = SelectObject(hdc, HGDIOBJ(dib.0));
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        };
-        let mut out = Err(std::io::Error::other("그리지 못했습니다"));
-        if let Ok(dc) = gfx.d2d.CreateDCRenderTarget(&props) {
-            let rc = RECT { left: 0, top: 0, right: w, bottom: h };
-            if dc.BindDC(hdc, &rc).is_ok() {
-                if let Ok(base) = dc.cast::<ID2D1RenderTarget>() {
-                    base.BeginDraw();
-                    base.Clear(Some(&clear.d2d()));
-                    if let Some(mut ui) = Ui::new(gfx, base.clone(), theme, w as f32, h as f32, input) {
-                        draw(&mut ui);
-                    }
-                    if base.EndDraw(None, None).is_ok() && !bits.is_null() {
-                        let px = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
-                        let mut data = format!("{w} {h}\n").into_bytes();
-                        data.extend_from_slice(px);
-                        out = std::fs::write(path, data);
-                    }
-                }
-            }
-        }
-        SelectObject(hdc, old);
-        let _ = DeleteDC(hdc);
-        let _ = DeleteObject(HGDIOBJ(dib.0));
-        out
-    }
+    let px = render(gfx, w, h, theme, clear, input, draw).ok_or_else(|| std::io::Error::other("그리지 못했습니다"))?;
+    let mut data = format!("{w} {h}\n").into_bytes();
+    data.extend_from_slice(&px);
+    std::fs::write(path, data)
 }

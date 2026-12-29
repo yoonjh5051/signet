@@ -3,6 +3,8 @@
 use crate::app::{Action, App, Conn, View};
 use crate::gfx::{font, glyph, Rect, Tone, Ui};
 
+use super::SIDEBAR_TOP;
+
 /// 왼쪽 메뉴 맨 위의 잠금 카드 높이.
 const LOCK_CARD_H: f32 = 44.0;
 
@@ -11,15 +13,15 @@ const LOCK_CARD_H: f32 = 44.0;
 pub(super) fn sidebar(ui: &mut Ui, app: &App, r: Rect) {
     let t = ui.t;
     ui.fill(r, t.sidebar);
-    ui.mark(Rect::new(18.0, 18.0, 30.0, 30.0), t.brand);
-    ui.text(Rect::new(58.0, 15.0, r.w - 70.0, 20.0), "Signet", font(15.5).bold(), t.text);
+    ui.mark(Rect::new(18.0, SIDEBAR_TOP + 18.0, 30.0, 30.0), t.brand);
+    ui.text(Rect::new(58.0, SIDEBAR_TOP + 15.0, r.w - 70.0, 20.0), "Signet", font(15.5).bold(), t.text);
     let sub = if app.settings.device_name.is_empty() { "git 서명 키 관리".to_string() } else { app.settings.device_name.clone() };
-    ui.text(Rect::new(58.0, 34.0, r.w - 70.0, 16.0), &sub, font(11.5), t.text3);
+    ui.text(Rect::new(58.0, SIDEBAR_TOP + 34.0, r.w - 70.0, 16.0), &sub, font(11.5), t.text3);
 
     // 잠금 상태
     let unlocked = app.unlocked();
     // 상태만 한 단어로 적는다 (키 이름은 서명 키 화면에 있다). 카드를 누르면 잠그거나 푼다.
-    let card = Rect::new(12.0, 66.0, r.w - 24.0, LOCK_CARD_H);
+    let card = Rect::new(12.0, SIDEBAR_TOP + 66.0, r.w - 24.0, LOCK_CARD_H);
     ui.fill_round(card, 10.0, t.card);
     ui.stroke_round(card, 10.0, t.border, 1.0);
     if ui.hover(card) {

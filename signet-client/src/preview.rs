@@ -7,9 +7,6 @@
 
 use std::path::Path;
 
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-
 use serde_json::Value;
 use signet::api::{AccountInfo, AccountList, DeployList, EventBatch, ManageCan, ManageMe, OtpBegin, RepoList, SignerList, Status};
 use signet::signlog::{Kind, Outcome, SignRecord};
@@ -20,6 +17,7 @@ use crate::app::{Alert, App, Conn, Prompt, StackDialog, View};
 use crate::gfx::{self, rgb, Gfx, Rect, Theme, BRAND, BRAND_DARK};
 use crate::tray::Tray;
 use crate::views;
+use crate::win::{self, Handle};
 
 const W: i32 = 1180;
 const H: i32 = 860;
@@ -71,9 +69,7 @@ fn shot(gfx: &mut Gfx, app: &App, theme: Theme, dir: &Path, name: &str) {
 }
 
 pub fn run(dir: &str) {
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    win::init();
     let Ok(mut gfx) = Gfx::new() else { return };
     let dir = Path::new(dir);
     let _ = std::fs::create_dir_all(dir);
@@ -102,9 +98,18 @@ pub fn run(dir: &str) {
                     ui.mark(Rect::new(0.0, 0.0, s as f32, s as f32), rgb(BRAND));
                 });
             }
+            // macOS 앱 아이콘의 재료 (assets/signet.icns). macOS 의 아이콘 규격대로 1024 가운데 824 를 채우고 둘레를 비운다.
+            for s in [16, 32, 64, 128, 256, 512, 1024] {
+                let path = dir.join(format!("icns-{s}.raw"));
+                let _ = gfx::render_raw_on(&mut gfx, s, s, theme, crate::gfx::Color(0.0, 0.0, 0.0, 0.0), &path, |ui| {
+                    let side = s as f32 * 824.0 / 1024.0;
+                    let at = (s as f32 - side) / 2.0;
+                    ui.mark(Rect::new(at, at, side, side), rgb(BRAND));
+                });
+            }
         }
 
-        let tray = Tray::new(HWND::default(), &mut gfx, theme);
+        let tray = Tray::new(Handle::default(), &mut gfx, theme);
         let mut app = App::new([None, None, None], tray, theme);
         app.onboard = None;
         app.view = View::Manage;
@@ -237,7 +242,7 @@ fn sample_app(gfx: &mut Gfx, theme: Theme) -> App {
     let st = example_value("status.json");
     let delta = now - 40 - st.get("generated_at").and_then(|v| v.as_str()).and_then(parse_utc).unwrap_or(now);
 
-    let tray = Tray::new(HWND::default(), gfx, theme);
+    let tray = Tray::new(Handle::default(), gfx, theme);
     let mut app = App::new([None, None, None], tray, theme);
     app.onboard = None;
     app.settings.device_name = "desk-pc".into();

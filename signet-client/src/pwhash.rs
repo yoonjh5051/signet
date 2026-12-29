@@ -4,7 +4,7 @@
 //! 그래서 해시를 서버가 아니라 앱이 계산해 `pw` 로 보낸다. 서버(`accounts._derive`)와 같은 식이다:
 //! 비밀번호를 NFC 로 정규화한 UTF-8, 소금은 16진을 푼 16바이트, `n=32768 r=8 p=1`, 결과 32바이트.
 //!
-//! PBKDF2-HMAC-SHA256 은 Windows 의 CNG(`BCryptDeriveKeyPBKDF2`)에 맡기고,
+//! PBKDF2-HMAC-SHA256 은 운영체제(Windows 는 CNG, macOS 는 CommonCrypto)에 맡기고,
 //! 여기서는 scrypt 의 메모리 단계(Salsa20/8, BlockMix, ROMix, RFC 7914)만 한다.
 
 use serde::Serialize;
@@ -50,6 +50,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// 유니코드 NFC 정규화 (Windows `NormalizeString`).
+#[cfg(windows)]
 pub fn nfc(s: &str) -> Result<String, String> {
     use windows::Win32::Globalization::{NormalizeString, NormalizationC};
     if s.is_empty() {
@@ -73,6 +74,13 @@ pub fn nfc(s: &str) -> Result<String, String> {
     Err("비밀번호를 정규화하지 못했습니다".into())
 }
 
+/// 유니코드 NFC 정규화 (Foundation).
+#[cfg(target_os = "macos")]
+pub fn nfc(s: &str) -> Result<String, String> {
+    Ok(objc2_foundation::NSString::from_str(s).precomposedStringWithCanonicalMapping().to_string())
+}
+
+#[cfg(windows)]
 fn pbkdf2_sha256(password: &[u8], salt: &[u8], out: &mut [u8]) -> Result<(), String> {
     use windows::Win32::Security::Cryptography::{BCryptDeriveKeyPBKDF2, BCRYPT_HMAC_SHA256_ALG_HANDLE};
     let st = unsafe { BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA256_ALG_HANDLE, Some(password), Some(salt), 1, out, 0) };
@@ -80,6 +88,33 @@ fn pbkdf2_sha256(password: &[u8], salt: &[u8], out: &mut [u8]) -> Result<(), Str
         Ok(())
     } else {
         Err(format!("PBKDF2 계산에 실패했습니다 (0x{:08X})", st.0 as u32))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn pbkdf2_sha256(password: &[u8], salt: &[u8], out: &mut [u8]) -> Result<(), String> {
+    use std::ffi::{c_char, c_int};
+    // CommonCrypto (libSystem 에 들어 있다). <CommonCrypto/CommonKeyDerivation.h>
+    extern "C" {
+        fn CCKeyDerivationPBKDF(
+            algorithm: u32,
+            password: *const c_char,
+            password_len: usize,
+            salt: *const u8,
+            salt_len: usize,
+            prf: u32,
+            rounds: u32,
+            derived: *mut u8,
+            derived_len: usize,
+        ) -> c_int;
+    }
+    const PBKDF2: u32 = 2;
+    const HMAC_SHA256: u32 = 3;
+    let st = unsafe { CCKeyDerivationPBKDF(PBKDF2, password.as_ptr().cast(), password.len(), salt.as_ptr(), salt.len(), HMAC_SHA256, 1, out.as_mut_ptr(), out.len()) };
+    if st == 0 {
+        Ok(())
+    } else {
+        Err(format!("PBKDF2 계산에 실패했습니다 ({st})"))
     }
 }
 

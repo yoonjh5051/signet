@@ -9,11 +9,8 @@ use std::process::{exit, Command};
 use std::time::{Duration, Instant};
 
 use signet::ipc::{self, Request, Response};
-use signet::util::{wide, wipe_string};
+use signet::util::wipe_string;
 use signet::{paths, signlog, sshkey};
-use windows::core::PCWSTR;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
 
 fn main() {
     if let Ok(nonce) = std::env::var(sshkey::NONCE_ENV) {
@@ -26,7 +23,9 @@ fn main() {
     }
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     // 암호·확인 창이 터미널 앞으로 나올 수 있게 한다 (이 프로세스는 지금 앞에 있는 터미널에서 왔다).
+    #[cfg(windows)]
     unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     match call_tray(&Request::Sign { cwd, args: args.clone() }) {
@@ -45,7 +44,7 @@ fn main() {
             exit(1);
         }
         Err(e) => {
-            eprintln!("signet: 트레이 앱(signet.exe)에 연결하지 못해 서명하지 않았습니다: {e}");
+            eprintln!("signet: Signet 앱(signet{})에 연결하지 못해 서명하지 않았습니다: {e}", paths::EXE);
             exit(1);
         }
     }
@@ -86,7 +85,12 @@ fn call_tray(req: &Request) -> std::io::Result<Response> {
 /// 셸을 통해 띄운다 — git 이 준 표준 입출력 핸들을 트레이 앱이 물려받지 않게 하기 위해서다.
 /// 작업 폴더는 앱이 있는 폴더로 준다. 주지 않으면 지금 폴더(커밋하던 저장소)를 물려받아, 앱이 떠 있는 동안
 /// 그 저장소 폴더를 지우거나 옮길 수 없다.
+#[cfg(windows)]
 fn start_tray() {
+    use signet::util::wide;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let exe = wide(&paths::tray_exe().to_string_lossy());
     let arg = wide("--background");
     let dir = paths::exe_dir().map(|d| wide(&d.to_string_lossy()));
@@ -94,6 +98,30 @@ fn start_tray() {
     unsafe {
         ShellExecuteW(None, windows::core::w!("open"), PCWSTR(exe.as_ptr()), PCWSTR(arg.as_ptr()), dir, SW_SHOWNORMAL);
     }
+}
+
+/// 앱 묶음이면 `open` 으로 띄운다: launchd 가 띄우므로 터미널의 표준 입출력·환경 변수·프로세스 묶음을 물려받지 않는다.
+/// 묶음이 아니거나 자료 폴더를 따로 준 실행(시험용)이면 직접 띄우되 터미널에서 떼어 놓는다.
+#[cfg(target_os = "macos")]
+fn start_tray() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut cmd = match paths::bundle() {
+        Some(app) if std::env::var_os("SIGNET_HOME").is_none() => {
+            let mut c = Command::new("/usr/bin/open");
+            c.arg("-g").arg(app).args(["--args", "--background"]);
+            c
+        }
+        _ => {
+            let mut c = Command::new(paths::tray_exe());
+            c.arg("--background").process_group(0);
+            if let Some(d) = paths::exe_dir() {
+                c.current_dir(d);
+            }
+            c
+        }
+    };
+    let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
 fn passthrough(args: &[String]) -> ! {

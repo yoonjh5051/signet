@@ -1,4 +1,4 @@
-//! 키 다루기. 키 만들기와 서명은 Windows 의 OpenSSH(`ssh-keygen.exe`)에 맡긴다.
+//! 키 다루기. 키 만들기와 서명은 운영체제의 OpenSSH(`ssh-keygen`)에 맡긴다.
 //!
 //! 암호는 명령줄 인자로 넘기지 않는다. `SSH_ASKPASS` 로 중계 프로그램을 지정하고,
 //! 중계 프로그램이 한 번만 쓸 수 있는 번호표(nonce)로 트레이 앱에서 암호를 받아 간다.
@@ -11,7 +11,7 @@ use crate::util::run_hidden;
 
 pub const NONCE_ENV: &str = "SIGNET_ASKPASS_NONCE";
 
-/// 쓸 `ssh-keygen.exe`. 고르는 규칙은 [`crate::deps::keygen_exe`].
+/// 쓸 `ssh-keygen`. 고르는 규칙은 [`crate::deps::keygen_exe`].
 pub fn keygen_exe() -> PathBuf {
     crate::deps::keygen_exe()
 }
@@ -78,9 +78,18 @@ pub fn key_info(key: &str) -> Result<KeyInfo, String> {
     Ok(KeyInfo { fingerprint: fp, key_type, comment, public_line: line })
 }
 
-/// 서버가 받는 키 종류인지.
-pub fn accepted_type(key_type: &str) -> bool {
-    matches!(key_type, "ssh-ed25519" | "sk-ssh-ed25519@openssh.com")
+/// 보안 키(FIDO)에 든 키.
+const SECURITY_KEY: &str = "sk-ssh-ed25519@openssh.com";
+
+/// 이 종류의 키를 쓸 수 없으면 그 까닭. 서버는 ed25519 와 보안 키의 ed25519 를 받는다.
+pub fn refused_type(key_type: &str) -> Option<String> {
+    match key_type {
+        "ssh-ed25519" => None,
+        // macOS 에 든 ssh-keygen 은 보안 키를 다루지 못한다. 받아 두면 서명할 때마다 실패한다.
+        SECURITY_KEY if cfg!(target_os = "macos") => Some("macOS에 든 ssh-keygen은 보안 키(sk-ssh-ed25519)로 서명하지 못합니다. 보안 키가 아닌 ed25519 키를 고르세요.".into()),
+        SECURITY_KEY => None,
+        _ => Some(format!("서버에는 ed25519 키만 등록할 수 있습니다. 이 키는 {key_type}입니다.")),
+    }
 }
 
 fn with_askpass(mut cmd: Command, nonce: &str) -> Command {
@@ -164,10 +173,13 @@ mod tests {
         assert_eq!(pub_path("C:/k/git_signing"), "C:/k/git_signing.pub");
         assert_eq!(pub_path("C:/k/git_signing.pub"), "C:/k/git_signing.pub");
         assert_eq!(priv_path("C:/k/git_signing.pub"), "C:/k/git_signing");
+        #[cfg(windows)]
         assert!(same_key("C:/k/Git_Signing.pub", r"c:\k\git_signing"));
+        assert!(same_key("/k/git_signing.pub", "/k/git_signing"));
         assert!(!same_key("C:/k/a", "C:/k/b"));
         assert!(!same_key("", ""));
-        assert!(accepted_type("ssh-ed25519") && !accepted_type("ssh-rsa"));
+        assert!(refused_type("ssh-ed25519").is_none() && refused_type("ssh-rsa").is_some());
+        assert_eq!(refused_type(SECURITY_KEY).is_some(), cfg!(target_os = "macos"));
     }
 
     /// 암호를 넘기지 못하면 키를 남기지 않는다: 중계 프로그램이 없을 때와, 있지만 돌지 않을 때.
