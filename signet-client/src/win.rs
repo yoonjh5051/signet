@@ -2,12 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
@@ -15,7 +16,7 @@ use windows::Win32::System::Power::{GetPwrCapabilities, RegisterPowerSettingNoti
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification;
 use windows::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL, WM_MOUSELEAVE};
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -24,8 +25,16 @@ use signet::paths;
 use signet::settings::ThemeMode;
 use signet::util::{from_wide, wide, wipe_wide};
 
-use crate::app::{take_msg, Action, App, Deferred, EditId, WinKind, WM_APP_MSG, WM_APP_TRAY};
+use crate::app::{take_msg, Action, App, Deferred, EditId, WinKind};
 use crate::gfx::{Gfx, Hit, Rect, ScrollArea, Surface, Theme};
+
+/// 창의 이름표. 화면과 앱의 코드는 이 이름으로만 쓴다.
+pub type Handle = HWND;
+
+const WM_APP_MSG: u32 = WM_APP + 1;
+pub const WM_APP_TRAY: u32 = WM_APP + 2;
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
 const CLASS: PCWSTR = w!("SignetWindow");
 const TIMER_TICK: usize = 1;
@@ -78,7 +87,26 @@ fn kind_of(hwnd: HWND) -> Option<WinKind> {
     }
 }
 
-pub fn register_class() {
+/// 다른 스레드가 보낸 소식(`post`)이 있음을 화면 스레드에 알린다.
+pub fn wake() {
+    let h = MAIN_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_MSG, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// 창을 만들기 전에 한 번 부른다.
+pub fn init() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    register_class();
+}
+
+fn register_class() {
     unsafe {
         let hinst = GetModuleHandleW(None).map(|h| HINSTANCE(h.0)).unwrap_or_default();
         let wc = WNDCLASSEXW {
@@ -108,6 +136,9 @@ impl Win {
             };
             let hwnd = CreateWindowExW(ex, CLASS, title, style, x, y, cw, ch, None, None, Some(hinst), None).ok()?;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, kind as isize + 1);
+            if kind == WinKind::Main {
+                MAIN_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+            }
             // 창을 만드는 동안에는 아직 어떤 창인지 몰라 Windows 의 테두리로 계산됐다. 다시 계산하게 한다 (WM_NCCALCSIZE).
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             if kind == WinKind::Alert {

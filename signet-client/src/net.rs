@@ -34,23 +34,34 @@ pub struct Shared {
 }
 
 impl Shared {
+    /// 토큰은 아직 읽지 않는다 (`start` 가 읽는다).
     pub fn new(base: String, cursor: Option<String>) -> Arc<Shared> {
-        // 서버 주소가 없으면 토큰도 없다.
-        let token = if base.is_empty() { None } else { cred::load_token(&base) };
-        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(token), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false), enrolled_at: AtomicI64::new(0), visible: AtomicBool::new(false) })
+        Arc::new(Shared { base: Mutex::new(base), token: Mutex::new(None), generation: AtomicU64::new(0), cursor: Mutex::new(cursor), refresh: AtomicBool::new(false), awaiting_approval: AtomicBool::new(false), enrolled_at: AtomicI64::new(0), visible: AtomicBool::new(false) })
     }
     /// 서버 주소를 바꾼다 (첫 실행 안내에서 입력받았을 때). 그 주소의 토큰을 다시 읽는다.
     pub fn set_base(&self, base: &str) {
         let token = if base.is_empty() { None } else { cred::load_token(base) };
         *self.base.lock().unwrap() = base.to_string();
-        *self.token.lock().unwrap() = token;
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.set_token(token);
+    }
+    /// 저장해 둔 토큰을 읽어 온다. 그사이 등록하거나 주소를 바꿨으면 읽은 것은 버린다.
+    /// `read` 는 사람을 기다릴 수 있다 (macOS 가 키체인을 열어도 되는지 묻는다). 화면 스레드에서 부르지 않는다.
+    fn load_saved_token(&self, read: impl FnOnce(&str) -> Option<String>) {
+        let (base, _, generation) = self.target();
+        let found = if base.is_empty() { None } else { read(&base) };
+        let mut token = self.token.lock().unwrap();
+        if token.is_none() && self.generation.load(Ordering::SeqCst) == generation {
+            *token = found;
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
     }
     pub fn has_token(&self) -> bool {
         self.token.lock().unwrap().is_some()
     }
     pub fn set_token(&self, token: Option<String>) {
-        *self.token.lock().unwrap() = token;
+        // 세대는 토큰을 쥔 채로 올린다. 뒤늦게 읽은 옛 토큰이 그 틈에 덮어쓰지 못하게 한다.
+        let mut held = self.token.lock().unwrap();
+        *held = token;
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
     /// 401 이라도 곧 통할 수 있는가: 승인을 기다리는 중이거나, 등록한 지 얼마 되지 않았다.
@@ -91,6 +102,12 @@ fn nap(shared: &Shared, generation: u64, d: Duration, wake_on_refresh: bool) {
 }
 
 pub fn start(shared: Arc<Shared>) {
+    let s = shared.clone();
+    // 읽는 동안 두 스레드는 토큰이 없는 채로 쉬다가, 읽고 나면 세대가 바뀌어 깨어난다.
+    std::thread::spawn(move || {
+        s.load_saved_token(cred::load_token);
+        post(Msg::TokenLoaded);
+    });
     let s = shared.clone();
     std::thread::spawn(move || status_loop(s));
     std::thread::spawn(move || events_loop(shared));
@@ -688,6 +705,26 @@ pub fn manage_error_text(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 저장된 토큰을 읽는 동안(키체인 물음이 떠 있을 수 있다) 등록을 마쳤으면, 늦게 읽은 옛 토큰으로 덮어쓰지 않는다.
+    #[test]
+    fn late_saved_token_does_not_replace_a_new_one() {
+        let url = "https://a.example/ops/v1".to_string();
+        let shared = Shared::new(url.clone(), None);
+        assert!(!shared.has_token());
+        shared.load_saved_token(|base| (base == url).then(|| "old".into()));
+        assert_eq!(shared.target().1.as_deref(), Some("old"));
+
+        let shared = Shared::new(url, None);
+        shared.load_saved_token(|_| {
+            shared.set_token(Some("new".into()));
+            Some("old".into())
+        });
+        assert_eq!(shared.target().1.as_deref(), Some("new"));
+
+        // 주소가 없으면 읽지 않는다.
+        Shared::new(String::new(), None).load_saved_token(|_| unreachable!());
+    }
 
     /// 등록을 늦게 반영하는 서버: 한동안은 다시 묻고, 그 뒤에는 멈춘다.
     #[test]

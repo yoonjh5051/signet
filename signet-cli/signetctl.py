@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""signetctl: signet 서버를 명령줄에서 보고 다룬다. Windows 앱을 쓸 수 없는 PC(Linux, macOS)를 위한 것이다.
+"""signetctl: signet 서버를 명령줄에서 보고 다룬다. 앱을 쓸 수 없는 PC(Linux 등)를 위한 것이다.
 
     signetctl enroll <https://example.com/ops/v1> --name <기기 이름> [--key <.pub>] [--user <아이디>]
         이 PC 의 서명 키(공개 키)를 서버에 등록하고 조회 토큰을 받는다. 계정의 비밀번호를 묻는다.
@@ -51,7 +51,7 @@ ERRORS = {
     "otp_invalid": "OTP 코드가 틀렸거나 이미 쓴 코드입니다. 다음 코드가 뜬 뒤에 다시 해 주세요.",
     "otp_locked": "OTP 를 여러 번 틀려 잠겼습니다.",
     "otp_setup_required": "이 계정은 OTP 를 켜야 쓸 수 있습니다(관리 계정은 늘, 다른 계정은 OTP 필수 서버에서). "
-                          "Windows 앱이나 서버의 signet set-otp 로 켜 주세요.",
+                          "앱이나 서버의 signet set-otp 로 켜 주세요.",
     "rate_limited": "시도가 너무 많습니다. 10분쯤 뒤에 다시 해 주세요.",
     "session_required": "세션이 끝났습니다. 다시 해 주세요.",
     "forbidden": "이 계정으로는 할 수 없는 일입니다(역할이나 저장소 범위).",

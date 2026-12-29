@@ -1,17 +1,71 @@
 //! 작은 도구들: 문자열 변환, 비밀 값 보관, 시각, 난수.
 
-use std::os::windows::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+/// 운영체제마다 다른 것: 난수, 시간대, 창 없이 띄우기.
+#[cfg(windows)]
+mod sys {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    pub fn random(buf: &mut [u8]) -> bool {
+        unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok()
+    }
+
+    pub fn offset_secs(_t: i64) -> i64 {
+        let mut tz = TIME_ZONE_INFORMATION::default();
+        let r = unsafe { GetTimeZoneInformation(&mut tz) };
+        let mut bias = tz.Bias as i64;
+        if r == 2 {
+            bias += tz.DaylightBias as i64;
+        } else if r == 1 {
+            bias += tz.StandardBias as i64;
+        }
+        -bias * 60
+    }
+
+    pub fn hide(cmd: &mut Command) -> &mut Command {
+        cmd.creation_flags(CREATE_NO_WINDOW)
+    }
+}
+
+#[cfg(unix)]
+mod sys {
+    use std::process::Command;
+
+    pub fn random(buf: &mut [u8]) -> bool {
+        // getentropy 는 한 번에 256바이트까지 준다.
+        buf.chunks_mut(256).all(|c| unsafe { libc::getentropy(c.as_mut_ptr().cast(), c.len()) } == 0)
+    }
+
+    /// 그 시각의 시간대 차이 (서머타임 포함).
+    pub fn offset_secs(t: i64) -> i64 {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff
+    }
+
+    /// 콘솔 창이라는 것이 없다.
+    pub fn hide(cmd: &mut Command) -> &mut Command {
+        cmd
+    }
+}
 
 /// Win32 에 넘길 NUL 종료 UTF-16 문자열.
+#[cfg(windows)]
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 pub fn from_wide(buf: &[u16]) -> String {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..n])
@@ -29,6 +83,7 @@ pub fn wipe_string(s: &mut String) {
     s.clear();
 }
 
+#[cfg(windows)]
 pub fn wipe_wide(b: &mut [u16]) {
     for x in b.iter_mut() {
         unsafe { std::ptr::write_volatile(x, 0) };
@@ -62,8 +117,7 @@ impl Drop for Secret {
 /// 운영체제 난수로 만든 16진 문자열.
 pub fn random_hex(nbytes: usize) -> String {
     let mut buf = vec![0u8; nbytes];
-    let st = unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-    assert!(st.is_ok(), "운영체제 난수를 얻지 못했습니다");
+    assert!(sys::random(&mut buf), "운영체제 난수를 얻지 못했습니다");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -109,21 +163,9 @@ pub fn iso_utc(t: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", r / 3600, r % 3600 / 60, r % 60)
 }
 
-fn local_offset_secs() -> i64 {
-    let mut tz = TIME_ZONE_INFORMATION::default();
-    let r = unsafe { GetTimeZoneInformation(&mut tz) };
-    let mut bias = tz.Bias as i64;
-    if r == 2 {
-        bias += tz.DaylightBias as i64;
-    } else if r == 1 {
-        bias += tz.StandardBias as i64;
-    }
-    -bias * 60
-}
-
 /// 이 PC 의 시간대로 `2026-12-19 15:22`.
 pub fn fmt_local(t: i64) -> String {
-    let t = t + local_offset_secs();
+    let t = t + sys::offset_secs(t);
     let (y, m, d) = civil_from_days(t.div_euclid(86400));
     let r = t.rem_euclid(86400);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
@@ -166,22 +208,15 @@ pub fn short_hash(s: &str) -> &str {
     s.get(..7).unwrap_or(s)
 }
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// 창을 띄우지 않고 실행해 출력을 모은다.
 pub fn run_hidden(cmd: &mut Command) -> std::io::Result<Output> {
-    cmd.stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()
+    sys::hide(cmd.stdin(Stdio::null())).output()
 }
 
 /// 창을 띄우지 않고 실행하되 표준 입력으로 내용을 넣는다.
 pub fn run_hidden_with_input(cmd: &mut Command, input: &[u8]) -> std::io::Result<Output> {
     use std::io::Write;
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
+    let mut child = sys::hide(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())).spawn()?;
     if let Some(mut si) = child.stdin.take() {
         si.write_all(input)?;
     }

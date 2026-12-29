@@ -126,10 +126,10 @@ impl App {
     pub(super) fn adopt_key(&mut self, path: String) {
         match sshkey::key_info(&path) {
             Err(e) => self.ob_set_error(e),
-            Ok(info) if !sshkey::accepted_type(&info.key_type) => {
-                self.ob_set_error(format!("서버에는 ed25519 키만 등록할 수 있습니다. 이 키는 {}입니다.", info.key_type))
-            }
-            Ok(_) => {
+            Ok(info) => {
+                if let Some(why) = sshkey::refused_type(&info.key_type) {
+                    return self.ob_set_error(why);
+                }
                 let private = sshkey::priv_path(&path);
                 if !std::path::Path::new(&private).exists() {
                     return self.ob_set_error("개인 키 파일을 찾지 못했습니다. 공개 키(.pub)와 같은 폴더에 있어야 합니다.");

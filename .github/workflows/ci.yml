@@ -79,7 +79,7 @@ jobs:
       - name: 검사
         run: python -I docs/check_docs.py
 
-  # 앱(Rust, Windows 전용). 서버만 고친 커밋이 앱과의 약속(docs/examples)을 어겨도 여기서 걸린다.
+  # 앱(Rust)의 Windows 판. 서버만 고친 커밋이 앱과의 약속(docs/examples)을 어겨도 여기서 걸린다.
   client:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -100,3 +100,26 @@ jobs:
         run: cargo test --locked
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+  # 앱의 macOS 판. OS별 코드가 갈라져 있어서 한쪽만 고치면 다른 쪽이 깨질 수 있다.
+  client-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: signet-client
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: 도구
+        run: |
+          rustup component add clippy
+          cargo --version
+      - name: 시험
+        run: cargo test --locked
+      - name: clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # 앱 묶음까지 만들어지는지 본다. 만든 것은 올리지 않는다.
+      - name: 앱 묶음
+        run: ./macos/build.sh

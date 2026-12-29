@@ -3,7 +3,7 @@ name = "signet-client"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Windows 용 git 서명 키 관리 에이전트"
+description = "Windows·macOS 용 git 서명 키 관리 에이전트"
 
 [lib]
 name = "signet"
@@ -21,7 +21,7 @@ path = "src/bin/signet-sign.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.101"
 features = [
     "Foundation_Numerics",
@@ -59,6 +59,19 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# macOS: 시스템 프레임워크를 부르는 얇은 바인딩. 필요한 프레임워크마다 하나씩이다.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-security = "0.3"
+objc2-user-notifications = "0.3"
 
 [profile.release]
 opt-level = 2

@@ -1,8 +1,10 @@
-//! signet — Windows 트레이에 상주하는 git 서명 키 관리 에이전트.
+//! signet — 트레이(macOS 는 메뉴 막대)에 상주하는 git 서명 키 관리 에이전트.
 //!
 //! - 잠금 상태를 보여 주고, 잠긴 채로 서명 요청이 오면 암호 창을 띄운다.
-//! - 서버 창구에서 배포 상태와 사건을 받아 창과 Windows 알림으로 보여 준다 (조회 전용).
-#![windows_subsystem = "windows"]
+//! - 서버 창구에서 배포 상태와 사건을 받아 창과 운영체제의 알림으로 보여 준다 (조회 전용).
+//!
+//! 운영체제마다 다른 것은 `win`(창)·`tray`·`gfx` 의 `backend` 에만 있다. macOS 의 것은 `mac/` 에 있고, 이름과 뜻이 Windows 의 것과 같다.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
 mod dialogs;
@@ -13,12 +15,11 @@ mod net;
 #[cfg(debug_assertions)]
 mod preview;
 mod signing;
+#[cfg_attr(target_os = "macos", path = "mac/tray.rs")]
 mod tray;
 mod views;
+#[cfg_attr(target_os = "macos", path = "mac/win.rs")]
 mod win;
-
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 use signet::ipc::{self, Request};
 
@@ -52,24 +53,18 @@ fn main() {
         return;
     }
 
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    }
+    win::init();
     let Ok(mut gfx) = Gfx::new() else { return };
     let theme = win::system_theme();
     win::set_edit_theme(&theme);
-    win::register_class();
 
     let (Some(main), Some(prompt), Some(alert)) = (Win::create(WinKind::Main), Win::create(WinKind::Prompt), Win::create(WinKind::Alert)) else {
         return;
     };
     let main_hwnd = main.hwnd;
-    app::set_main_hwnd(main_hwnd);
     let tray = Tray::new(main_hwnd, &mut gfx, theme);
     for h in [main.hwnd, prompt.hwnd, alert.hwnd] {
-        let (small, big) = tray.window_icons();
-        win::set_window_icons(h, small, big);
+        tray.dress(h);
         win::apply_dark_title(h, theme.dark);
     }
 

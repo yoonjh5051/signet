@@ -6,7 +6,10 @@ use signet::{deps, paths, settings};
 use crate::app::{Action, App, AuthIssue, Conn, RegStatus, ScrollId, SigningState};
 use crate::gfx::{font, Btn, Rect, Tone, Ui};
 
+use super::{OS, TRAY};
 use super::{column, section_title, segmented, set_card, set_row, SET_ROW};
+
+const TOKEN_STORE: &str = if cfg!(windows) { "토큰은 Windows 자격 증명 관리자에 저장돼 있습니다" } else { "토큰은 macOS 키체인에 저장돼 있습니다" };
 
 // ───────────────────────── 설정 ─────────────────────────
 
@@ -14,7 +17,9 @@ use super::{column, section_title, segmented, set_card, set_row, SET_ROW};
 pub(crate) fn install_label(d: &deps::Report, dep: deps::Dep) -> &'static str {
     match dep {
         deps::Dep::Git if d.winget => "설치 (winget)",
+        deps::Dep::Git if cfg!(target_os = "macos") && d.git.health == deps::Health::Missing => "설치",
         deps::Dep::Git => "내려받기",
+        deps::Dep::OpenSsh if cfg!(target_os = "macos") => "안내 열기",
         deps::Dep::OpenSsh if d.ssh.health == deps::Health::Missing => "설치 (관리자)",
         deps::Dep::OpenSsh => "내려받기",
     }
@@ -37,6 +42,7 @@ pub(crate) fn dep_desc(dep: deps::Dep, tool: &deps::Tool) -> String {
         }
         deps::Health::Missing => match dep {
             deps::Dep::Git => "설치돼 있지 않습니다. 커밋 서명을 git에 등록할 수 없습니다".into(),
+            deps::Dep::OpenSsh if cfg!(target_os = "macos") => "/usr/bin/ssh-keygen이 없습니다. 키를 만들거나 서명할 수 없습니다".into(),
             deps::Dep::OpenSsh => "Windows 기능 'OpenSSH 클라이언트'가 없습니다. 키를 만들거나 서명할 수 없습니다".into(),
         },
         deps::Health::TooOld => format!("{} 판은 SSH 서명을 하지 못합니다. {}.{} 이상이 필요합니다", tool.version.as_deref().unwrap_or("지금"), min.0, min.1),
@@ -105,7 +111,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     let opts = [(0, "안 함"), (5, "5분"), (15, "15분"), (60, "1시간"), (240, "4시간")].map(|(m, label)| (label, lock == m, Action::AutoLock(m)));
     segmented(ui, row.right() - 18.0, y + 15.0, 54.0, &opts);
     y += SET_ROW;
-    let row = set_row(ui, x, y, w, 60.0, "화면을 잠그면 키도 잠금", "Win+L 등으로 화면이 잠길 때 함께 잠급니다");
+    let row = set_row(ui, x, y, w, 60.0, "화면을 잠그면 키도 잠금", if cfg!(windows) { "Win+L 등으로 화면이 잠길 때 함께 잠급니다" } else { "⌃⌘Q 등으로 화면이 잠길 때 함께 잠급니다" });
     ui.toggle(row.right() - 58.0, y + 20.0, app.settings.lock_on_session_lock, Action::ToggleSessionLock);
     y += SET_ROW;
     let row = set_row(ui, x, y, w, 60.0, "절전에 들어가면 잠금", "PC가 절전 모드로 들어갈 때 함께 잠급니다");
@@ -178,7 +184,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     // 화면
     y = section_title(ui, x, y, w, "화면");
     set_card(ui, x, y, w, 2);
-    let row = set_row(ui, x, y, w, 250.0, "테마", "'시스템'은 Windows 설정을 따릅니다");
+    let row = set_row(ui, x, y, w, 250.0, "테마", &format!("'시스템'은 {OS} 설정을 따릅니다"));
     let mode = app.settings.theme;
     let opts = [(ThemeMode::System, "시스템"), (ThemeMode::Light, "밝게"), (ThemeMode::Dark, "어둡게")].map(|(m, label)| (label, mode == m, Action::Theme(m)));
     segmented(ui, row.right() - 18.0, y + 15.0, 72.0, &opts);
@@ -188,19 +194,31 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
 
     // 알림 · 일반
     y = section_title(ui, x, y, w, "알림 · 시작 · 종료");
-    set_card(ui, x, y, w, 3);
-    let row = set_row(ui, x, y, w, 60.0, "정보 알림도 표시", "긴급과 주의는 항상 알립니다. 켜면 정보 알림도 Windows 알림으로 띄웁니다");
+    let muted = crate::tray::notifications_off();
+    set_card(ui, x, y, w, if muted { 4 } else { 3 });
+    if muted {
+        let row = set_row(ui, x, y, w, 230.0, &format!("{OS} 알림이 꺼져 있습니다"), "배포와 서명 알림이 뜨지 않습니다. 긴급 알림 창은 그대로 뜹니다");
+        let pw = ui.measure("꺼짐", font(11.5).semibold()) + 16.0;
+        ui.pill(row.right() - 18.0 - 110.0 - 10.0 - pw, y + 21.0, "꺼짐", Tone::Warn);
+        ui.button(Rect::new(row.right() - 18.0 - 110.0, y + 15.0, 110.0, 32.0), "알림 설정 열기", Btn::Secondary, Action::NotifySettings, true);
+        y += SET_ROW;
+    }
+    let row = set_row(ui, x, y, w, 60.0, "정보 알림도 표시", &format!("긴급과 주의는 항상 알립니다. 켜면 정보 알림도 {OS} 알림으로 띄웁니다"));
     ui.toggle(row.right() - 58.0, y + 20.0, app.settings.notify_info, Action::ToggleNotifyInfo);
     y += SET_ROW;
-    let row = set_row(ui, x, y, w, 60.0, "Windows 시작 시 실행", "로그인하면 트레이에서 시작합니다. 키는 잠긴 상태입니다");
+    let row = set_row(ui, x, y, w, 60.0, if cfg!(windows) { "Windows 시작 시 실행" } else { "로그인할 때 실행" }, &format!("로그인하면 {TRAY}에서 시작합니다. 키는 잠긴 상태입니다"));
     ui.toggle(row.right() - 58.0, y + 20.0, app.autostart, Action::ToggleAutostart);
     y += SET_ROW;
     let desc = if app.settings.close_to_tray {
-        "창을 닫아도 트레이에서 계속 실행합니다. 종료는 트레이 메뉴의 '끝내기'"
+        if cfg!(windows) {
+            "창을 닫아도 트레이에서 계속 실행합니다. 종료는 트레이 메뉴의 '끝내기'"
+        } else {
+            "창을 닫아도 메뉴 막대에서 계속 실행합니다. 종료는 아이콘을 오른쪽 클릭하고 '끝내기'"
+        }
     } else {
         "창을 닫으면 앱이 종료되고 키가 잠깁니다. 다음 서명 때 다시 실행됩니다"
     };
-    let row = set_row(ui, x, y, w, 60.0, "닫을 때 트레이로 최소화", desc);
+    let row = set_row(ui, x, y, w, 60.0, if cfg!(windows) { "닫을 때 트레이로 최소화" } else { "창을 닫아도 계속 실행" }, desc);
     ui.toggle(row.right() - 58.0, y + 20.0, app.settings.close_to_tray, Action::ToggleCloseToTray);
     y += SET_ROW + 26.0;
 
@@ -214,7 +232,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
             Some(AuthIssue::Declined) => "키 등록 요청이 거부되었습니다",
             _ => "토큰이 폐기됐거나 맞지 않습니다",
         },
-        _ => "토큰은 Windows 자격 증명 관리자에 저장돼 있습니다",
+        _ => TOKEN_STORE,
     };
     let server = if app.settings.server_url.is_empty() { "서버 주소 없음" } else { app.settings.server_url.as_str() };
     let token = if settings::server_locked() { format!("{token} · 이 빌드에 고정된 주소") } else { token.to_string() };
@@ -227,7 +245,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     y += SET_ROW + 22.0;
 
     let about = format!(
-        "Signet {} · 이 PC에서 직접 빌드한 실행 파일입니다. 자동 업데이트는 없습니다. 서명은 Windows OpenSSH가 처리합니다.{}",
+        "Signet {} · 이 PC에서 직접 빌드한 실행 파일입니다. 자동 업데이트는 없습니다. 서명은 {OS} OpenSSH가 처리합니다.{}",
         env!("CARGO_PKG_VERSION"),
         if app.settings.server_url.starts_with("http://") { " (테스트 서버 사용 중)" } else { "" }
     );

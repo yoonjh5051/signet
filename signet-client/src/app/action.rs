@@ -137,6 +137,7 @@ impl App {
                 }
                 self.toast("복사했습니다");
             }
+            Action::NotifySettings => self.deferred.push(Deferred::Open(crate::tray::NOTIFY_SETTINGS.into())),
             Action::OpenDataDir => self.deferred.push(Deferred::Open(paths::data_dir().to_string_lossy().to_string())),
             Action::AutoLock(min) => {
                 self.settings.auto_lock_minutes = min;

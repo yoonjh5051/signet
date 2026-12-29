@@ -34,7 +34,36 @@ impl App {
         });
     }
 
+    /// 빠진 프로그램을 설치한다. git 은 macOS 의 설치 창(Xcode 명령줄 도구)으로 하고, 끝나면 tick 이 알아서 다시 확인한다.
+    #[cfg(target_os = "macos")]
+    pub(super) fn install_dep(&mut self, dep: deps::Dep) {
+        let Some(d) = &self.deps else { return };
+        match dep {
+            deps::Dep::Git if d.git.health == deps::Health::Missing => {
+                match std::process::Command::new("/usr/bin/xcode-select").arg("--install").spawn() {
+                    Ok(mut child) => {
+                        std::thread::spawn(move || child.wait());
+                        self.toast("macOS가 명령줄 도구(git) 설치 창을 엽니다. 끝나면 알아서 다시 확인합니다");
+                    }
+                    Err(_) => {
+                        self.deferred.push(Deferred::Open(deps::GIT_DOWNLOAD.into()));
+                        self.toast("설치 창을 열지 못해 git 내려받기 페이지를 엽니다");
+                    }
+                }
+            }
+            deps::Dep::Git => {
+                self.deferred.push(Deferred::Open(deps::GIT_DOWNLOAD.into()));
+                self.toast("git 내려받기 페이지를 엽니다");
+            }
+            deps::Dep::OpenSsh => {
+                self.deferred.push(Deferred::Open(deps::OPENSSH_DOWNLOAD.into()));
+                self.toast("OpenSSH는 macOS에 들어 있습니다. macOS 업데이트 안내를 엽니다");
+            }
+        }
+    }
+
     /// 빠진 프로그램을 설치한다. 설치는 사용자가 보는 창에서 하고(진행·동의 질문을 직접 본다), 끝나면 tick 이 알아서 다시 확인한다.
+    #[cfg(windows)]
     pub(super) fn install_dep(&mut self, dep: deps::Dep) {
         use std::os::windows::process::CommandExt;
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -90,7 +119,7 @@ impl App {
     fn register() -> Result<Registration, String> {
         let program = paths::to_git_path(&paths::relay_exe());
         if !paths::relay_exe().exists() {
-            return Err("signet-sign.exe를 찾지 못했습니다. signet.exe와 같은 폴더에 있어야 합니다.".into());
+            return Err(format!("signet-sign{0}를 찾지 못했습니다. signet{0}와 같은 폴더에 있어야 합니다.", paths::EXE));
         }
         let current = git::config_get("gpg.ssh.program");
         let previous = current.filter(|v| paths::normalize(v) != paths::normalize(&program));

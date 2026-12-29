@@ -11,11 +11,7 @@ mod stack;
 mod window;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use signet::api::{Deploy, Event, PendingSigner, Repo, RepoList, RollbackTarget, Signer, Status};
 use signet::deps;
@@ -34,9 +30,6 @@ use crate::signing::{self, SignJob, SignResult, Vault};
 use crate::tray::Tray;
 use crate::win::{self, Win};
 
-pub const WM_APP_MSG: u32 = WM_APP + 1;
-pub const WM_APP_TRAY: u32 = WM_APP + 2;
-
 // ───────────────────────── 화면에서 쓰는 이름들 ─────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -49,6 +42,23 @@ pub enum View {
     /// 관리 (서버 0.12): 내 계정, 서명 키 승인, 계정, GitHub, 서버 설정.
     Manage,
     Settings,
+}
+
+/// 트레이(macOS 는 메뉴 막대) 아이콘이 알리는 상태.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TrayState {
+    Locked,
+    Unlocked,
+    /// 확인하지 않은 경보가 있다.
+    Alert,
+}
+
+/// 운영체제 알림의 무게.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Level {
+    Info,
+    Warning,
+    Critical,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -151,10 +161,12 @@ pub enum Action {
     /// 왼쪽 메뉴의 경계. 누르는 것이 아니라 끈다 (win.rs 가 따로 다룬다).
     SidebarDrag,
     GitGlobal(bool),
-    /// 빠진 프로그램을 설치한다 (git: winget, OpenSSH: Windows 기능 또는 내려받기 쪽).
+    /// 빠진 프로그램을 설치한다 (git: winget 이나 Xcode 명령줄 도구, OpenSSH: Windows 기능 또는 내려받기 쪽).
     InstallDep(deps::Dep),
     /// 필요한 프로그램을 다시 확인한다.
     DepsRecheck,
+    /// 시스템 설정의 알림 화면을 연다.
+    NotifySettings,
     GitApplySigning,
     /// 자동 서명만 끈다 (commit·tag.gpgsign). 키 설정은 남겨 `git commit -S` 는 된다.
     GitDisableSigning,
@@ -210,6 +222,8 @@ pub enum Msg {
     EventsFailed(ApiError),
     /// 등록 전 기기 이름 확인의 결과 (`name` 은 물어본 이름).
     NameCheck { name: String, result: net::NameCheckResult },
+    /// 앱을 켤 때 저장해 둔 토큰을 다 읽었다 (없을 수도 있다).
+    TokenLoaded,
     Enroll(EnrollResult),
     EnrollVisible(bool),
     /// 등록 요청은 접수됐지만 서버에서 승인해야 한다.
@@ -236,21 +250,11 @@ pub enum Msg {
 }
 
 static QUEUE: Mutex<VecDeque<Msg>> = Mutex::new(VecDeque::new());
-static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-
-pub fn set_main_hwnd(h: HWND) {
-    MAIN_HWND.store(h.0 as isize, Ordering::SeqCst);
-}
 
 /// 다른 스레드에서 화면 스레드로 소식을 보낸다.
 pub fn post(m: Msg) {
     QUEUE.lock().unwrap().push_back(m);
-    let h = MAIN_HWND.load(Ordering::SeqCst);
-    if h != 0 {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_MSG, WPARAM(0), LPARAM(0));
-        }
-    }
+    win::wake();
 }
 
 pub fn take_msg() -> Option<Msg> {
@@ -262,6 +266,7 @@ pub enum Deferred {
     PickKey,
     Open(String),
     /// 관리자 권한으로 실행한다 (UAC 창이 뜬다): 실행 파일, 인자.
+    #[cfg(windows)]
     RunAs(String, String),
 }
 
@@ -646,7 +651,8 @@ impl App {
         let vault = Arc::new(Vault::default());
         let key_path = Arc::new(Mutex::new(settings.key_path.clone()));
         let net = net::Shared::new(settings.server_url.clone(), state.cursor.clone());
-        let conn = if net.has_token() { Conn::Connecting } else { Conn::NoToken };
+        // 토큰이 있는지는 `start` 뒤에 안다. 없으면 `Msg::TokenLoaded` 가 바로잡는다.
+        let conn = if settings.server_url.is_empty() { Conn::NoToken } else { Conn::Connecting };
         let mut app = App {
             theme,
             wins,
@@ -695,6 +701,7 @@ impl App {
 
     /// 스레드들을 띄운다. 창이 다 만들어진 뒤에 부른다.
     pub fn start(&mut self) -> std::io::Result<()> {
+        // 서명 요청을 받는 통로부터 연다. 나머지가 늦어도 커밋은 된다.
         signing::start_pipe(self.vault.clone(), self.key_path.clone())?;
         net::start(self.net.clone());
         self.load_key();

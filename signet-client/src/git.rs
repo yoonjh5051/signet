@@ -81,7 +81,7 @@ pub fn repo_info(cwd: &Path) -> RepoInfo {
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     let mut lines = text.lines();
     if let Some(top) = lines.next() {
-        info.toplevel = top.replace('/', "\\");
+        info.toplevel = if cfg!(windows) { top.replace('/', "\\") } else { top.to_string() };
     }
     let git_dir = lines.next().unwrap_or("").to_string();
     if let Some(f) = lines.next() {
