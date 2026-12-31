@@ -18,7 +18,8 @@ use windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification;
 use windows::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, SIGDN_FILESYSPATH};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use signet::paths;
@@ -428,8 +429,13 @@ unsafe fn handle(hwnd: HWND, kind: WinKind, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                     // 왼쪽 메뉴의 경계를 잡고 끄는 중이면 너비를 따라 바꾼다.
-                    if w.down && w.pressed == Some(Action::SidebarDrag) {
-                        app.drag_sidebar(p.0);
+                    // 놓는 것을 놓쳤으면(다른 창이 마우스를 가져감) 끌던 스크롤 막대를 놓는다.
+                    let held = wp.0 & 0x0001 != 0; // MK_LBUTTON
+                    match w.pressed {
+                        Some(Action::SidebarDrag) if w.down => app.drag_sidebar(p.0),
+                        Some(Action::ScrollBar(_)) if w.down && held => app.drag_scroll(p.1),
+                        Some(Action::ScrollBar(_)) => app.drag_scroll_end(),
+                        _ => {}
                     }
                 });
                 LRESULT(0)
@@ -474,8 +480,15 @@ unsafe fn handle(hwnd: HWND, kind: WinKind, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         w.mouse = Some(p);
                         w.down = true;
                         w.pressed = w.hit_at(p).map(|h| h.action.clone());
+                        let bar = match w.pressed {
+                            Some(Action::ScrollBar(id)) => Some(id),
+                            _ => None,
+                        };
                         SetCapture(hwnd);
                         let _ = InvalidateRect(Some(hwnd), None, false);
+                        if let Some(id) = bar {
+                            app.scroll_press(id, p.1);
+                        }
                     }
                 });
                 LRESULT(0)
@@ -494,6 +507,10 @@ unsafe fn handle(hwnd: HWND, kind: WinKind, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         app.drag_sidebar_end();
                         return;
                     }
+                    if matches!(pressed, Some(Action::ScrollBar(_))) {
+                        app.drag_scroll_end();
+                        return;
+                    }
                     if let (Some(a), Some(b)) = (pressed, under) {
                         if a == b {
                             app.action(kind, a);
@@ -507,7 +524,7 @@ unsafe fn handle(hwnd: HWND, kind: WinKind, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 with_app(|app| {
                     let Some(w) = win_mut(app, kind) else { return };
                     let Some(m) = w.mouse else { return };
-                    let Some((id, max)) = w.scrolls.iter().rev().find(|s| s.rect.contains(m)).map(|s| (s.id, (s.content - s.rect.h).max(0.0))) else { return };
+                    let Some((id, max)) = w.scrolls.iter().rev().find(|s| s.rect.contains(m)).map(|s| (s.id, s.max())) else { return };
                     let cur = app.scroll.get(&id).copied().unwrap_or(0.0);
                     app.scroll.insert(id, (cur - delta * 56.0).clamp(0.0, max));
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -668,6 +685,13 @@ fn run_deferred() {
                 let r = pick(owner, Some(&paths::ssh_dir()));
                 with_app(|app| app.picked_key(r));
             }
+            Deferred::SaveText(name, text) => {
+                let r = match pick_save(owner, &name) {
+                    Some(p) => std::fs::write(&p, text).map(|_| Some(p)).map_err(|e| e.to_string()),
+                    None => Ok(None),
+                };
+                with_app(|app| app.saved_text(r));
+            }
             Deferred::Open(target) => {
                 let t = wide(&target);
                 unsafe {
@@ -685,14 +709,14 @@ fn run_deferred() {
     BUSY.set(false);
 }
 
-/// 메시지 고리. 입력 칸에서 누른 Enter·Esc·Tab 은 앱이 먼저 본다.
+/// 메시지 고리. 입력 칸에서 누른 Enter·Esc·Tab 과 스크롤 키는 앱이 먼저 본다.
 pub fn run_loop() {
     unsafe {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_KEYDOWN {
                 let vk = msg.wParam.0 as u16;
-                if vk == VK_RETURN.0 || vk == VK_ESCAPE.0 || vk == VK_TAB.0 {
+                if [VK_RETURN, VK_ESCAPE, VK_TAB, VK_PRIOR, VK_NEXT, VK_HOME, VK_END, VK_UP, VK_DOWN].iter().any(|k| k.0 == vk) {
                     let root = GetAncestor(msg.hwnd, GA_ROOT);
                     if let Some(kind) = kind_of(root) {
                         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -924,6 +948,28 @@ fn pick(owner: HWND, start: Option<&Path>) -> Option<String> {
         dlg.Show(Some(owner)).ok()?;
         let item = dlg.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// 글을 저장할 자리를 고르는 대화 상자. 있는 파일을 고르면 덮어쓸지 Windows 가 묻는다.
+fn pick_save(owner: HWND, name: &str) -> Option<String> {
+    unsafe {
+        let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let opts = dlg.GetOptions().ok()?;
+        dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT).ok()?;
+        let types = [
+            COMDLG_FILTERSPEC { pszName: w!("로그 파일 (*.log)"), pszSpec: w!("*.log") },
+            COMDLG_FILTERSPEC { pszName: w!("모든 파일"), pszSpec: w!("*.*") },
+        ];
+        dlg.SetFileTypes(&types).ok()?;
+        dlg.SetDefaultExtension(w!("log")).ok()?;
+        let n = wide(name);
+        dlg.SetFileName(PCWSTR(n.as_ptr())).ok()?;
+        dlg.Show(Some(owner)).ok()?;
+        let p = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));
         s

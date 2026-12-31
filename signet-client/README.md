@@ -183,6 +183,12 @@ open /Applications/Signet.app
 
 <img src="../docs/images/overview-dark.png" alt="어두운 테마의 개요 화면" width="820">
 
+### 배포 로그
+
+스택 상세의 "배포 로그 보기"나 "최근 배포 기록"의 줄을 누르면 열립니다. 스크롤 막대를 끌거나 PgUp·PgDn·Home·End로 움직이고, **내보내기**를 누르면 `.log` 파일로 저장합니다.
+
+서버는 로그의 끝부분 60KB까지만 보냅니다. 더 긴 로그면 화면과 저장한 파일의 첫머리에 그렇게 적고, 전체가 있는 서버의 자리(`/var/lib/signet/state/deploy-logs/`)를 알려 줍니다.
+
 ### 배포 화면의 상태
 
 | 표시 | 뜻 |

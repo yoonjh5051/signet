@@ -117,6 +117,13 @@ impl App {
                     self.toast("복사했습니다");
                 }
             }
+            Action::ExportDeployLog => {
+                if let Some(DeployLogView { state: LogState::Loaded(d), .. }) = &self.deploy_log {
+                    if let Some(log) = d.log_file_text() {
+                        self.deferred.push(Deferred::SaveText(d.log_file_name(), log));
+                    }
+                }
+            }
             Action::ToggleLock => {
                 if self.unlocked() {
                     self.lock();
@@ -168,7 +175,7 @@ impl App {
                 self.settings.save();
                 self.set_theme(win::theme_for(mode));
             }
-            Action::SidebarDrag => {}
+            Action::SidebarDrag | Action::ScrollBar(_) => {}
             Action::ToggleCloseToTray => {
                 self.settings.close_to_tray = !self.settings.close_to_tray;
                 self.settings.save();

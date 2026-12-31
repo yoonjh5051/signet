@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::util::{fmt_local_str, short_hash};
+
 /// `null` 이 와도 기본값으로 받는다.
 fn nd<'de, D, T>(d: D) -> Result<T, D::Error>
 where
@@ -448,6 +450,32 @@ pub struct Deploy {
     pub rollback_by: Option<String>,
 }
 
+impl Deploy {
+    /// 서버가 로그의 앞을 잘라 보냈으면 그것을 알리는 글. 서버는 끝의 60,000 바이트까지만 보낸다.
+    pub fn log_cut(&self) -> Option<String> {
+        const KEEP: usize = 60_000;
+        self.log.as_deref().filter(|l| l.len() >= KEEP).map(|_| format!("로그가 길어 끝부분 60KB만 있습니다. 전체는 서버의 /var/lib/signet/state/deploy-logs/{}.log 에 있습니다.", self.id))
+    }
+
+    /// 파일로 내보낼 글. 앞이 잘린 로그면 첫 줄에 그렇게 적는다.
+    pub fn log_file_text(&self) -> Option<String> {
+        let log = self.log.as_deref()?;
+        Some(match self.log_cut() {
+            Some(note) => format!("[{note}]\n{log}"),
+            None => log.to_string(),
+        })
+    }
+
+    /// 로그를 내보낼 파일의 이름: `스택_날짜_시각_커밋.log`. 파일 이름에 쓸 수 있는 글자만 남긴다.
+    pub fn log_file_name(&self) -> String {
+        let at = self.finished_at.as_deref().or(self.started_at.as_deref()).map(|t| fmt_local_str(t).replace(' ', "_")).unwrap_or_default();
+        let parts = [self.stack.as_deref().unwrap_or("deploy"), at.as_str(), short_hash(self.commit.as_deref().unwrap_or(""))];
+        let clean = |s: &str| -> String { s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).take(64).collect() };
+        let name: Vec<String> = parts.iter().map(|p| clean(p)).filter(|p| !p.is_empty()).collect();
+        format!("{}.log", name.join("_"))
+    }
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct DeployStep {
@@ -852,6 +880,19 @@ mod tests {
 
     fn example(name: &str) -> String {
         std::fs::read_to_string(format!("{EXAMPLES}{name}")).unwrap()
+    }
+
+    #[test]
+    fn deploy_log_file() {
+        let mut d = Deploy { id: "17-shop".into(), stack: Some("shop/../x".into()), commit: Some("60429d8202570a9c".into()), finished_at: Some("2026-12-31T06:40:59Z".into()), log: Some("가\n끝\n".into()), ..Default::default() };
+        let name = d.log_file_name();
+        assert!(name.starts_with("shop..x_20") && name.ends_with("_60429d8.log"), "{name}");
+        assert!(!name.contains(['/', '\\', ':', ' ']), "{name}");
+        assert_eq!(d.log_file_text().as_deref(), Some("가\n끝\n"));
+        d.log = Some("x".repeat(60_000));
+        assert!(d.log_file_text().unwrap().starts_with("[로그가 길어"));
+        assert_eq!(Deploy::default().log_file_name(), "deploy.log");
+        assert_eq!(Deploy::default().log_file_text(), None);
     }
 
     #[test]

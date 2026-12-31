@@ -8,12 +8,12 @@
 use std::path::Path;
 
 use serde_json::Value;
-use signet::api::{AccountInfo, AccountList, DeployList, EventBatch, ManageCan, ManageMe, OtpBegin, RepoList, SignerList, Status};
+use signet::api::{AccountInfo, AccountList, Deploy, DeployList, EventBatch, ManageCan, ManageMe, OtpBegin, RepoList, SignerList, Status};
 use signet::signlog::{Kind, Outcome, SignRecord};
 use signet::sshkey::KeyInfo;
 use signet::util::{iso_utc, now_unix, parse_utc, Secret};
 
-use crate::app::{Alert, App, Conn, Prompt, StackDialog, View};
+use crate::app::{Alert, App, Conn, DeployLogView, LogState, Prompt, StackDialog, View};
 use crate::gfx::{self, rgb, Gfx, Rect, Theme, BRAND, BRAND_DARK};
 use crate::tray::Tray;
 use crate::views;
@@ -356,6 +356,18 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
         }
     }
     app.selected.insert(View::Stacks, 0);
+
+    // 배포 로그: 짧은 것, 서버가 앞을 자른 긴 것의 처음과 끝.
+    let deploy = app.deploys.first().cloned().unwrap_or_default();
+    for (name, n, off) in [("app-log", 12, 0.0), ("app-log-long", 1500, 0.0), ("app-log-end", 1500, 26_400.0)] {
+        let log: String = (0..n).map(|i| if i % 40 == 0 { "12:00:00 ── 이미지 빌드\n".into() } else { format!("12:00:{:02} #{i} transferring context: 2.05kB done\n", i % 60) }).collect();
+        let id = deploy.id.clone();
+        app.deploy_log = Some(DeployLogView { id, state: LogState::Loaded(Box::new(Deploy { log: Some(log), ..deploy.clone() })) });
+        let mut input = crate::gfx::Input { mouse: (off > 0.0).then_some((W as f32 - 6.0, 400.0)), ..Default::default() };
+        input.scroll.insert(crate::app::ScrollId::Detail, off);
+        let _ = gfx::render_raw_input(gfx, W, H, theme, theme.bg, input, &dir.join(format!("{name}.raw")), |ui| views::main(ui, &app));
+    }
+    app.deploy_log = None;
 
     // 알림: 사건마다.
     app.view = View::Events;

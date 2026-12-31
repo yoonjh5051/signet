@@ -1,5 +1,6 @@
 //! 배포 기록 하나의 로그 화면.
 
+use signet::api::Deploy;
 use signet::util::{fmt_local_str, short_hash};
 
 use crate::app::{Action, App, DeployLogView, LogState, ScrollId};
@@ -28,12 +29,11 @@ fn wrap_cols(line: &str, cols: f32) -> Vec<&str> {
 pub(super) fn deploy_log_pane(ui: &mut Ui, app: &App, lv: &DeployLogView, r: Rect) {
     const LINE: f32 = 18.0;
     let t = ui.t;
-    let off = ui.scroll_begin(ScrollId::Detail, r);
     let (x, w) = column(r, 32.0, 1100.0);
-    let mut y = r.y + 10.0 - off;
+    let mut y = r.y + 10.0;
 
     ui.icon_button(Rect::new(x - 6.0, y, 32.0, 32.0), glyph::BACK, Action::CloseDeployLog);
-    ui.text(Rect::new(x + 34.0, y, w - 160.0, 32.0), "배포 로그", font(20.0).bold(), t.text);
+    ui.text(Rect::new(x + 34.0, y, w - 240.0, 32.0), "배포 로그", font(20.0).bold(), t.text);
     // 목록에서 이미 받은 기록이 있으면 불러오는 동안에도 무엇의 로그인지 적는다.
     let known = match &lv.state {
         LogState::Loaded(d) => Some(&**d),
@@ -49,7 +49,21 @@ pub(super) fn deploy_log_pane(ui: &mut Ui, app: &App, lv: &DeployLogView, r: Rec
         None => lv.id.clone(),
     };
     ui.text(Rect::new(x + 2.0, y, w, 18.0), &sub, font(13.0), t.text2);
-    y += 32.0;
+    let has_log = |d: &Deploy| d.log.as_deref().is_some_and(|l| !l.trim().is_empty());
+    if matches!(&lv.state, LogState::Loaded(d) if has_log(d)) {
+        let mut right = x + w;
+        for (label, a) in [("내보내기…", Action::ExportDeployLog), ("전체 복사", Action::CopyDeployLog)] {
+            let bw = ui.measure(label, font(13.0).semibold()) + 28.0;
+            ui.button(Rect::new(right - bw, r.y + 10.0, bw, 32.0), label, Btn::Secondary, a, true);
+            right -= bw + 8.0;
+        }
+    }
+    y += 28.0;
+
+    // 머리는 그대로 두고 그 아래만 굴린다: 긴 로그의 끝에서도 단추를 바로 누를 수 있다.
+    let r = Rect::new(r.x, y, r.w, r.bottom() - y);
+    let off = ui.scroll_begin(ScrollId::Detail, r);
+    y += 4.0 - off;
 
     match &lv.state {
         LogState::Loading => {
@@ -59,13 +73,14 @@ pub(super) fn deploy_log_pane(ui: &mut Ui, app: &App, lv: &DeployLogView, r: Rec
         LogState::Failed(e) => {
             y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, &format!("로그를 불러오지 못했습니다. {e}"));
         }
-        LogState::Loaded(d) => match d.log.as_deref().filter(|l| !l.trim().is_empty()) {
+        LogState::Loaded(d) => match d.log.as_deref().filter(|_| has_log(d)) {
             None => {
                 y = banner(ui, x, y, w, Tone::Neutral, glyph::INFO, "이 배포에는 로그가 없습니다.");
             }
             Some(log) => {
-                let bw = ui.measure("전체 복사", font(13.0).semibold()) + 28.0;
-                ui.button(Rect::new(x + w - bw, r.y + 10.0 - off, bw, 32.0), "전체 복사", Btn::Secondary, Action::CopyDeployLog, true);
+                if let Some(note) = d.log_cut() {
+                    y = banner(ui, x, y, w, Tone::Neutral, glyph::INFO, &note);
+                }
                 let mono = font(12.0).mono();
                 let cols = ((w - 28.0) / ui.measure("0", mono).max(1.0)).floor().max(20.0);
                 // 단계가 바뀌는 줄은 `── 이름` 이고, 앞에 시각이 붙어 있을 수 있다.

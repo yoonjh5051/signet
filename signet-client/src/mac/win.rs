@@ -411,8 +411,14 @@ fn win_mut(app: &mut App, k: WinKind) -> Option<&mut Win> {
 const TAB: u16 = 0x09;
 const RETURN: u16 = 0x0D;
 const ESCAPE: u16 = 0x1B;
+const PAGE_UP: u16 = 0x21;
+const PAGE_DOWN: u16 = 0x22;
+const END: u16 = 0x23;
+const HOME: u16 = 0x24;
+const UP: u16 = 0x26;
+const DOWN: u16 = 0x28;
 
-/// Enter·Esc·Tab 은 앱이 먼저 본다 (번호는 Windows 의 것을 같이 쓴다).
+/// Enter·Esc·Tab 과 스크롤 키는 앱이 먼저 본다 (번호는 Windows 의 것을 같이 쓴다).
 fn key(kind: WinKind, vk: u16, shift: bool) -> bool {
     let handled = with_app(|app| app.key(kind, vk, shift)).unwrap_or(false);
     run_deferred();
@@ -422,11 +428,18 @@ fn key(kind: WinKind, vk: u16, shift: bool) -> bool {
 /// 입력 칸이 아닌 곳에 온 키. 처리했으면 참.
 fn window_key(kind: WinKind, e: &NSEvent) -> bool {
     let shift = e.modifierFlags().contains(NSEventModifierFlags::Shift);
-    // 키보드의 자리 번호: 36 Return, 76 숫자판 Enter, 48 Tab, 53 Esc.
+    // 키보드의 자리 번호: 36 Return, 76 숫자판 Enter, 48 Tab, 53 Esc,
+    // 116 PgUp, 121 PgDn, 115 Home, 119 End, 126 ↑, 125 ↓.
     match e.keyCode() {
         36 | 76 => key(kind, RETURN, shift),
         48 => key(kind, TAB, shift),
         53 => key(kind, ESCAPE, shift),
+        116 => key(kind, PAGE_UP, shift),
+        121 => key(kind, PAGE_DOWN, shift),
+        115 => key(kind, HOME, shift),
+        119 => key(kind, END, shift),
+        126 => key(kind, UP, shift),
+        125 => key(kind, DOWN, shift),
         _ => false,
     }
 }
@@ -602,6 +615,9 @@ define_class!(
                     w.mouse = Some(p);
                     w.down = true;
                     w.pressed = w.hit_at(p).map(|h| h.action.clone());
+                    if let Some(Action::ScrollBar(id)) = w.pressed {
+                        app.scroll_press(id, p.1);
+                    }
                 }
             });
             self.setNeedsDisplay(true);
@@ -621,6 +637,10 @@ define_class!(
                     app.drag_sidebar_end();
                     return;
                 }
+                if matches!(pressed, Some(Action::ScrollBar(_))) {
+                    app.drag_scroll_end();
+                    return;
+                }
                 if let (Some(a), Some(b)) = (pressed, under) {
                     if a == b {
                         app.action(kind, a);
@@ -638,7 +658,7 @@ define_class!(
             let p = self.point(e);
             with_app(|app| {
                 let Some(w) = win_mut(app, self.ivars().kind) else { return };
-                let Some((id, max)) = w.scrolls.iter().rev().find(|s| s.rect.contains(p)).map(|s| (s.id, (s.content - s.rect.h).max(0.0))) else { return };
+                let Some((id, max)) = w.scrolls.iter().rev().find(|s| s.rect.contains(p)).map(|s| (s.id, s.max())) else { return };
                 let cur = app.scroll.get(&id).copied().unwrap_or(0.0);
                 app.scroll.insert(id, (cur - dy).clamp(0.0, max));
             });
@@ -680,8 +700,12 @@ impl PaintView {
             // 왼쪽 메뉴의 경계를 잡고 끄는 중이면 너비를 따라 바꾼다.
             let dragging = w.down && w.pressed == Some(Action::SidebarDrag);
             let resize = dragging || (over && !w.down);
+            let bar = w.down && matches!(w.pressed, Some(Action::ScrollBar(_)));
             if dragging {
                 app.drag_sidebar(p.0);
+            }
+            if bar {
+                app.drag_scroll(p.1);
             }
             Some(resize)
         });
@@ -953,6 +977,13 @@ fn run_deferred() {
                     let r = pick(Some(&paths::ssh_dir()));
                     with_app(|app| app.picked_key(r));
                 }
+                Deferred::SaveText(name, text) => {
+                    let r = match pick_save(&name) {
+                        Some(p) => std::fs::write(&p, text).map(|_| Some(p)).map_err(|e| e.to_string()),
+                        None => Ok(None),
+                    };
+                    with_app(|app| app.saved_text(r));
+                }
                 Deferred::Open(target) => open(target),
             }
         }
@@ -1165,6 +1196,16 @@ fn pick(start: Option<&Path>) -> Option<String> {
     if let Some(dir) = start.filter(|d| d.is_dir()) {
         panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()))));
     }
+    if panel.runModal() != NSModalResponseOK {
+        return None;
+    }
+    Some(panel.URL()?.path()?.to_string())
+}
+
+/// 글을 저장할 자리를 고르는 대화 상자. 있는 파일을 고르면 덮어쓸지 macOS 가 묻는다.
+fn pick_save(name: &str) -> Option<String> {
+    let panel = NSSavePanel::savePanel(mtm());
+    panel.setNameFieldStringValue(&NSString::from_str(name));
     if panel.runModal() != NSModalResponseOK {
         return None;
     }

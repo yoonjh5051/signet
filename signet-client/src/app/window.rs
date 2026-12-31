@@ -4,11 +4,11 @@ use std::collections::HashMap;
 
 use signet::settings;
 
-use crate::gfx::{Gfx, Input, Theme};
+use crate::gfx::{Gfx, Input, ScrollArea, Theme};
 use crate::win;
 use crate::{dialogs, views};
 
-use super::{App, EditId, WinKind};
+use super::{App, EditId, ScrollId, View, WinKind};
 
 impl App {
     // ── 창 ──
@@ -25,7 +25,7 @@ impl App {
 
     pub fn paint(&mut self, k: WinKind, gfx: &mut Gfx) {
         let Some(mut w) = self.wins[k as usize].take() else { return };
-        let input = Input { mouse: w.mouse, down: w.down, scroll: if k == WinKind::Main { self.scroll.clone() } else { HashMap::new() } };
+        let input = Input { mouse: w.mouse, down: w.down, scroll: if k == WinKind::Main { self.scroll.clone() } else { HashMap::new() }, scroll_drag: self.scroll_drag.map(|(id, _)| id) };
         let mut again = false;
         let zoomed = win::is_zoomed(w.hwnd);
         if let Some(mut ui) = w.surface.begin(gfx, self.theme, input) {
@@ -122,6 +122,65 @@ impl App {
         self.settings.save();
     }
 
+    // ── 스크롤 막대와 키 ──
+
+    fn scroll_area(&self, id: ScrollId) -> Option<ScrollArea> {
+        self.wins[WinKind::Main as usize].as_ref()?.scrolls.iter().rev().find(|s| s.id == id).copied()
+    }
+
+    fn scroll_to(&mut self, area: &ScrollArea, off: f32) {
+        self.scroll.insert(area.id, off.clamp(0.0, area.max()));
+        self.invalidate(WinKind::Main);
+    }
+
+    /// 막대 자리를 눌렀다. 막대가 아닌 곳이면 막대를 그 자리로 옮기고 이어서 끌 수 있게 한다.
+    pub fn scroll_press(&mut self, id: ScrollId, y: f32) {
+        let Some(area) = self.scroll_area(id) else { return };
+        let (ty, th) = area.thumb(self.scroll.get(&id).copied().unwrap_or(0.0));
+        let grab = if (ty..=ty + th).contains(&y) { y - ty } else { th / 2.0 };
+        self.scroll_drag = Some((id, grab));
+        self.drag_scroll(y);
+    }
+
+    /// 막대를 끄는 중: 마우스의 y 를 따라간다.
+    pub fn drag_scroll(&mut self, y: f32) {
+        let Some((id, grab)) = self.scroll_drag else { return };
+        if let Some(area) = self.scroll_area(id) {
+            self.scroll_to(&area, area.offset_at(y - grab));
+        }
+    }
+
+    pub fn drag_scroll_end(&mut self) {
+        self.scroll_drag = None;
+        self.invalidate(WinKind::Main);
+    }
+
+    /// PgUp·PgDn·Home·End·↑·↓. 배포 로그를 보고 있으면 로그를, 아니면 마우스가 있는 곳을 굴린다.
+    pub(crate) fn scroll_key(&mut self, vk: u16) -> bool {
+        let Some(w) = self.wins[WinKind::Main as usize].as_ref() else { return false };
+        // 입력 칸에서는 PgUp·PgDn 만 굴린다. 나머지는 커서를 옮기는 키다.
+        if w.focused_edit().is_some() && !matches!(vk, 0x21 | 0x22) {
+            return false;
+        }
+        let log = self.deploy_log.is_some() && self.view == View::Stacks;
+        let can: Vec<ScrollArea> = w.scrolls.iter().filter(|s| s.max() > 0.0).copied().collect();
+        let area = can
+            .iter()
+            .find(|s| log && s.id == ScrollId::Detail)
+            .or_else(|| can.iter().rev().find(|s| w.mouse.is_some_and(|m| s.rect.contains(m))))
+            .or_else(|| can.iter().max_by(|a, b| a.rect.w.total_cmp(&b.rect.w)))
+            .copied();
+        let Some(area) = area else { return false };
+        let cur = self.scroll.get(&area.id).copied().unwrap_or(0.0);
+        match scroll_step(vk, cur, area.rect.h, area.max()) {
+            Some(off) => {
+                self.scroll_to(&area, off);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         win::set_edit_theme(&theme);
@@ -133,5 +192,56 @@ impl App {
                 win::invalidate(h);
             }
         }
+    }
+}
+
+/// 키를 눌렀을 때 갈 위치 (번호는 Windows 의 가상 키). 한 쪽을 넘길 때는 읽던 줄이 조금 남게 한다.
+fn scroll_step(vk: u16, cur: f32, view: f32, max: f32) -> Option<f32> {
+    const LINE: f32 = 54.0;
+    let page = (view - LINE).max(LINE);
+    let to = match vk {
+        0x21 => cur - page,
+        0x22 => cur + page,
+        0x23 => max,
+        0x24 => 0.0,
+        0x26 => cur - LINE,
+        0x28 => cur + LINE,
+        _ => return None,
+    };
+    Some(to.clamp(0.0, max))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::Rect;
+
+    #[test]
+    fn keys_scroll_and_stop_at_the_ends() {
+        assert_eq!(scroll_step(0x22, 0.0, 500.0, 2000.0), Some(446.0));
+        assert_eq!(scroll_step(0x21, 446.0, 500.0, 2000.0), Some(0.0));
+        assert_eq!(scroll_step(0x22, 1900.0, 500.0, 2000.0), Some(2000.0));
+        assert_eq!(scroll_step(0x23, 10.0, 500.0, 2000.0), Some(2000.0));
+        assert_eq!(scroll_step(0x24, 700.0, 500.0, 2000.0), Some(0.0));
+        assert_eq!(scroll_step(0x26, 20.0, 500.0, 2000.0), Some(0.0));
+        assert_eq!(scroll_step(0x28, 0.0, 500.0, 2000.0), Some(54.0));
+        assert_eq!(scroll_step(0x41, 0.0, 500.0, 2000.0), None);
+    }
+
+    #[test]
+    fn thumb_and_offset_match() {
+        let a = ScrollArea { id: ScrollId::Detail, rect: Rect::new(0.0, 100.0, 300.0, 400.0), content: 4000.0 };
+        assert_eq!(a.max(), 3600.0);
+        assert_eq!(a.thumb(0.0), (100.0, 40.0));
+        assert_eq!(a.thumb(3600.0), (460.0, 40.0));
+        for off in [0.0, 900.0, 1800.0, 3600.0] {
+            assert!((a.offset_at(a.thumb(off).0) - off).abs() < 0.5);
+        }
+        // 영역 밖까지 끌어도 끝에서 멈춘다.
+        assert_eq!(a.offset_at(-500.0), 0.0);
+        assert_eq!(a.offset_at(9999.0), 3600.0);
+        // 내용이 다 보이면 굴릴 곳이 없다.
+        let b = ScrollArea { content: 200.0, ..a };
+        assert_eq!((b.max(), b.offset_at(300.0)), (0.0, 0.0));
     }
 }

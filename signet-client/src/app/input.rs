@@ -10,12 +10,14 @@ use crate::win;
 use super::{Action, App, Conn, EditId, EnrollPhase, LogState, Msg, ObStep, Onboard, StackPhase, View, WinKind, ROLLBACK_RESULT_WAIT_SECS, STACK_RESULT_WAIT_SECS};
 
 impl App {
-    /// Enter·Esc·Tab. 처리했으면 `true`.
+    /// Enter·Esc·Tab 과 스크롤 키. 처리했으면 `true`.
     pub fn key(&mut self, k: WinKind, vk: u16, shift: bool) -> bool {
         const VK_TAB: u16 = 0x09;
         const VK_RETURN: u16 = 0x0D;
         const VK_ESCAPE: u16 = 0x1B;
         match (k, vk) {
+            // PgUp, PgDn, End, Home, ↑, ↓
+            (WinKind::Main, 0x21..=0x24 | 0x26 | 0x28) => self.scroll_key(vk),
             (_, VK_TAB) => {
                 if let Some(w) = self.wins[k as usize].as_ref() {
                     w.focus_next(shift);
@@ -143,6 +145,18 @@ impl App {
             ob.error = None;
         }
         self.invalidate(WinKind::Main);
+    }
+
+    /// 저장 대화 상자의 결과: 쓴 자리(그만뒀으면 없음)나 쓰지 못한 까닭.
+    pub fn saved_text(&mut self, r: Result<Option<String>, String>) {
+        match r {
+            Ok(Some(p)) => {
+                let name = std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(p);
+                self.toast(&format!("저장했습니다: {name}"));
+            }
+            Ok(None) => {}
+            Err(e) => self.toast(&format!("저장하지 못했습니다: {e}")),
+        }
     }
 
     pub fn handle(&mut self, msg: Msg) {

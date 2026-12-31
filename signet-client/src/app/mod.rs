@@ -148,6 +148,7 @@ pub enum Action {
     OpenDeployLog(String),
     CloseDeployLog,
     CopyDeployLog,
+    ExportDeployLog,
     OpenDataDir,
     // 설정
     AutoLock(u32),
@@ -160,6 +161,8 @@ pub enum Action {
     Theme(ThemeMode),
     /// 왼쪽 메뉴의 경계. 누르는 것이 아니라 끈다 (win.rs 가 따로 다룬다).
     SidebarDrag,
+    /// 스크롤 막대. 누르거나 끄는 것은 창이 바로 처리한다.
+    ScrollBar(ScrollId),
     GitGlobal(bool),
     /// 빠진 프로그램을 설치한다 (git: winget 이나 Xcode 명령줄 도구, OpenSSH: Windows 기능 또는 내려받기 쪽).
     InstallDep(deps::Dep),
@@ -265,6 +268,8 @@ pub fn take_msg() -> Option<Msg> {
 pub enum Deferred {
     PickKey,
     Open(String),
+    /// 저장할 자리를 물어 글을 쓴다: 제안할 파일 이름, 내용.
+    SaveText(String, String),
     /// 관리자 권한으로 실행한다 (UAC 창이 뜬다): 실행 파일, 인자.
     #[cfg(windows)]
     RunAs(String, String),
@@ -592,6 +597,8 @@ pub struct App {
     pub toast: Option<String>,
     pub deferred: Vec<Deferred>,
     sidebar_drag: bool,
+    /// 끌고 있는 스크롤 막대와, 막대의 위쪽 끝에서 잡은 곳까지의 거리.
+    scroll_drag: Option<(ScrollId, f32)>,
 
     pub vault: Arc<Vault>,
     pub key_path: Arc<Mutex<String>>,
@@ -663,6 +670,7 @@ impl App {
             toast: None,
             deferred: Vec::new(),
             sidebar_drag: false,
+            scroll_drag: None,
             vault,
             key_path,
             key: None,

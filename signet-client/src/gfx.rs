@@ -255,11 +255,39 @@ pub struct Hit {
     pub action: Action,
 }
 
-/// 휠로 굴릴 수 있는 영역.
+/// 굴릴 수 있는 영역.
+#[derive(Clone, Copy)]
 pub struct ScrollArea {
     pub id: ScrollId,
     pub rect: Rect,
     pub content: f32,
+}
+
+/// 스크롤 막대를 잡을 수 있는 폭. 막대는 가늘게 그리지만 이만큼 넓게 잡힌다.
+const SCROLLBAR_W: f32 = 14.0;
+
+impl ScrollArea {
+    /// 가장 아래로 굴렸을 때의 위치. 내용이 다 보이면 0.
+    pub fn max(&self) -> f32 {
+        (self.content - self.rect.h).max(0.0)
+    }
+
+    /// 막대의 (위쪽 y, 높이).
+    pub fn thumb(&self, off: f32) -> (f32, f32) {
+        let r = self.rect;
+        let th = (r.h * r.h / self.content.max(1.0)).max(28.0).min(r.h);
+        let frac = if self.max() > 0.0 { off.clamp(0.0, self.max()) / self.max() } else { 0.0 };
+        (r.y + (r.h - th) * frac, th)
+    }
+
+    /// 막대의 위쪽 끝이 `y` 에 오게 하는 위치.
+    pub fn offset_at(&self, y: f32) -> f32 {
+        let room = self.rect.h - self.thumb(0.0).1;
+        if room <= 0.0 {
+            return 0.0;
+        }
+        ((y - self.rect.y) / room).clamp(0.0, 1.0) * self.max()
+    }
 }
 
 /// 프레임을 그리는 데 필요한 입력.
@@ -268,6 +296,8 @@ pub struct Input {
     pub mouse: Option<(f32, f32)>,
     pub down: bool,
     pub scroll: HashMap<ScrollId, f32>,
+    /// 막대를 잡고 끄는 중인 영역.
+    pub scroll_drag: Option<ScrollId>,
 }
 
 /// 한 프레임을 그리며 모은 것.
@@ -432,13 +462,18 @@ impl<'a> Ui<'a> {
 
     pub fn scroll_end(&mut self, id: ScrollId, r: Rect, content: f32) {
         self.unclip();
+        let area = ScrollArea { id, rect: r, content };
         if content > r.h + 0.5 {
-            let off = self.scroll_offset(id).clamp(0.0, content - r.h);
-            let th = (r.h * r.h / content).max(28.0);
-            let ty = r.y + (r.h - th) * off / (content - r.h);
-            self.fill_round(Rect::new(r.right() - 7.0, ty + 2.0, 4.0, th - 4.0), 2.0, self.t.text3.alpha(0.45));
+            let (ty, th) = area.thumb(self.scroll_offset(id));
+            let bar = Rect::new(r.right() - SCROLLBAR_W, r.y, SCROLLBAR_W, r.h);
+            // 마우스를 올리면 굵어져서 잡을 수 있는 것임을 알린다.
+            let on = self.input.scroll_drag == Some(id) || (self.input.scroll_drag.is_none() && self.hover(bar));
+            let (w, alpha) = if on { (8.0, 0.8) } else { (4.0, 0.45) };
+            self.fill_round(Rect::new(r.right() - 3.0 - w, ty + 2.0, w, th - 4.0), w / 2.0, self.t.text3.alpha(alpha));
+            // 내용보다 나중에 등록해서 막대가 먼저 잡히게 한다.
+            self.hit(bar, Action::ScrollBar(id));
         }
-        self.scrolls.push(ScrollArea { id, rect: r, content });
+        self.scrolls.push(area);
     }
 
     // ── 부품 ──
