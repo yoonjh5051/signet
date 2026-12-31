@@ -35,6 +35,8 @@ DROPIN = "/etc/systemd/system/signet-ops.service.d/local.conf"
 UNITS = ("signet-watch.timer", "signet-verify.path", "signet-deploy.timer", "signet-collect.timer",
          "signet-enroll.path", "signet-repos.path", "signet-ops.service", "signet-notify.timer")
 ENV_NAME = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+ENV_OFF = re.compile(r"^\s*#+\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=")          # 견본에서 # 으로 꺼 둔 이름(설명 글과 섞이지 않게 대문자만)
+ENV_BLANK = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:''|\"\")?(?:\s+#.*|\s*)$")
 PATH_ENV = {"PATH": c.GIT_ENV["PATH"]}
 
 
@@ -432,6 +434,17 @@ def env_names(text):
     return {m.group(1) for ln in text.split("\n") if not ln.lstrip().startswith("#") for m in [ENV_NAME.match(ln)] if m}
 
 
+def env_off(text):
+    """견본에서 # 으로 꺼 둔 이름. 켜 둔 줄도 있으면 뺀다."""
+    return {m.group(1) for ln in text.split("\n") for m in [ENV_OFF.match(ln)] if m} - env_names(text)
+
+
+def env_blank(text):
+    """값을 비워 둔 이름. 같은 이름이 여럿이면 compose 처럼 마지막 줄을 본다."""
+    last = {m.group(1): bool(ENV_BLANK.match(ln)) for ln in text.split("\n") for m in [ENV_NAME.match(ln)] if m}
+    return {k for k, blank in last.items() if blank}
+
+
 def toml_allow(need):
     return "\n".join(["[allow]"] + [f"{k} = {json.dumps(v)}" for k, v in need.items()])
 
@@ -510,6 +523,7 @@ def check(argv):
     dd = (st.get("deploy_dir") or "").rstrip("/")
     tmp = None
     look, src = dd, "지금 배포 폴더"
+    missing = []                        # compose 파일이 쓰는데 서버의 .env 에 없는 이름(이대로면 배포되지 않는다)
     if st.get("template") != "compose":
         line(None, "compose 정책", "서버 스크립트로 배포하는 스택은 검사하지 않습니다")
         look = None
@@ -538,7 +552,8 @@ def check(argv):
             if conf is None:
                 line(False, f"compose 설정 ({src})", err)
             else:
-                conf.pop(deploy.RAW, None), conf.pop(deploy.ENV_RAW, None)
+                conf.pop(deploy.RAW, None)
+                missing, eaten = deploy.unset_names(conf.pop(deploy.UNSET, ()), conf.pop(deploy.ENV_RAW, None) or b"")
                 if conf.pop(deploy.ENV_FILE_UNSEEN, None):
                     line(None, "env_file", "이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못합니다")
                 allow = policy.read_allow(st)
@@ -561,18 +576,32 @@ def check(argv):
                 if unh:
                     line(None, "헬스체크", f"compose 에 healthcheck 가 없는 서비스: {', '.join(sorted(unh))} "
                                          "(이미지에 들어 있으면 괜찮습니다. 어디에도 없으면 뜨기만 해도 성공으로 봅니다)")
+                if missing:
+                    line(False, ".env", f"compose 파일이 쓰는데 서버의 .env 에 없는 이름: {', '.join(missing)}. "
+                                        "값을 적습니다. 비워도 되면 `이름=` 으로 적습니다")
+                if eaten:
+                    line(None, ".env 의 값", f"compose 가 ${', $'.join(eaten)} 을 변수로 읽어 지웁니다. 글자 그대로 쓰려면 그 값을 작은따옴표로 감쌉니다")
             ex = next((f"{look}/{fn}" for fn in (".env.example", ".env.sample", ".env.template") if os.path.isfile(f"{look}/{fn}")), None)
             if ex:
                 with open(ex, encoding="utf-8", errors="replace") as f:
-                    want = env_names(f.read())
+                    sample = f.read()
+                want, base = env_names(sample), os.path.basename(ex)
                 try:
                     with open(f"{dd}/.env", encoding="utf-8", errors="replace") as f:
-                        have = env_names(f.read())
+                        mine = f.read()
                 except OSError:
-                    have = set()
-                miss = sorted(want - have)
-                line(None if miss else True, f".env ({os.path.basename(ex)} 와 비교)",
-                     ("서버의 .env 에 없는 이름: " + ", ".join(miss)) if miss else "")
+                    mine = ""
+                have = env_names(mine)
+                miss, blank = sorted(want - have - set(missing)), sorted(want & env_blank(mine))
+                off = sorted(env_off(sample) - have - set(missing))
+                if want and not (miss or blank or want & set(missing)):
+                    line(True, f".env ({base} 와 비교)")
+                if miss:
+                    line(None, f".env ({base} 와 비교)", "서버의 .env 에 없는 이름: " + ", ".join(miss))
+                if blank:
+                    line(None, f".env ({base} 와 비교)", "서버의 .env 에서 값이 비어 있는 이름: " + ", ".join(blank))
+                if off:                 # 없어도 되는 것인지는 프로젝트가 안다. 빠뜨린 것이면 알아챌 수 있게 이름만 보인다
+                    line(None, f".env ({base} 에서 # 으로 꺼 둔 이름)", "서버의 .env 에 없음: " + ", ".join(off) + ". 필요한 것이 있는지 보세요")
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)

@@ -9,7 +9,7 @@
 
 화면 사진에 나오는 서버, 저장소, 커밋, 계정은 모두 지어낸 값입니다.
 
-이 문서는 signet이 무엇이고 어떻게 도는지를 소개합니다. 바로 설치하려면 [서버 설치](signet-server/README.md#설치-따라-하기)와 [앱 빌드](signet-client/README.md#빌드)로 가세요.
+이 문서는 signet이 무엇이고 어떻게 도는지를 소개합니다. 바로 설치하려면 [서버 설치](signet-server/README.md#설치-따라-하기)와 [앱 빌드](signet-client/README.md#빌드)로 가세요. [AI에게 맡길](#ai에게-맡기기) 수도 있습니다.
 
 - [왜 만들었나](#왜-만들었나) · [어떻게 동작하나](#어떻게-동작하나) · [보통의 자동 배포와 다른 점](#보통의-자동-배포와-다른-점) · [무엇을 막아 주나](#무엇을-막아-주나)
 - [들어 있는 기능](#들어-있는-기능) · [써 보려면](#써-보려면) · [평소에는 이렇게 씁니다](#평소에는-이렇게-씁니다)
@@ -111,6 +111,17 @@ Rust로 만들었습니다. 다른 화면은 [앱 README](signet-client/README.m
 
 ## 써 보려면
 
+### AI에게 맡기기
+
+서버나 docker가 낯설다면 쓰고 있는 AI 도우미(Claude Code, Codex, Cursor 등)에게 맡겨 보세요. 배포할 프로젝트의 폴더에서 이렇게 말하면 됩니다.
+
+```
+https://raw.githubusercontent.com/yoonjh5051/signet/main/docs/ai-setup.md 를 읽고,
+그 순서대로 이 프로젝트를 signet으로 내 서버에 배포하게 도와줘.
+```
+
+[안내 파일](docs/ai-setup.md)에는 프로젝트를 고치는 법, 서버 설치, 주소와 HTTPS, 첫 배포 확인까지 순서대로 적혀 있습니다. 비밀번호, 서명 키의 암호, 토큰은 AI에게 알려 주지 말고 직접 넣으세요. 직접 하려면 아래를 이어서 읽으면 됩니다.
+
 ### 필요한 것
 
 | 어디 | 무엇 |
@@ -155,6 +166,7 @@ signet/
 ├─ CHANGELOG.md            버전마다 달라진 것
 ├─ .github/workflows/      서버, 명령줄 도구, 앱의 시험을 돌리는 CI
 ├─ docs/
+│  ├─ ai-setup.md          AI에게 설치를 맡길 때 읽히는 안내
 │  ├─ ops-api-spec.md      서버와 앱이 주고받는 형식
 │  ├─ check_docs.py        문서의 링크와 버전이 맞는지 보는 스크립트
 │  ├─ examples/            응답 예시, 가짜 창구(mock-ops.py), 프로젝트 틀(shop/)
@@ -196,6 +208,7 @@ signet/
 | [signet-server/README.md](signet-server/README.md) | 서버 설치와 운영 |
 | [signet-client/README.md](signet-client/README.md) | 앱 빌드와 사용법, 문제 해결 |
 | [signet-cli/README.md](signet-cli/README.md) | 명령줄 도구 |
+| [docs/ai-setup.md](docs/ai-setup.md) | AI에게 설치와 첫 배포를 맡길 때 읽히는 안내 |
 | [docs/ops-api-spec.md](docs/ops-api-spec.md) | 요청과 응답의 형식, `signet.config.toml`의 규칙 |
 | [docs/examples/](docs/examples/) | 응답 예시와 [프로젝트 틀](docs/examples/shop/README.md) |
 | [CHANGELOG.md](CHANGELOG.md), [UPGRADING.md](signet-server/UPGRADING.md) | 버전마다 달라진 것, 올릴 때 할 일 |

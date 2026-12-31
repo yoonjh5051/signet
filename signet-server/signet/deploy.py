@@ -62,6 +62,8 @@ SPAWN_WINDOW = 3600     # 함께 돌릴 때: 이만큼 지나면 새 일을 시�
 ENV_FILE_UNSEEN = "x-signet-env-file-unseen"     # compose_config 가 남기는 표시: env_file 경로를 보지 못했다
 RAW = "\0raw"                  # compose_config 가 검사한 설정의 원문을 실어 보내는 열쇠(검사 전에 뺀다)
 ENV_RAW = "\0env"              # 그때 읽은 .env 의 원문(bytes)을 실어 보내는 열쇠
+UNSET = "\0unset"              # compose 가 값을 찾지 못해 빈 글자로 바꾼 이름들을 실어 보내는 열쇠(있을 때만)
+UNSET_RE = re.compile(r'The \\?"([A-Za-z_][A-Za-z0-9_]*)\\?" variable is not set')
 HELD = "지금 있는 컨테이너 "      # held_writes 가 컨테이너 이름 앞에 붙이는 말
 DID_RE = re.compile(r"^[0-9]{1,12}-[A-Za-z0-9._-]{1,64}\Z")     # 배포 id. 기록 파일 이름으로 쓴다
 
@@ -565,6 +567,16 @@ def compose_parse(text):
     return [got[k] for k in keys], None
 
 
+def unset_names(names, dotenv):
+    """compose 가 값을 찾지 못한 이름을 둘로 나눈다: (compose 파일이 쓰는데 .env 에 없는 이름, .env 의 값에 든 $이름).
+
+    뒤의 것은 `PW=ab$cd` 처럼 적은 값을 compose 가 변수로 읽어 지운 것이다. 이름을 .env 에 더할 일이 아니라
+    그 값을 작은따옴표로 감싸야 한다.
+    """
+    inside = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", dotenv.decode("utf-8", "replace")))
+    return sorted(set(names) - inside), sorted(set(names) & inside)
+
+
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
@@ -629,6 +641,8 @@ def _compose_config(st, dotenv, files):
         return None, "docker compose config 가 $ 를 $$ 로 적지 않아 검사할 수 없음 (docker compose 를 올려야 함)"
     if unseen:
         cfg[ENV_FILE_UNSEEN] = True
+    if UNSET_RE.search(err):            # 기본값(${이름:-…})을 적은 것과 .env 에 `이름=` 으로 비워 둔 것은 알리지 않는다
+        cfg[UNSET] = UNSET_RE.findall(err)
     cfg[RAW] = out
     return cfg, None
 
@@ -697,7 +711,7 @@ def policy_check(name, st, log, dp=None, back=False, hold=None):
     """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None
 
     dp: 저장소의 [deploy]. 거기 적은 서비스는 검사한 설정 안에 있는 것이어야 한다.
-    back: 이전 배포본으로 되돌리는 중인가(evict).
+    back: 이전 배포본으로 되돌리는 중인가(evict). 그때는 .env 에 없는 이름이 있어도 막지 않는다(한 번 돌던 배포본이다).
     hold(프로젝트): 컨테이너를 지우기 직전에 불러 지금 것을 붙잡아 둔다. 붙잡지 못하면(거짓) 지우지 않는다.
     """
     drop_checked(name)                  # 검사하지 않은 설정이 남아 쓰이지 않게, 통과했을 때만 새로 둔다
@@ -706,6 +720,7 @@ def policy_check(name, st, log, dp=None, back=False, hold=None):
         log.w(f"compose 설정 오류: {err}")
         return "compose 설정 오류"
     raw, dotenv = cfg.pop(RAW, None), cfg.pop(ENV_RAW, b"")
+    missing, eaten = unset_names(cfg.pop(UNSET, ()), dotenv)
     if cfg.pop(ENV_FILE_UNSEEN, None):
         log.w("  참고: 이 서버의 docker compose 는 env_file 이 읽는 경로를 알려 주지 않아 그 항목은 검사하지 못함")
     why = project_conflict(name, st, cfg.get("name"))
@@ -728,6 +743,13 @@ def policy_check(name, st, log, dp=None, back=False, hold=None):
     if bad:
         log.w(f"  서버의 projects.toml [stacks.{name}.allow] 에 적은 것만 통과한다")
         return f"허락되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
+    if eaten:
+        log.w(f"  참고: .env 의 값에 든 ${', $'.join(eaten)} 을 compose 가 변수로 읽어 지움. 글자 그대로 쓰려면 그 값을 작은따옴표로 감싼다")
+    if missing:
+        log.w(f"  서버의 .env 에 없는 이름: {', '.join(missing)}")
+        log.w("  값을 적는다. 비워도 되는 값이면 .env 에 `이름=` 으로 적거나 compose 파일에 ${이름:-} 로 적는다")
+        if not back:
+            return f"서버의 .env 에 없는 이름: {', '.join(missing)}"[:200]
     keep_checked(name, raw if raw is not None else json.dumps(cfg), dotenv)
     log.w("통과")
     return None
