@@ -196,10 +196,12 @@ sudo -u git mkdir -p /home/git/work/myapp/libs/x
 dev myapp commit -q -m "서브모듈과 LFS"; send myapp
 wait_for myapp failed 체크아웃; shows myapp.example.test v4
 (signet check myapp || true) | grep "libs/x.*logo.bin" || die "check 가 알려 주지 않음"
-printf 'libs/x export-ignore\nlogo.bin export-ignore\n' | put myapp .gitattributes
+printf 'libs/x export-ignore\nlogo.bin export-ignore\nbot.txt export-ignore\n' | put myapp .gitattributes
 dev myapp add .gitattributes; dev myapp commit -q -m "뺀다"; send myapp
 wait_for myapp succeeded
-[[ ! -e /srv/myapp/logo.bin && ! -e /srv/myapp/libs ]] && ok "뺀 것은 배포 폴더에 없음" || die "뺀 것이 놓임"
+# git archive 는 뺀 경로의 윗폴더(libs)를 빈 폴더로 남긴다
+[[ ! -e /srv/myapp/logo.bin && ! -e /srv/myapp/libs/x ]] && ok "뺀 것은 배포 폴더에 없음" || die "뺀 것이 놓임"
+[[ -e /srv/myapp/bot.txt ]] && ok "빼기 전에 배포된 파일은 남음(문서대로)" || die "문서와 다름: 전에 배포된 파일이 지워짐"
 
 say "헬스체크가 통과하지 못하는 버전"
 printf '[deploy]\nwait_timeout = 40\n' | put myapp signet.config.toml

@@ -21,7 +21,7 @@ docs/theme      export-ignore
 design/logo.psd export-ignore
 ```
 
-`export-ignore`로 뺀 파일은 배포 폴더에도 놓이지 않습니다. 올린 직후 스택마다 `sudo signet check <이름>`을 돌리면 새 커밋이 있는 스택은 미리 알 수 있습니다. 자세한 것은 [저장소에 다 들어 있어야 합니다](README.md#저장소에-다-들어-있어야-합니다)에 있습니다.
+`export-ignore`로 뺀 파일은 배포 폴더에도 놓이지 않습니다. 이미 배포된 파일은 남아 있으니 필요하면 직접 지웁니다. 올린 직후 스택마다 `sudo signet check <이름>`을 돌리면 새 커밋이 있는 스택은 미리 알 수 있습니다. 자세한 것은 [저장소에 다 들어 있어야 합니다](README.md#저장소에-다-들어-있어야-합니다)에 있습니다.
 
 ## 0.16.1
 
