@@ -26,6 +26,7 @@ trouble() {
   tail -n 40 $STATE/deploy/*.json 2>/dev/null || true
   for f in $(ls -t $STATE/deploy-logs/* 2>/dev/null | head -2); do echo "-- $f"; tail -n 40 "$f"; done
   journalctl -u 'signet-*' -n 40 --no-pager || true
+  journalctl -u caddy -n 25 --no-pager | cut -c1-600 || true
   docker ps -a || true
 }
 trap trouble EXIT
@@ -51,7 +52,7 @@ page() { curl -s --max-time 10 --cacert "$CA" "https://$1/"; }
 # ── 개발자의 PC 와 GitHub 를 대신하는 계정 ──
 as_git() { sudo -u git -H env -u XDG_CONFIG_HOME "$@"; }        # CI 가 준 설정 폴더는 이 계정이 못 읽는다
 dev() { as_git git -C "/home/git/work/$1" "${@:2}"; }
-put() { install -o git -g git -m 644 /dev/stdin "/home/git/work/$1/$2"; }        # 내용은 표준 입력
+put() { cat > "/home/git/work/$1/$2"; chown git:git "/home/git/work/$1/$2"; }        # 내용은 표준 입력
 push() {        # push <저장소> <제목> [git commit 옵션…]: 커밋해서 올리고 커밋을 TIP 에 둔다
   dev "$1" add -A; dev "$1" commit -q --allow-empty -m "$2" "${@:3}"; send "$1"
 }
@@ -89,8 +90,6 @@ as_git bash -euc '
   for r in myapp imgapp; do
     git init -q --bare ~/octocat/$r.git; git init -q ~/work/$r; git -C ~/work/$r remote add origin ~/octocat/$r.git
   done'
-
-getfacl -p /home /home/git/.ssh /etc 2>/dev/null | grep -E '^# file|default' || true; ls -l /home/git/.ssh
 
 say "3. 서버에 설치"
 cp -a "$SRC" /opt/signet && chown -R root:root /opt/signet
