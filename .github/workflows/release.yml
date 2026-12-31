@@ -1,0 +1,122 @@
+name: release
+
+# 빌드한 앱을 나눠 준다. `v0.16.2` 처럼 서버의 VERSION 과 같은 태그를 올리면 Windows 와 Mac 판을 만들어
+# 릴리스 초안에 올린다. 공개는 사람이 GitHub 에서 누른다.
+# 이 파일이나 묶는 방법을 고친 push 에서는 만들기만 하고 올리지 않는다(태그에는 paths 가 걸리지 않는다).
+on:
+  push:
+    tags: ['v*']
+    branches: ['**']
+    paths:
+      - .github/workflows/release.yml
+      - signet-client/macos/**
+      - signet-client/licenses.py
+      - signet-client/Cargo.lock
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: signet-client
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # .signet.env 가 없으므로 서버 주소 없이 빌드된다. 받은 사람은 등록할 때 자기 서버의 주소를 적는다.
+      - name: 빌드
+        run: cargo build --release --locked --bins
+      - name: 묶기
+        run: |
+          mkdir -p dist/Signet
+          cp target/release/signet.exe target/release/signet-sign.exe ../LICENSE dist/Signet/
+          python -X utf8 licenses.py x86_64-pc-windows-msvc > dist/Signet/THIRD-PARTY.txt
+          cd dist && 7z a -tzip signet-windows-x64.zip Signet && 7z l signet-windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: signet-client/dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: signet-client
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: 빌드
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          SIGNET_UNIVERSAL=1 ./macos/build.sh
+          lipo -archs target/release/Signet.app/Contents/MacOS/signet
+      # ditto 는 앱 묶음의 서명을 그대로 담는다. 풀어서 서명이 온전한지까지 본다.
+      - name: 묶기
+        run: |
+          mkdir -p dist/Signet
+          cp -R target/release/Signet.app ../LICENSE dist/Signet/
+          python3 licenses.py aarch64-apple-darwin x86_64-apple-darwin > dist/Signet/THIRD-PARTY.txt
+          ditto -c -k --keepParent dist/Signet dist/signet-macos-universal.zip
+          mkdir -p check && ditto -x -k dist/signet-macos-universal.zip check
+          codesign --verify --strict check/Signet/Signet.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: signet-client/dist/*.zip
+          if-no-files-found: error
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # 릴리스 초안을 만든다
+      id-token: write        # 어느 커밋에서 이 워크플로가 만들었는지를 증명으로 남긴다
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 태그 확인
+        run: |
+          [ "$TAG" = "v$(tr -d ' \r\n' < signet-server/VERSION)" ] || { echo "태그 $TAG 가 signet-server/VERSION 과 다릅니다"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "main 에 들어 있지 않은 커밋입니다"; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 해시
+        run: cd dist && sha256sum -- *.zip | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
+      - name: 초안
+        run: |
+          python3 - "$TAG" <<'PY' > notes.md
+          import os, re, sys
+          v = sys.argv[1][1:]
+          t = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## {re.escape(v)}\n(.*?)(?=^## |\Z)", t, re.S | re.M)
+          body = m.group(1).strip() if m else ""
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/v{v}/"
+          print(re.sub(r"\]\((?!https?:|#)([^)]+)\)", lambda x: f"]({base}{x.group(1)})", body))
+          print(f"\n받아서 켜는 법과 확인하는 법은 [앱 README]({base}signet-client/README.md#받기)에 있습니다.")
+          PY
+          gh release create "$TAG" --draft --verify-tag --title "signet ${TAG#v}" --notes-file notes.md dist/*.zip dist/SHA256SUMS

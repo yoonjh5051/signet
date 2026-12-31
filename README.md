@@ -9,7 +9,7 @@
 
 화면 사진에 나오는 서버, 저장소, 커밋, 계정은 모두 지어낸 값입니다.
 
-이 문서는 signet이 무엇이고 어떻게 도는지를 소개합니다. 바로 설치하려면 [서버 설치](signet-server/README.md#설치-따라-하기)와 [앱 빌드](signet-client/README.md#빌드)로 가세요. [AI에게 맡길](#ai에게-맡기기) 수도 있습니다.
+이 문서는 signet이 무엇이고 어떻게 도는지를 소개합니다. 바로 설치하려면 [서버 설치](signet-server/README.md#설치-따라-하기)와 [앱 받기](signet-client/README.md#받기)로 가세요. [AI에게 맡길](#ai에게-맡기기) 수도 있습니다.
 
 - [왜 만들었나](#왜-만들었나) · [어떻게 동작하나](#어떻게-동작하나) · [보통의 자동 배포와 다른 점](#보통의-자동-배포와-다른-점) · [무엇을 막아 주나](#무엇을-막아-주나)
 - [들어 있는 기능](#들어-있는-기능) · [써 보려면](#써-보려면) · [평소에는 이렇게 씁니다](#평소에는-이렇게-씁니다)
@@ -127,9 +127,11 @@ https://raw.githubusercontent.com/yoonjh5051/signet/main/docs/ai-setup.md 를 �
 | 어디 | 무엇 |
 |---|---|
 | 서버 | systemd가 있는 Linux, Python 3.11 이상, git 2.34 이상(GitHub의 병합 단추를 쓰려면 2.38 이상), OpenSSH, rsync, docker와 compose 플러그인 |
-| Windows | Windows 10이나 11, git 2.34 이상, OpenSSH 8.1 이상, 빌드할 때 Rust |
-| Mac | macOS 12 이상, Xcode 명령줄 도구(git이 들어 있습니다), 빌드할 때 Rust |
-| 프로젝트 | GitHub 저장소와 그 최상위의 compose 파일 |
+| Windows | Windows 10이나 11, git 2.34 이상, OpenSSH 8.1 이상 |
+| Mac | macOS 12 이상, Xcode 명령줄 도구(git이 들어 있습니다) |
+| 프로젝트 | GitHub 저장소와 그 최상위의 compose 파일. 서브모듈과 Git LFS는 받지 않습니다 |
+
+Ubuntu 22.04와 RHEL 9은 기본 Python이 3.11보다 낮아 설치되지 않습니다. Ubuntu 24.04나 Debian 12 이상을 쓰세요.
 
 앱에서 서버 상태를 보려면 서버 앞에 HTTPS 리버스 프록시(Caddy, nginx 등)가 있어야 합니다.
 
@@ -144,7 +146,7 @@ https://raw.githubusercontent.com/yoonjh5051/signet/main/docs/ai-setup.md 를 �
    sudo signet check myapp
    ```
 
-2. **앱을 빌드합니다.** [`.signet.env.example`](.signet.env.example)을 `.signet.env`로 복사해 서버 주소를 적고, `signet-client` 폴더에서 빌드합니다. Windows는 `cargo build --release`, Mac은 `./macos/build.sh --install`입니다. 처음 켜면 서명 키, 서버 등록, git 연동을 차례로 묻습니다.
+2. **앱을 준비합니다.** [릴리스에서 받거나](signet-client/README.md#받기) [직접 빌드합니다](signet-client/README.md#빌드). 처음 켜면 서명 키, 서버 등록, git 연동을 차례로 묻습니다.
 3. **서명한 커밋을 하나 올려 봅니다.** 처음에는 관찰 모드라서 판정만 기록합니다. 앱의 배포 화면에서 서명이 확인됐는지 봅니다.
 4. **강제 모드로 바꿉니다.** 이때부터 서명 없는 커밋은 배포되지 않습니다. 바꾸기 전에 [배포 켜기](signet-server/README.md#배포-켜기)와 [보안 설정](signet-server/README.md#보안-설정)을 읽고, 전에 쓰던 배포 수단은 꼭 끄세요.
 
@@ -163,8 +165,9 @@ https://raw.githubusercontent.com/yoonjh5051/signet/main/docs/ai-setup.md 를 �
 ```
 signet/
 ├─ .signet.env.example     서버마다 다른 값의 견본
+├─ LICENSE                 MIT
 ├─ CHANGELOG.md            버전마다 달라진 것
-├─ .github/workflows/      서버, 명령줄 도구, 앱의 시험을 돌리는 CI
+├─ .github/workflows/      시험(ci), 빈 서버 시험(fresh-server), 앱 릴리스(release)
 ├─ docs/
 │  ├─ ai-setup.md          AI에게 설치를 맡길 때 읽히는 안내
 │  ├─ ops-api-spec.md      서버와 앱이 주고받는 형식
@@ -213,3 +216,7 @@ signet/
 | [docs/examples/](docs/examples/) | 응답 예시와 [프로젝트 틀](docs/examples/shop/README.md) |
 | [CHANGELOG.md](CHANGELOG.md), [UPGRADING.md](signet-server/UPGRADING.md) | 버전마다 달라진 것, 올릴 때 할 일 |
 | HANDOVER ([서버](signet-server/HANDOVER.md), [앱](signet-client/HANDOVER.md)) | 정해 둔 것과 그 까닭, 얻는 점과 잃는 점, 남은 일 |
+
+## 라이선스
+
+[MIT](LICENSE)입니다. 자유롭게 쓰고 고치고 나눠 줄 수 있습니다. 저작권 표시와 라이선스 글을 남겨 두면 되고, 보증은 하지 않습니다.

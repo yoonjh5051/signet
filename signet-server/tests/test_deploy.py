@@ -1435,8 +1435,8 @@ class DeployTest(unittest.TestCase):
         log = types.SimpleNamespace(w=logged.append)
         self.addCleanup(setattr, c, "run", c.run)
         warn = lambda n: f'time="2026-12-31T00:00:00Z" level=warning msg="The \\"{n}\\" variable is not set. Defaulting to a blank string."\n'   # noqa: E731
-        err = warn("DB_PASSWORD") * 2 + warn("API_KEY")
-        c.run = lambda cmd, **kw: (0, '{"name": "s", "services": {"web": {"image": "x"}}}', err) if "config" in cmd else (0, "", "")
+        err, tag = warn("DB_PASSWORD") * 2 + warn("API_KEY"), ":1"
+        c.run = lambda cmd, **kw: (0, '{"name": "s", "services": {"web": {"image": "x%s"}}}' % tag, err) if "config" in cmd else (0, "", "")
         why = deploy.policy_check("s", self.st, log)
         self.assertEqual(why, "서버의 .env 에 없는 이름: API_KEY, DB_PASSWORD")
         self.assertFalse(os.path.exists(deploy.checked_path("s")))              # 검사를 통과하지 못했으니 올릴 설정도 없다
@@ -1450,6 +1450,10 @@ class DeployTest(unittest.TestCase):
         err, logged[:] = "", []
         self.assertIsNone(deploy.policy_check("s", self.st, log))
         self.assertEqual(logged, ["통과"])
+        tag, logged[:] = ":latest", []          # 서버에 있는 옛 이미지로 뜰 수 있는 것은 막지 않고 기록에 적는다
+        self.assertIsNone(deploy.policy_check("s", self.st, log))
+        self.assertIn("pull_policy", logged[0])
+        self.assertEqual(logged[1:], ["통과"])
 
     def test_missing_name_stops_deploy_until_filled(self):
         """이름이 없으면 절차를 돌리기 전에 실패하고, .env 를 채워 재배포하면 된다."""
@@ -1474,6 +1478,57 @@ class DeployTest(unittest.TestCase):
         deploy.compose_config = lambda name, st: (dict(conf), None)
         open(f"{c.STATE}/deploy/s.retry", "w").close()
         self.assertEqual((self.tick()["result"], ran), ("succeeded", [1]))
+
+    def test_empty_submodule_and_lfs_pointer_stop_deploy(self):
+        """서브모듈과 LFS 파일은 내용 없이 풀린다. 배포 폴더를 건드리기 전에 멈추고, export-ignore 로 뺀 것은 막지 않는다."""
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        with open(f"{self.d}/dest/a.txt", "w") as f:
+            f.write("1")
+        lfs = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 5\n"
+        sh("git", "update-index", "--add", "--cacheinfo", f"160000,{a},libs/x", cwd=self.w)
+        os.makedirs(f"{self.w}/libs/x")
+        # commit() 의 `git add -A` 가 빈 폴더의 서브모듈을 지우지 않게 색인을 그대로 커밋한다
+        def commit(files):
+            for n, body in files.items():
+                with open(f"{self.w}/{n}", "w", newline="\n") as f:
+                    f.write(body)
+                sh("git", "add", n, cwd=self.w)
+            sh("git", "-c", "gpg.format=ssh", "-c", f"user.signingkey={self.d}/k", "commit", "-S", "-q", "-m", "c", cwd=self.w)
+            tip = sh("git", "rev-parse", "HEAD", cwd=self.w)
+            sh("git", "-C", self.repo, "fetch", "-q", self.w, "+refs/heads/main:refs/signet/s")
+            c.write_json(f"{c.STATE}/stacks/s.json", {"tip": tip, "tip_subject": "c"})
+            return tip
+        commit({"a.txt": "2", "big.bin": lfs})
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d["deployed_commit"]), ("failed", "체크아웃", a))
+        self.assertIn("libs/x", d["reason"])
+        self.assertIn("big.bin", d["reason"])
+        with open(f"{self.d}/dest/a.txt") as f:
+            self.assertEqual(f.read(), "1")
+        # 한쪽만 빼면 나머지로 막힌다
+        commit({".gitattributes": "libs/x export-ignore\n"})
+        d = self.tick()
+        self.assertEqual((d["result"], "libs/x" in d["reason"], "big.bin" in d["reason"]), ("failed", False, True))
+        tip = commit({".gitattributes": "libs/x export-ignore\nbig.bin export-ignore\n"})
+        d = self.tick()
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", tip))
+        self.assertFalse(os.path.exists(f"{self.d}/dest/big.bin"))
+
+    def test_text_about_lfs_is_not_a_pointer(self):
+        """LFS 를 설명하는 글이나 큰 파일은 포인터로 보지 않는다."""
+        head = "version https://git-lfs.github.com/spec/v1\n"
+        tip = self.commit({"a": head, "b": "x " + head + "oid sha256:1\n", "c": head + "oid sha256:1\n" + "x" * 2000})
+        stage = deploy.stage_commit(self.repo, "s", tip, None, types.SimpleNamespace(w=lambda *_: None))
+        self.assertEqual(deploy.unfetched(self.repo, tip, stage), ([], []))
+        self.assertIsNone(deploy.unfetched(self.repo, "0" * 40, stage))
+
+    def test_stale_images(self):
+        """빌드하지 않는 latest 만. 태그, 다이제스트, pull_policy 가 있으면 아니다."""
+        img = {"a": {"image": "ghcr.io/o/a:latest"}, "b": {"image": "localhost:5000/b"}, "c": {"image": "postgres:17"},
+               "d": {"image": "o/d:latest", "pull_policy": "always"}, "e": {"image": "e:latest", "build": {"context": "."}},
+               "f": {"image": "o/f@sha256:" + "0" * 64}, "g": {"build": {"context": "."}}}
+        self.assertEqual(deploy.stale_images({"services": img}), [("a", "ghcr.io/o/a:latest"), ("b", "localhost:5000/b")])
 
     def test_held_writes(self):
         """이 스택의 컨테이너가 쓰기로 물고 있는 호스트 폴더만 모은다. 모르면 통과시키지 않는다."""

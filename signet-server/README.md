@@ -132,7 +132,7 @@ sudo ./install.sh                               # 설치본과의 차이를 보�
 | 옵션 | 뜻 |
 |---|---|
 | `--yes` | 묻지 않고 설치합니다 |
-| `--require-signed` | 받은 커밋이 이 서버가 허락한 키(`/etc/signet/allowed_signers`)로 서명돼 있을 때만 설치합니다 |
+| `--require-signed` | 끝 커밋이 이 서버가 허락한 키(`/etc/signet/allowed_signers`)로 서명돼 있을 때만 설치합니다. signet을 직접 서명해 올리는 서버에서 씁니다([갱신](#갱신)) |
 | `--no-start` | 코드만 바꾸고 유닛을 켜거나 다시 띄우지 않습니다 |
 
 설치하면 시스템 계정 셋(`signet`, `signet-ops`, `signet-notify`), 코드(`/usr/local/lib/signet`), 관리 명령(`/usr/local/bin/signet`), 설정 폴더(`/etc/signet`), 기록 폴더(`/var/lib/signet`), systemd 유닛이 생깁니다. 이미 있는 설정은 건드리지 않습니다. 자세한 자리는 [파일 위치](#파일-위치)에 있습니다.
@@ -261,6 +261,8 @@ sudo signet add-signer alice-pc "ssh-ed25519 AAAA…"  # 또는 한 줄 그대�
 ```
 
 이름은 기록에 서명한 사람으로 남습니다. 앱을 쓰지 않는 PC에서는 git의 SSH 서명을 직접 켭니다(`gpg.format ssh`, `user.signingkey`, `commit.gpgsign true`).
+
+**WSL이나 개발 컨테이너 안에서 커밋한다면** 그곳의 git은 Windows의 git 설정과 앱을 쓰지 않습니다. Linux PC가 하나 더 있는 것처럼 그 안에서 키를 만들어 등록합니다([명령줄 도구](../signet-cli/README.md#2-커밋에-서명하기)). VS Code의 WSL 창에서 하는 커밋도 여기에 듭니다.
 
 ### 7. 확인
 
@@ -541,6 +543,37 @@ CI는 품질을 확인하는 용도입니다. 배포를 허락하는 것은 서�
 
 [docs/examples/shop/](../docs/examples/shop/)에 이 모양을 갖춘 틀이 있습니다.
 
+### 저장소에 다 들어 있어야 합니다
+
+서버는 그 저장소 하나만 받습니다. 서브모듈은 빈 폴더가 되고 Git LFS 파일은 짧은 안내 글이 되므로, 그런 것이 있으면 파일을 반영하기 전에 `failed`(`체크아웃`)로 멈춥니다. 돌던 컨테이너는 그대로입니다.
+
+| 있는 것 | 이렇게 |
+|---|---|
+| 배포에 필요한 서브모듈 | 파일을 저장소에 직접 넣거나, 패키지 관리자나 이미지로 받게 합니다 |
+| 배포에 필요한 LFS 파일 | 저장소에 직접 넣거나, 빌드할 때 받게 하거나, 서버의 폴더에 두고 마운트합니다 |
+| 배포에 필요 없는 것 | `.gitattributes`에 `경로 export-ignore`라고 적습니다. 배포 폴더에 놓이지 않습니다 |
+
+### 이미지를 CI에서 만들 때
+
+서버에서 빌드하지 않고, CI가 레지스트리(GHCR 등)에 올린 이미지를 받아 쓸 수도 있습니다. 세 가지를 맞춥니다.
+
+```yaml
+services:
+  web:
+    image: ghcr.io/octocat/myapp:latest
+    pull_policy: always        # 없으면 서버에 있는 옛 이미지로 뜨고도 배포가 성공합니다
+```
+
+1. **`pull_policy: always`를 적습니다.** 태그를 `latest`로 두고 이것을 빠뜨리면 `signet check`와 배포 로그가 알려 줍니다. 데이터베이스 같은 이미지는 `postgres:17`처럼 태그를 고정하세요.
+2. **스택에 `ci_workflow`를 적습니다.** 그러지 않으면 CI가 이미지를 올리기 전에 배포가 시작될 수 있습니다. 이미지를 올리는 일까지 그 워크플로 안에 있어야 합니다.
+3. **비공개 이미지면 signet이 쓰는 자리에 로그인해 둡니다.** root나 내 계정으로 한 `docker login`은 배포에 쓰이지 않습니다. 비밀번호를 물으면 읽기 권한만 있는 토큰을 붙여 넣습니다(GHCR은 `read:packages`).
+
+   ```bash
+   sudo env HOME=/var/lib/signet/deploy-home docker login ghcr.io -u octocat
+   ```
+
+서명이 보증하는 것은 커밋입니다. 레지스트리에 올라간 이미지의 내용은 보증하지 않으므로, 레지스트리나 CI를 빼앗은 사람은 다음 배포에 자기 이미지를 끼울 수 있습니다. 그것까지 막으려면 서버에서 빌드하거나(`build:`) 이미지를 다이제스트(`@sha256:…`)로 적어 그 커밋에 서명하세요.
+
 ### 브랜치 끝은 서명한 커밋으로
 
 감시하는 브랜치에 마지막으로 올라가는 커밋은 등록된 키로 서명한 것이어야 합니다. PR은 GitHub의 병합 단추로 합치거나 로컬에서 병합해 올립니다.
@@ -561,6 +594,14 @@ GitHub의 "Create a merge commit"으로 만든 병합 커밋도 받습니다. �
 - 두 부모를 다시 합친 결과가 그 커밋의 내용과 똑같아야 합니다. 충돌을 손으로 풀었거나 다른 변경을 섞은 병합은 받지 않습니다.
 
 "Update branch" 단추가 만든 병합도 같은 규칙으로 받습니다. squash와 rebase 병합은 새 커밋을 만들어 다시 계산할 수 없으므로 받지 않습니다. GitHub 저장소 설정에서 "Allow merge commits"만 켜 두면 헷갈릴 일이 없습니다. 서버의 git은 2.38 이상이어야 합니다.
+
+**Dependabot처럼 봇이 올린 PR**은 봇의 커밋에 내 서명이 없어 병합 단추로 합치면 거부됩니다. 내용을 보고 로컬에서 병합하면 병합 커밋이 내 키로 서명됩니다. 등록하지 않은 사람의 PR도 같습니다.
+
+```bash
+git fetch origin && git switch main && git pull --ff-only
+git merge --no-ff origin/dependabot/npm_and_yarn/vite-7.1.0
+git push origin main
+```
 
 병합으로 받은 커밋은 앱에 "GitHub 병합"으로 표시되고 주의 알림으로 뜹니다. 병합한 배포만 한 번 더 확인하고 싶으면 `approval = "merges"`로 [승인](#관리자의-승인을-받도록-하기-선택)을 받게 하고, 아예 받지 않으려면 `accept_merges = false`를 적습니다.
 
@@ -1020,6 +1061,8 @@ sudo ls -t /var/lib/signet/state/deploy-logs | head      # 배포 로그
 | `signature.status`가 `untrusted` | 키를 등록한 뒤 새 커밋을 올립니다. GitHub 병합이었다면 `signature.note`에 까닭이 있습니다 ([GitHub에서 병합하기](#github에서-병합하기)) |
 | `rejected` · `이력` · "후속 커밋이 아님" | [이력을 다시 썼을 때](#이력을-다시-썼을-때) |
 | `rejected` · `이력` · "현재 배포 커밋 확인 불가" | [손으로 한 번 배포](#3-손으로-한-번-배포)합니다 |
+| `failed` · `체크아웃` | 저장소의 서브모듈이나 LFS 파일입니다 ([저장소에 다 들어 있어야 합니다](#저장소에-다-들어-있어야-합니다)) |
+| 배포는 성공했는데 옛 버전이 돈다 | [이미지를 CI에서 만들 때](#이미지를-ci에서-만들-때)의 `pull_policy` |
 | `failed` · `설정` | `deploy_dir`, `require`, [배포 폴더의 주인](#배포-폴더의-주인), 배포 스크립트의 소유와 권한 |
 | `failed` · `정책 검사` · "`.env`에 없는 이름" | 서버의 배포 폴더 `.env`에 그 이름을 적고 재배포합니다 |
 | `failed` · `정책 검사` | `sudo signet check <스택>`이 보여 주는 허락 목록 ([compose 정책 검사](#compose-정책-검사)) |
@@ -1037,11 +1080,13 @@ sudo ls -t /var/lib/signet/state/deploy-logs | head      # 배포 로그
 
 ```bash
 cd /opt/signet && sudo git pull
-cd signet-server && sudo ./install.sh --require-signed
+cd signet-server && sudo ./install.sh      # 바뀌는 코드를 보여 주고 묻습니다
 sudo signet doctor
 ```
 
-`--require-signed`를 붙이면 signet 자신도 서명한 커밋일 때만 설치됩니다. signet이 프로젝트에 요구하는 것과 같은 기준입니다. 소스 저장소는 root가 받은 것이어야 합니다.
+소스 저장소는 root가 받은 것이어야 합니다.
+
+`--require-signed`를 붙이면 끝 커밋이 **이 서버에 등록한 키**로 서명됐을 때만 설치합니다. signet을 직접 고쳐서 자기 키로 서명해 올리는 서버에 맞는 옵션입니다. 남이 만든 signet을 그대로 받아 쓰면 등록한 키가 아니라서 늘 거절되고, 끝 커밋이 GitHub의 병합 커밋일 때도 그렇습니다. 통과시키려고 signet을 만든 사람의 키를 등록하지는 마세요. 등록한 키는 내 프로젝트의 배포도 허락합니다.
 
 ## 파일 위치
 

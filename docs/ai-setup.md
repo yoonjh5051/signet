@@ -138,6 +138,8 @@ volumes:
 | `docker.sock`, `privileged`, `network_mode: host`, `cap_add` | 없이 되는 방법을 먼저 찾습니다. 꼭 필요하면 까닭과 위험을 설명하고 사용자가 정합니다 |
 | `${이름}` | 서버의 `.env`에 없으면 배포가 멈춥니다. 비워도 되면 `${이름:-}`, 기본값이 있으면 `${이름:-값}` |
 | 한 번 돌고 끝나는 서비스 | `signet.config.toml`의 `optional`에 적습니다 |
+| 서브모듈, Git LFS 파일 | 서버가 받지 않아 배포가 `체크아웃`에서 멈춥니다. 필요하면 저장소에 직접 넣고, 필요 없으면 `.gitattributes`에 `경로 export-ignore`를 적습니다. `git submodule status`와 `git lfs ls-files`로 찾습니다 |
+| CI가 만들어 레지스트리에 올린 이미지(`image: ghcr.io/…`) | `pull_policy: always`를 적고, 스택에 `--ci <워크플로 파일>`을 줍니다. 비공개 이미지면 서버에서 로그인도 해 둡니다([이미지를 CI에서 만들 때](../signet-server/README.md#이미지를-ci에서-만들-때)) |
 | 소스 폴더를 물린 개발용 설정(`.:/app`) | 뺍니다. 개발용은 다른 이름의 파일(`compose.dev.yaml`)로 나눕니다. `compose.override.yaml`은 서버 전용 파일의 이름이라 저장소에 두지 않습니다 |
 
 전체 목록은 [compose 정책 검사](../signet-server/README.md#compose-정책-검사)에 있습니다.
@@ -168,7 +170,7 @@ docker compose config -q && docker compose build
 
 ## 3. 서버에 설치
 
-1단계에서 본 버전이 [필요한 것](../signet-server/README.md#1-필요한-것)에 맞는지 봅니다. docker가 없으면 [공식 문서](https://docs.docker.com/engine/install/)의 그 배포판 순서로 설치합니다.
+1단계에서 본 버전이 [필요한 것](../signet-server/README.md#1-필요한-것)에 맞는지 봅니다. **Ubuntu 22.04처럼 기본 Python이 3.11보다 낮으면 여기서 멈춥니다.** 새 Python을 따로 깔아도 설치되지 않고, 시스템의 `/usr/bin/python3`를 바꾸면 서버가 망가질 수 있습니다. OS를 올리거나 다른 서버를 쓸지 사용자에게 묻습니다. docker가 없으면 [공식 문서](https://docs.docker.com/engine/install/)의 그 배포판 순서로 설치합니다.
 
 ```bash
 sudo apt install git rsync openssh-client python3 curl util-linux      # Debian·Ubuntu
@@ -228,16 +230,18 @@ curl -s -o /dev/null -w '%{http_code}\n' https://signet.example.com/ops/v1/statu
 
 ### 앱으로 (Windows, Mac)
 
-1. [앱 README의 "필요한 것"](../signet-client/README.md#필요한-것)을 갖춥니다. Rust는 <https://rustup.rs>에서 설치합니다.
-2. signet 저장소를 받아 `.signet.env.example`을 `.signet.env`로 복사하고, `SIGNET_SERVER_URL=https://signet.example.com/ops/v1`을 적습니다.
-3. `signet-client` 폴더에서 빌드합니다. Windows는 `cargo build --release`, Mac은 `./macos/build.sh --install`입니다.
-4. 여기부터는 사용자가 앱에서 합니다. **순서가 중요합니다.**
+1. git과 OpenSSH의 버전을 [앱 README의 "필요한 것"](../signet-client/README.md#필요한-것)과 견줍니다.
+2. [릴리스](https://github.com/yoonjh5051/signet/releases)에서 받습니다. 확인하는 법과 OS의 경고를 넘기는 법은 [앱 README의 "받기"](../signet-client/README.md#받기)에 있습니다. 경고를 넘기는 단추는 사용자가 누릅니다.
+3. 맞는 릴리스가 없으면 빌드합니다. Rust를 <https://rustup.rs>에서 설치하고 signet 저장소를 받아 `signet-client` 폴더에서 Windows는 `cargo build --release`, Mac은 `./macos/build.sh --install`을 실행합니다.
+4. 여기부터는 사용자가 앱에서 합니다. **순서가 중요합니다.** 서버 주소를 물으면 `https://signet.example.com/ops/v1`입니다.
    1. 앱을 켜고 서명 키를 만들거나 고릅니다. 암호는 사용자가 정합니다. 서버 등록은 "나중에"를 누릅니다.
    2. 왼쪽 **관리**에서 3단계의 관리 계정으로 로그인해 OTP를 켭니다.
    3. 서버 등록을 합니다. 서버의 첫 키는 승인 없이 들어갑니다.
    4. git 연동을 켭니다. 커밋에 자동으로 서명하게 합니다.
 
 ### 앱 없이 (Linux 등)
+
+WSL이나 개발 컨테이너 안에서 커밋하는 사람도 이쪽입니다. 그 안의 git은 Windows의 앱을 쓰지 않습니다. 아래를 그 안에서 실행합니다.
 
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/git_signing          # 사용자가 직접 실행하고 암호를 정합니다
@@ -357,6 +361,8 @@ sudo journalctl -u signet-watch -u signet-verify -u signet-deploy --since "15 mi
 | `stacks/myapp.json`이 없음, "조회 실패" | 배포 키가 GitHub에 등록됐는지, 저장소 이름이 맞는지 봅니다 |
 | `signature.status`가 `none` | git 서명이 꺼져 있습니다. 켜고 새 커밋을 올립니다 |
 | `untrusted` | 키를 등록한 뒤 새 커밋을 올립니다. GitHub 웹에서 고친 커밋과 squash·rebase 병합도 여기에 듭니다 |
+| `failed` · `체크아웃` | 저장소에 서브모듈이나 LFS 파일이 있습니다. 2단계의 표를 봅니다 |
+| 배포는 성공했는데 옛 버전이 돔 | 받아 쓰는 이미지에 `pull_policy: always`가 없습니다 |
 | `failed` · `정책 검사` | 나온 이름을 `.env`에 넣거나 compose 파일을 고칩니다 |
 | `failed` · `컨테이너 교체·확인` | 헬스체크가 통과하지 못했습니다. 이미지에 그 명령이 있는지, 포트와 경로가 맞는지, 앱이 `0.0.0.0`에서 듣는지 봅니다 |
 | `rejected` · `이력` | 배포 폴더에 이미 파일이 있거나 강제 푸시를 했습니다. [손으로 한 번 배포](../signet-server/README.md#3-손으로-한-번-배포)는 확인을 건너뛰므로 사용자가 정합니다 |
@@ -370,7 +376,7 @@ sudo journalctl -u signet-watch -u signet-verify -u signet-deploy --since "15 mi
 
 - 열린 주소와 배포된 커밋, 확인한 결과
 - 저장소와 서버에서 바꾼 파일의 목록, 확인하지 못한 것
-- 앞으로는 서명해서 커밋하고 푸시하면 배포된다는 것. PR은 GitHub에서 **"Create a merge commit"**으로 합쳐야 하고, squash와 rebase는 거부됩니다
+- 앞으로는 서명해서 커밋하고 푸시하면 배포된다는 것. PR은 GitHub에서 **"Create a merge commit"**으로 합쳐야 하고, squash와 rebase는 거부됩니다. Dependabot처럼 봇이 올린 PR은 로컬에서 병합해 서명합니다
 - 새 환경 변수를 쓰면 **푸시하기 전에** 서버의 `.env`에 먼저 넣어야 한다는 것
 - 서명 키와 그 암호를 잃으면 서버에서 `sudo signet add-signer`로 새 키를 넣어야 하니, 서버 접속 수단을 꼭 남겨 두라는 것
 - 데이터베이스 백업은 signet이 하지 않는다는 것

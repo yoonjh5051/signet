@@ -530,6 +530,10 @@ def check(argv):
     elif tip and sig_ok and tip != old:
         tmp = deploy.stage_commit(repo_dir, f"zcheck-{os.getpid()}-{name}", tip, None, _Quiet())
         if tmp:
+            gaps = deploy.unfetched(repo_dir, tip, tmp)
+            why = "커밋의 파일 목록을 읽지 못함" if gaps is None else deploy.unfetched_words(*gaps)
+            if why:
+                line(False, "저장소의 파일", f"{why}. 배포에 필요 없는 경로면 .gitattributes 에 `경로 export-ignore` 를 적습니다")
             for fn in deploy.PROTECT:                      # 커밋에 든 같은 이름은 배포되지 않는다(링크일 수도 있다)
                 p = f"{tmp}/{fn}"
                 if os.path.isdir(p) and not os.path.islink(p):
@@ -576,6 +580,9 @@ def check(argv):
                 if unh:
                     line(None, "헬스체크", f"compose 에 healthcheck 가 없는 서비스: {', '.join(sorted(unh))} "
                                          "(이미지에 들어 있으면 괜찮습니다. 어디에도 없으면 뜨기만 해도 성공으로 봅니다)")
+                for svc, img in deploy.stale_images(conf):
+                    line(None, "이미지", f"{svc} 의 {img} 은 서버에 이미 있으면 새로 받지 않습니다. "
+                                       "새 이미지를 올려 배포한다면 compose 파일에 pull_policy: always 를 적습니다")
                 if missing:
                     line(False, ".env", f"compose 파일이 쓰는데 서버의 .env 에 없는 이름: {', '.join(missing)}. "
                                         "값을 적습니다. 비워도 되면 `이름=` 으로 적습니다")

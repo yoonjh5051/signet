@@ -94,7 +94,10 @@ case $SIGNED in
   *)     echo "서명 확인: HEAD 에 이 서버가 허락한 키의 서명이 없습니다." ;;
 esac
 if (( NEED_SIG )) && [[ $SIGNED != valid ]]; then
-  echo "--require-signed: 설치하지 않습니다." >&2; exit 1
+  echo "--require-signed: 설치하지 않습니다." >&2
+  echo "  이 옵션은 끝 커밋을 이 서버에 등록한 키로 직접 서명해 올리는 경우에 씁니다. 남이 만든 signet 을 받아 쓰거나" >&2
+  echo "  끝 커밋이 GitHub 의 병합 커밋이면 늘 여기서 멈춥니다. 그때는 옵션 없이 실행해 차이를 보고 설치하세요." >&2
+  exit 1
 fi
 
 if (( ! YES )); then

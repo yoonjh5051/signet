@@ -4,9 +4,24 @@
 
 ```bash
 cd /opt/signet && sudo git pull
-cd signet-server && sudo ./install.sh --require-signed
+cd signet-server && sudo ./install.sh      # 바뀌는 코드를 보여 주고 묻습니다
 sudo signet doctor
 ```
+
+전에는 여기에 `--require-signed`가 붙어 있었습니다. 그 옵션은 signet 저장소의 끝 커밋을 이 서버에 등록한 키로 직접 서명하는 경우에만 통과합니다([갱신](README.md#갱신)).
+
+## 0.16.2
+
+systemd 유닛과 설정 파일은 바뀌지 않았고, 앱도 다시 빌드할 필요가 없습니다.
+
+저장소에 **서브모듈이나 Git LFS 파일**이 있으면 이제 배포하지 않습니다. 전부터 내용 없이 올라가고 있었으므로, 지금 잘 돌고 있다면 배포에 필요 없는 파일입니다. 저장소의 `.gitattributes`에 적어 빼면 다시 배포됩니다.
+
+```
+docs/theme      export-ignore
+design/logo.psd export-ignore
+```
+
+`export-ignore`로 뺀 파일은 배포 폴더에도 놓이지 않습니다. 올린 직후 스택마다 `sudo signet check <이름>`을 돌리면 새 커밋이 있는 스택은 미리 알 수 있습니다. 자세한 것은 [저장소에 다 들어 있어야 합니다](README.md#저장소에-다-들어-있어야-합니다)에 있습니다.
 
 ## 0.16.1
 

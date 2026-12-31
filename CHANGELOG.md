@@ -8,6 +8,18 @@
 - 창구의 요청·응답 형식이 바뀐 것: [docs/ops-api-spec.md 9절](docs/ops-api-spec.md#9-달라진-점)
 - 지금 정해 둔 것과 남은 일: [signet-server/HANDOVER.md](signet-server/HANDOVER.md), [signet-client/HANDOVER.md](signet-client/HANDOVER.md)
 
+## 0.16.2
+
+처음 도입하는 사람이 막히던 것과, 오류 없이 틀리게 배포되던 것을 고쳤습니다. 앱의 코드는 바뀌지 않았습니다.
+
+- **라이선스를 MIT로 정했습니다**(사용자 결정). 전에는 라이선스가 없어서 남이 써도 되는지 알 수 없었습니다.
+- **서브모듈이나 Git LFS 파일이 있으면 배포하지 않습니다.** 서버는 저장소 하나만 받으므로 서브모듈은 빈 폴더로, LFS 파일은 짧은 글로 올라가고도 배포가 성공할 수 있었습니다. 이제 파일을 반영하기 전에 멈추고 경로를 알려 줍니다. 배포에 필요 없는 것은 `.gitattributes`의 `export-ignore`로 뺍니다.
+- **새로 받지 않는 이미지를 알려 줍니다.** 빌드하지 않는 서비스가 `latest`를 쓰는데 `pull_policy`가 없으면, CI가 새 이미지를 올려도 옛 것이 돌면서 배포는 성공합니다. `signet check`와 배포 로그에 적습니다.
+- **갱신 안내에서 `--require-signed`를 뺐습니다.** 그 서버에 등록한 키로 서명한 커밋만 받는 옵션이라, 남이 만든 signet을 받아 쓰는 사람은 문서대로 하면 늘 거절됐습니다. 끝 커밋이 GitHub의 병합 커밋이면 만든 사람도 그랬습니다. 거절할 때 까닭도 알려 줍니다.
+- **빌드한 앱을 릴리스에 올립니다**(`.github/workflows/release.yml`). `v`로 시작하는 태그를 올리면 Windows와 Mac 판을 만들어 초안으로 둡니다. 공개는 사람이 합니다.
+- **빈 서버 시험을 더했습니다**(`signet-server/tests/fresh-server.sh`). CI의 새 가상 서버에 [AI 안내](docs/ai-setup.md)의 순서대로 설치하고, 실제 docker로 배포, 거부, 실패, 제외까지 해 봅니다.
+- CI에서 만든 이미지, 비공개 레지스트리, Dependabot PR, WSL에서 커밋하는 경우의 안내를 더했습니다.
+
 ## 0.16.1
 
 서버의 `.env`를 채우지 않고 배포했을 때 알아채기 어렵던 두 가지를 고쳤습니다. 앱은 바뀌지 않았습니다.

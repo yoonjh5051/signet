@@ -8,6 +8,9 @@
 # 토큰을 읽을 때 macOS 가 키체인 접근을 다시 묻는다. 코드 서명 인증서가 있으면 이름을 주면 묻지 않는다:
 #
 #   SIGNET_SIGN_ID="Apple Development: …" ./macos/build.sh
+#
+# SIGNET_UNIVERSAL=1 이면 Apple 칩과 Intel 에서 모두 도는 앱을 만든다. 나눠 줄 때 쓴다(두 번 빌드한다).
+# 먼저  rustup target add aarch64-apple-darwin x86_64-apple-darwin
 set -eu
 
 install=
@@ -44,9 +47,18 @@ MACOSX_DEPLOYMENT_TARGET=12.0
 export MACOSX_DEPLOYMENT_TARGET
 # 환경 변수나 cargo 설정이 다른 폴더를 가리켜도 아래에서 담는 곳(target/release)에 만들게 한다.
 unset CARGO_BUILD_TARGET
-cargo build --release --locked --bins --target-dir target
-
 out=target/release
+if [ "${SIGNET_UNIVERSAL:-}" = 1 ]; then
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+        cargo build --release --locked --bins --target-dir target --target "$t"
+    done
+    mkdir -p "$out"
+    for b in signet signet-sign; do
+        lipo -create -output "$out/$b" "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+    done
+else
+    cargo build --release --locked --bins --target-dir target
+fi
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 
 # 옆에서 다 만든 뒤에 바꿔 넣는다. 실행 중인 앱의 파일을 덮어쓰면 macOS 가 그 앱을 죽인다.

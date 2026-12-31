@@ -371,6 +371,45 @@ def stage_commit(repo_dir, name, tip, group, log):
     return dst
 
 
+LFS_HEAD = b"version https://git-lfs.github.com/spec/v1\n"
+
+
+def unfetched(repo_dir, tip, stage):
+    """풀어 놓은 파일 가운데 내용이 빠진 것: (서브모듈의 경로들, Git LFS 파일의 경로들). 목록을 못 읽으면 None.
+
+    저장소만 받으므로 서브모듈은 빈 폴더가 되고, LFS 파일은 어디서 받을지 적은 짧은 글이 된다. 그대로 빌드하면
+    오류 없이 틀린 것이 올라간다. .gitattributes 에 export-ignore 를 적은 경로는 git archive 가 풀지 않으므로
+    여기에도 나오지 않는다. 배포에 필요 없는 서브모듈은 그렇게 뺀다.
+    """
+    rc, out, _ = v.git(repo_dir, "ls-tree", "-r", "-l", "-z", f"{tip}^{{tree}}")
+    if rc != 0:
+        return None
+    subs, lfs = [], []
+    for ent in out.split("\0"):
+        meta, _, path = ent.partition("\t")
+        got = meta.split()                                  # 모드, 종류, 해시, 크기
+        if len(got) != 4 or not path:
+            continue
+        p = f"{stage}/{path}"
+        if got[0] == "160000":
+            if os.path.isdir(p):
+                subs.append(path)
+        elif got[0] in ("100644", "100755") and got[3].isdigit() and int(got[3]) < 1024 and os.path.isfile(p):
+            with open(p, "rb") as f:
+                body = f.read(1024)
+            if body.startswith(LFS_HEAD) and b"\noid sha256:" in body:
+                lfs.append(path)
+    return subs, lfs
+
+
+def unfetched_words(subs, lfs):
+    """unfetched 의 결과를 사람이 읽을 까닭으로. 빠진 것이 없으면 빈 글자."""
+    def some(paths):
+        return ", ".join(paths[:3]) + (f" 등 {len(paths)}개" if len(paths) > 3 else "")
+    return " · ".join(([f"서브모듈은 받아 오지 않아 비어 있음: {some(subs)}"] if subs else [])
+                      + ([f"Git LFS 파일은 받아 오지 않아 내용이 없음: {some(lfs)}"] if lfs else []))
+
+
 # 배포 폴더에서 돌리는 삭제. 폴더로 바뀐 경로는 건드리지 않는다(지울 것은 추적하던 파일뿐이다).
 # 경로 중간이 링크인 것도 건너뛴다. 끝나지 못한 배포가 폴더를 링크로 바꿔 두었으면 그 너머는 저장소의 파일이 아니다.
 _LINKED = 'linked() { d=$1; while [ "$d" != "${d%/*}" ]; do d=${d%/*}; [ -L "$d" ] && return 0; done; return 1; }; '
@@ -577,6 +616,22 @@ def unset_names(names, dotenv):
     return sorted(set(names) - inside), sorted(set(names) & inside)
 
 
+def stale_images(cfg):
+    """새로 받지 않아 옛 이미지로 남을 수 있는 것: [(서비스, 이미지)].
+
+    빌드하지 않는 서비스가 latest(또는 태그 없음)를 쓰는데 pull_policy 가 없으면, compose 는 서버에 있는 이미지를
+    그대로 쓴다. CI 가 같은 이름으로 새 이미지를 올려도 배포는 성공하고 옛 것이 돈다.
+    """
+    out = []
+    for name, svc in sorted(cfg["services"].items()):
+        img = svc.get("image") if isinstance(svc, dict) else None
+        if not isinstance(img, str) or svc.get("build") or svc.get("pull_policy") or "@" in img:
+            continue
+        if img.rpartition("/")[2].partition(":")[2] in ("", "latest"):
+            out.append((name, img))
+    return out
+
+
 def compose_config(name, st):
     """docker 가 실제로 쓸 compose 설정(저장소 파일 + 서버의 override·.env). 반환: (dict 또는 None, 오류 문구)
 
@@ -750,6 +805,8 @@ def policy_check(name, st, log, dp=None, back=False, hold=None):
         log.w("  값을 적는다. 비워도 되는 값이면 .env 에 `이름=` 으로 적거나 compose 파일에 ${이름:-} 로 적는다")
         if not back:
             return f"서버의 .env 에 없는 이름: {', '.join(missing)}"[:200]
+    for svc, img in stale_images(cfg):
+        log.w(f"  참고: {svc} 의 {img} 은 서버에 이미 있으면 새로 받지 않음. 새 이미지를 올려 배포한다면 pull_policy: always 를 적는다")
     keep_checked(name, raw if raw is not None else json.dumps(cfg), dotenv)
     log.w("통과")
     return None
@@ -1029,6 +1086,15 @@ def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
         steps.append({"name": "체크아웃", "seconds": round(time.time() - t), "ok": bool(stage)})
         if not stage:
             return done("failed", "체크아웃")
+        gaps = unfetched(repo_dir, tip, stage)
+        why = "커밋의 파일 목록을 읽지 못함" if gaps is None else unfetched_words(*gaps)
+        if why:
+            log.w(why)
+            # 되돌릴 때는 막지 않는다. 한 번 돌던 배포본이다(policy_check 의 back 과 같다)
+            if not (extra or {}).get("rollback"):
+                shutil.rmtree(stage, ignore_errors=True)
+                steps[-1]["ok"] = False
+                return done("failed", "체크아웃", why)
         try:                            # 저장소의 signet.config.toml: 배포 단계
             dp = project.read_deploy(stage, st["branch"])
         except project.ConfigError as e:

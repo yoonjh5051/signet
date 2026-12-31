@@ -3,6 +3,7 @@ name = "signet-client"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "MIT"
 description = "Windows·macOS 용 git 서명 키 관리 에이전트"
 
 [lib]
