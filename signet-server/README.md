@@ -82,7 +82,7 @@ sudo signet doctor                                  # 서버 전체를 점검합
 |---|---|
 | `signet init` | 배포 전용 계정 `signet-deploy`를 만들고 창구 주소(`[ops] listen`, `trusted_proxies`)와 systemd의 허용 주소를 맞춥니다. 계정이 하나도 없으면 첫 관리 계정도 만듭니다(아이디를 묻고, 그냥 넘기면 `admin`). 고치기 전의 `projects.toml`은 `.bak-<시각>`으로 남깁니다. 프록시와 방화벽은 건드리지 않고 넣을 내용만 보여 줍니다 |
 | `signet add-stack <이름> <소유자/저장소>` | 읽기 전용 배포 키, 배포 폴더, 빈 `.env`, `/etc/signet/stacks.d/<이름>.toml`을 만들고 GitHub에 등록할 공개 키를 보여 줍니다. 이름은 소문자, 숫자, `-`로 32자까지입니다. 옵션은 `--branch`, `--dir`(기본 `/srv/<이름>`), `--url`, `--ci`, `--host`, `--enforce` |
-| `signet check <이름>` | 설정과 권한, 끝 커밋의 서명과 이력, compose 정책, `.env`에 빠진 이름을 봅니다. 정책에 걸리면 **그대로 붙여 넣을 허락 목록**을 보여 줍니다. 아무것도 바꾸지 않습니다 |
+| `signet check <이름>` | 설정과 권한, 끝 커밋의 서명과 이력, compose 정책, `.env`에 빠졌거나 비어 있는 이름을 봅니다. `.env.example`에서 `#`으로 꺼 둔 이름도 서버에 없으면 알려 줍니다. 정책에 걸리면 **그대로 붙여 넣을 허락 목록**을 보여 줍니다. 아무것도 바꾸지 않습니다 |
 | `signet doctor` | 유닛, 창구 주소, 배포 키, 토큰, docker, 계정, 스택별 권한을 한 화면에 보여 줍니다. 아무것도 바꾸지 않습니다. `--offline`이면 저장소에 접속해 보는 일은 건너뜁니다 |
 | `signet remove-stack <이름> [--down \| --purge]` | 스택을 설정에서 뺍니다. `--down`은 컨테이너도 내리고, `--purge`는 배포 폴더까지 지웁니다. 이미 뺀 스택에 붙이면 정리만 마저 합니다. `projects.toml`에 적은 스택은 그 파일에서 직접 지우라고 알려 줍니다 |
 
@@ -291,6 +291,16 @@ sudo install -d -o signet-deploy -g signet-deploy -m 755 /srv/myapp
 ```
 
 `.env`와 compose override 파일처럼 저장소에 올리지 않는 파일은 이 폴더에 직접 만들어 둡니다. 저장소에 같은 이름이 있어도 덮어쓰지 않습니다. 이런 파일이 없을 때 배포하지 않게 하려면 스택에 `require = [".env"]`를 적습니다.
+
+정해진 절차를 쓰는 스택은 compose 파일의 `${이름}`이 `.env`에 없으면 배포하지 않고 그 이름을 알려 줍니다.
+
+| 적는 법 | `.env`에 이름이 없으면 |
+|---|---|
+| `${DB_PASSWORD}` | 배포하지 않습니다. 비워도 되면 `.env`에 `DB_PASSWORD=`라고 적습니다 |
+| `${LOG_LEVEL:-info}`, `${EXTRA:-}` | 기본값으로 배포합니다 |
+| `${DB_PASSWORD:?비밀번호가 필요합니다}` | 배포하지 않습니다. `.env`에 `DB_PASSWORD=`로 비워 두어도 마찬가지입니다 |
+
+`env_file`로만 읽는 이름은 compose가 알려 주지 않아 여기서 걸리지 않습니다. 저장소에 `.env.example`을 두면 `signet check`가 견주어 봅니다. 값에 `$`가 들어 있으면 `PW='ab$cd'`처럼 작은따옴표로 감싸세요. 그러지 않으면 compose가 `$cd`를 변수로 읽어 지웁니다.
 
 ### 2. 배포 절차 고르기
 
@@ -1009,6 +1019,7 @@ sudo ls -t /var/lib/signet/state/deploy-logs | head      # 배포 로그
 | `rejected` · `이력` · "후속 커밋이 아님" | [이력을 다시 썼을 때](#이력을-다시-썼을-때) |
 | `rejected` · `이력` · "현재 배포 커밋 확인 불가" | [손으로 한 번 배포](#3-손으로-한-번-배포)합니다 |
 | `failed` · `설정` | `deploy_dir`, `require`, [배포 폴더의 주인](#배포-폴더의-주인), 배포 스크립트의 소유와 권한 |
+| `failed` · `정책 검사` · "`.env`에 없는 이름" | 서버의 배포 폴더 `.env`에 그 이름을 적고 재배포합니다 |
 | `failed` · `정책 검사` | `sudo signet check <스택>`이 보여 주는 허락 목록 ([compose 정책 검사](#compose-정책-검사)) |
 | `skipped` · "CI 상태 확인 불가" | GitHub 토큰이 만료됐거나 권한이 모자랍니다. 새로 넣은 뒤 재배포합니다 |
 | 배포가 시작되지 않는다 | 스택의 `mode`, 그리고 `/var/lib/signet/state/deploy/<스택>.json`의 `waiting`과 `result` |

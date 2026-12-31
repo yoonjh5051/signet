@@ -1428,6 +1428,53 @@ class DeployTest(unittest.TestCase):
         self.assertFalse(os.path.exists(path) or os.path.exists(dotenv))
         self.assertEqual(deploy.docker("s", self.st, "compose", "up", "-d")[0], 1)    # 검사한 설정이 없으면 올리지 않는다
 
+    def test_names_missing_from_dotenv(self):
+        """compose 파일이 기본값 없이 쓰는 이름이 서버의 .env 에 없으면 빈 값으로 올리지 않는다."""
+        self.st["template"] = "compose"
+        logged = []
+        log = types.SimpleNamespace(w=logged.append)
+        self.addCleanup(setattr, c, "run", c.run)
+        warn = lambda n: f'time="2026-12-31T00:00:00Z" level=warning msg="The \\"{n}\\" variable is not set. Defaulting to a blank string."\n'   # noqa: E731
+        err = warn("DB_PASSWORD") * 2 + warn("API_KEY")
+        c.run = lambda cmd, **kw: (0, '{"name": "s", "services": {"web": {"image": "x"}}}', err) if "config" in cmd else (0, "", "")
+        why = deploy.policy_check("s", self.st, log)
+        self.assertEqual(why, "서버의 .env 에 없는 이름: API_KEY, DB_PASSWORD")
+        self.assertFalse(os.path.exists(deploy.checked_path("s")))              # 검사를 통과하지 못했으니 올릴 설정도 없다
+        self.assertIsNone(deploy.policy_check("s", self.st, log, back=True))    # 되돌리기는 막지 않고 기록에만 남긴다
+        # .env 의 값에 든 $이름 은 없는 이름이 아니다. 막지 않고 고치는 법을 적는다
+        with open(f"{self.st['deploy_dir']}/.env", "w") as f:
+            f.write("DB_PASSWORD=ab$cde\nAPI_KEY=x${fgh}\n")
+        err, logged[:] = warn("cde") + warn("fgh"), []
+        self.assertIsNone(deploy.policy_check("s", self.st, log))
+        self.assertTrue(any("$cde, $fgh" in ln and "작은따옴표" in ln for ln in logged), logged)
+        err, logged[:] = "", []
+        self.assertIsNone(deploy.policy_check("s", self.st, log))
+        self.assertEqual(logged, ["통과"])
+
+    def test_missing_name_stops_deploy_until_filled(self):
+        """이름이 없으면 절차를 돌리기 전에 실패하고, .env 를 채워 재배포하면 된다."""
+        self.st["template"] = "compose"
+        ran = []
+        for o, k in ((deploy, "compose_config"), (deploy, "run_script")):
+            self.addCleanup(setattr, o, k, getattr(o, k))
+        conf = {"name": "s", "services": {"web": {"image": "x"}}}
+        deploy.compose_config = lambda name, st: ({**conf, deploy.UNSET: ["DB_PASSWORD"]}, None)
+        deploy.run_script = lambda *a, **k: (ran.append(1), (True, None))[1]
+        self.addCleanup(setattr, c, "run", c.run)
+        real = c.run
+        c.run = lambda cmd, **kw: (0, "", "") if cmd[0] == "docker" else real(cmd, **kw)
+        a = self.commit({"a.txt": "1"})
+        c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
+        with open(f"{self.d}/dest/a.txt", "w") as f:
+            f.write("1")
+        self.commit({"a.txt": "2"})
+        d = self.tick()
+        self.assertEqual((d["result"], d["failed_step"], d["deployed_commit"], ran), ("failed", "정책 검사", a, []))
+        self.assertIn("DB_PASSWORD", d["reason"])
+        deploy.compose_config = lambda name, st: (dict(conf), None)
+        open(f"{c.STATE}/deploy/s.retry", "w").close()
+        self.assertEqual((self.tick()["result"], ran), ("succeeded", [1]))
+
     def test_held_writes(self):
         """이 스택의 컨테이너가 쓰기로 물고 있는 호스트 폴더만 모은다. 모르면 통과시키지 않는다."""
         self.addCleanup(setattr, c, "run", c.run)

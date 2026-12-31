@@ -4,7 +4,7 @@
 
 ## 0. 이 문서
 
-서버 쪽에서 정해 두고 지키는 것, 그 까닭, 알고도 감수하는 것과 그 장단점, 남은 일, 하지 않기로 한 것을 적는다. 지금 코드(`VERSION` 0.16.0) 기준이다.
+서버 쪽에서 정해 두고 지키는 것, 그 까닭, 알고도 감수하는 것과 그 장단점, 남은 일, 하지 않기로 한 것을 적는다. 지금 코드(`VERSION` 0.16.1) 기준이다.
 
 - 무엇이 언제 왜 바뀌었는지는 [../CHANGELOG.md](../CHANGELOG.md), 기존 서버에서 손볼 것은 [UPGRADING.md](UPGRADING.md), 창구의 형식은 [../docs/ops-api-spec.md](../docs/ops-api-spec.md)에 있다. 여기에 옮겨 적지 않는다.
 - 먼저 읽을 것: [README.md](README.md)의 "보안 설정"과 "보안 설계", 명세, [../signet-client/HANDOVER.md](../signet-client/HANDOVER.md).
@@ -53,6 +53,7 @@
 | 정책 검사를 통과한 compose 설정 원문(`deploy-home/<스택>.compose.json`)과 그때 읽은 `.env`의 사본(`<스택>.env`)으로만 빌드·배포·되돌리기를 한다. 프로젝트 이름은 `COMPOSE_PROJECT_NAME`으로 직접 넘긴다 | 검사와 `up` 사이에 배포 폴더의 compose나 `.env`가 바뀌면 검사받지 않은 설정이 root로 올라갈 수 있었다. compose는 설정의 `name`보다 `.env`의 `COMPOSE_PROJECT_NAME`을 먼저 쓴다(v5.4.0에서 확인). `deploy.docker`와 `templates/compose.sh`의 `docker()`를 같이 고친다 |
 | 서버에만 있는 파일(override, `.env`의 `COMPOSE_FILE`이 가리키는 것)도 믿지 않고 똑같이 검사한다(0.15.10) | 배포 폴더를 쓰기로 문 컨테이너가 만들 수 있어 관리자가 쓴 것인지 알 수 없다 |
 | 합칠 파일은 `deploy.compose_files`가 정해 `-f`로 넘긴다. compose가 `.env`의 `COMPOSE_FILE`이나 기본 이름으로 고르게 두지 않는다(0.15.10). 상대 경로는 compose처럼 맨 처음 파일의 폴더에서 찾는다(0.15.12) | `.env`를 읽는 방법이 compose와 조금만 달라도(BOM, 여러 줄 값, 이스케이프) 검사한 파일과 다른 파일이 합쳐진다. 기본 이름의 순서는 compose-go와 같아야 하고, 시험이 진짜 compose와 견준다 |
+| compose 파일이 기본값 없이 쓰는 이름이 `.env`에 없으면 배포하지 않는다(`deploy.unset_names`, 0.16.1, 사용자 결정). 어느 이름인지는 compose의 경고에서 읽고, 되돌리기는 막지 않는다 | 빈 `.env`로도 배포가 시작돼 비밀번호 없이 뜰 수 있었다. `이름=`이나 `${이름:-}`로 비운 것은 일부러 한 것으로 본다. compose가 경고의 문구를 바꾸면 예전처럼 통과한다 |
 | 합치기 전에 읽는 파일은 보통 파일만 읽는다(`policy._read_plain`, `_plain`, 0.15.13) | 배포 폴더를 쓰기로 문 컨테이너가 FIFO를 만들어 둘 수 있다. 그냥 열면 배포 잠금을 쥔 채 유닛의 시간 한도까지 멈춘다. compose 호출에는 시간 한도가 따로 있다 |
 | 네트워크의 `ipam`은 사설 대역의 `subnet`만 받고, 호스트 포트를 적지 않은 포트는 `"*"`로만 허락한다(0.15.13) | 대역을 적은 네트워크는 호스트의 길을 바꾼다. 호스트 포트가 없으면 `allow.ports`의 번호와 견줄 것이 없다 |
 | 기다리는 키를 같은 이름·계정으로 다시 등록하면 조회 토큰만 바꾸고 `warning`으로 알린다. 10분에 30건까지다(`enroll.noisy("pending")`, 0.15.13) | 받아들이는 요청이라 거부의 한도에 걸리지 않았고, 하나하나가 긴급 사건이라 진짜 경보를 밀어낼 수 있었다 |

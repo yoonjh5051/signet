@@ -223,8 +223,50 @@ class SetupTest(unittest.TestCase):
         self.assertIn("signet init", str(e.exception))
         self.assertFalse(os.path.exists(f"{self.d}/root/blog"))
 
+    def test_check_tells_what_is_missing_from_dotenv(self):
+        """견본에서 # 으로 꺼 둔 이름도 보이고, compose 가 쓰는데 없는 이름은 문제로 센다."""
+        setup.add_stack(["blog", "me/blog"])
+        dd = f"{self.d}/root/blog"
+        for o, k in ((deploy, "compose_config"), (deploy, "held_writes")):
+            self.addCleanup(setattr, o, k, getattr(o, k))
+        unset = {}
+        deploy.compose_config = lambda name, st: ({"services": {}, deploy.ENV_RAW: b"PW=a$bc\n", **unset}, None)
+        deploy.held_writes = lambda name, st: []
+
+        def put(fn, text):
+            with open(f"{dd}/{fn}", "w", encoding="utf-8") as f:
+                f.write(text)
+
+        def lines():
+            out, bad = setup.check(["blog"])
+            return [ln.strip() for ln in out.splitlines() if ".env" in ln], bad
+        put("compose.yaml", "services: {}\n")
+        put(".env.example", "# 마스터 키\n# MASTER_KEY=\n# KEY_API=\n")
+        got, base = lines()
+        self.assertEqual(len(got), 1)                       # 켜 둔 이름이 없으면 "확인" 이라고 하지 않는다
+        self.assertRegex(got[0], r"^참고 .*KEY_API, MASTER_KEY")
+        put(".env", "MASTER_KEY=x\nKEY_API=y\n")
+        self.assertEqual(lines(), ([], base))
+        put(".env.example", "DB_PASSWORD=\nPORT=80\nHOST=\n")
+        put(".env", "PORT=\n")
+        unset[deploy.UNSET] = ["DB_PASSWORD", "bc"]
+        got, bad = lines()
+        self.assertEqual(bad, base + 1)
+        self.assertRegex(got[0], r"^문제 .*없는 이름: DB_PASSWORD\. ")
+        self.assertRegex(got[1], r"^참고 .*\$bc .*작은따옴표")
+        self.assertRegex(got[2], r"^참고 .*없는 이름: HOST$")  # 문제로 센 이름은 되풀이하지 않는다
+        self.assertRegex(got[3], r"^참고 .*비어 있는 이름: PORT$")
+        self.assertEqual(len(got), 4)
+        unset.clear()
+        put(".env", "DB_PASSWORD=a\nPORT=1\nHOST=h\n")
+        got, bad = lines()
+        self.assertEqual((len(got), bad), (1, base))
+        self.assertRegex(got[0], r"^확인 ")
+
     def test_env_names_and_suggest(self):
         self.assertEqual(setup.env_names("A=1\n# B=2\nexport C = 3\n D=\nnot a var\n"), {"A", "C", "D"})
+        self.assertEqual(setup.env_off("# 값을 적는다: a=1\n# B=2\n  #C =\n#export D=1\nE=1\n# E=2\n# lower=1\n"), {"B", "C", "D"})
+        self.assertEqual(setup.env_blank("A=\nB=1\nC=''\nD=\"\" # 설명\nE= # 설명\nF=#1\n# G=\nH=\nH=2\nI=2\nI=\n"), {"A", "C", "D", "E", "I"})
         found = ["web: cap_add NET_BIND_SERVICE — 허락하려면 allow.cap_add",
                  "db: 호스트 경로 /srv/x (→ /data) — 허락하려면 allow.binds",
                  "web: 빌드 context 가 배포 폴더 밖 (/x)"]
