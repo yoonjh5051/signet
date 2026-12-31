@@ -460,8 +460,8 @@ def env_blank(text):
     return {k for k, blank in last.items() if blank}
 
 
-def used_ports(project):
-    """이 서버에서 이미 쓰는 포트 번호. project(이 compose 프로젝트)의 컨테이너가 연 것은 뺀다: 다시 만들 때 비워진다."""
+def used_ports(projects):
+    """이 서버에서 이미 쓰는 포트 번호. projects(이 스택의 compose 프로젝트 이름들)의 컨테이너가 연 것은 뺀다: 다시 만들 때 비워진다."""
     used, mine = set(), set()
     for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -473,15 +473,23 @@ def used_ports(project):
     rc, out, _ = c.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}\t{{.Ports}}'], env=PATH_ENV, timeout=20)
     for ln in out.splitlines() if rc == 0 else []:
         who, _, ports = ln.partition("\t")
-        (mine if who == project else used).update(
+        (mine if who in projects else used).update(
             n for a, b in re.findall(r":(\d+)(?:-(\d+))?->", ports) for n in range(int(a), int(b or a) + 1))
     return used - mine
 
 
-def check_policy(name, conf, found, allow):
+def own_projects(name, st, conf):
+    """이 스택의 compose 프로젝트 이름들. compose 파일에 name 이 없으면 폴더 이름이 프로젝트 이름이 된다. 새 커밋은 임시
+    폴더에서 보므로 conf 의 이름은 지금 도는 것과 다르다. 배포할 때 쓴 이름도 넣는다."""
+    from . import deploy
+    folder = re.sub(r"[^a-z0-9_-]", "", os.path.basename((st.get("deploy_dir") or "").rstrip("/")).lower()).lstrip("_-")
+    return {conf.get("name"), deploy.checked_project(name) or folder} - {None, ""}
+
+
+def check_policy(name, st, conf, found, allow):
     """정책에 걸린 것마다 고칠 줄을, 끝에는 고칠 수 없을 때 허용하는 명령을 적는다. 반환: 줄들"""
     from . import policy
-    taken = used_ports(conf.get("name"))
+    taken = used_ports(own_projects(name, st, conf))
     for sv in conf["services"].values():         # 이 compose 가 이미 주소를 정해 연 포트
         for p in (sv.get("ports") or []) if isinstance(sv, dict) else []:
             if isinstance(p, dict) and policy._private_ip(p.get("host_ip")) and str(p.get("published") or "").isdigit():
@@ -708,7 +716,7 @@ def check(argv):
                     found = [f.replace(tmp, dd) for f in found]
                 line(not found, f"compose 정책 ({src})", f"{len(found)}건" if found else "")
                 if found:
-                    out += check_policy(name, conf, found, allow)
+                    out += check_policy(name, st, conf, found, allow)
                 unh = [n for n, sv in conf["services"].items() if isinstance(sv, dict) and not sv.get("healthcheck")]
                 if unh:
                     line(None, "헬스체크", f"compose 에 healthcheck 가 없는 서비스: {', '.join(sorted(unh))} "

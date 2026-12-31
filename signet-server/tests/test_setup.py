@@ -284,12 +284,12 @@ class SetupTest(unittest.TestCase):
 
     def test_check_shows_the_fix_and_the_command(self):
         self.addCleanup(setattr, setup, "used_ports", setup.used_ports)
-        setup.used_ports = lambda project: {8080}
+        setup.used_ports = lambda projects: {8080}
         conf = {"name": "shop", "services": {
             "web": {"ports": [{"target": 80, "published": "8080"}], "volumes": [{"type": "bind", "source": "/srv/y", "target": "/d"}]},
             "etc": {"ports": [{"target": 1, "published": "3001", "host_ip": "127.0.0.1"}]}}}
         allow = policy.read_allow({"allow": {"binds": ["/srv/old"]}})
-        out = setup.check_policy("shop", conf, policy.violations(conf, "/srv/shop", allow), allow)
+        out = setup.check_policy("shop", {}, conf, policy.violations(conf, "/srv/shop", allow), allow)
         self.assertEqual(out[0].strip(), "web: 모든 주소에 여는 포트 8080")
         self.assertIn('"127.0.0.1:3002:80"', out[1])          # 8080 은 다른 것이, 3001 은 이 compose 가 쓴다
         self.assertEqual([ln.strip() for ln in out[-2:]], ["sudo signet allow shop binds /srv/y", "sudo signet allow shop ports 8080"])
@@ -297,9 +297,22 @@ class SetupTest(unittest.TestCase):
     def test_used_ports(self):
         self.addCleanup(setattr, c, "run", c.run)
         c.run = lambda *a, **k: (0, "shop\t0.0.0.0:8080->80/tcp, [::]:8080->80/tcp\nother\t127.0.0.1:7001-7003->1-3/tcp, 9/tcp\n", "")
-        got = setup.used_ports("shop")
+        got = setup.used_ports({"shop"})
         self.assertTrue({7001, 7002, 7003} <= got)
         self.assertNotIn(8080, got)
+
+    def test_own_ports_are_offered_again(self):
+        """새 커밋은 임시 폴더에서 봐서 프로젝트 이름이 다르다. 그래도 이 스택이 지금 쓰는 포트는 비어 있는 것으로 본다."""
+        self.addCleanup(setattr, c, "run", c.run)
+        c.run = lambda *a, **k: (0, "my-app\t127.0.0.1:47001->8080/tcp\nother\t127.0.0.1:47002->1/tcp\n", "")
+        conf = {"name": "zcheck-1-app", "services": {"web": {"ports": [{"target": 8080, "published": "47001", "protocol": "tcp"}]}}}
+        allow = policy.read_allow({})
+        found = policy.violations(conf, "/srv/My-App", allow)
+        text = "\n".join(setup.check_policy("app", {"deploy_dir": "/srv/My-App/"}, conf, found, allow))
+        self.assertIn('"47001:8080" → "127.0.0.1:47001:8080"', text)
+        self.addCleanup(setattr, deploy, "checked_project", deploy.checked_project)
+        deploy.checked_project = lambda name: "other"            # 배포할 때 쓴 이름이 있으면 폴더 이름보다 그것이 맞다
+        self.assertEqual(setup.own_projects("app", {"deploy_dir": "/srv/My-App"}, conf), {"zcheck-1-app", "other"})
 
     def test_allow_command(self):
         """허용 목록을 명령으로 고친다: 스택 파일, projects.toml, 앱에서 추가한 스택."""
