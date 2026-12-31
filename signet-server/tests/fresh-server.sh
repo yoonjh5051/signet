@@ -49,7 +49,8 @@ print("" if d is None else d)' "$1" "$2" 2>/dev/null || true; }
 page() { curl -s --max-time 10 --cacert "$CA" "https://$1/"; }
 
 # ── 개발자의 PC 와 GitHub 를 대신하는 계정 ──
-dev() { sudo -u git -H git -C "/home/git/work/$1" "${@:2}"; }
+as_git() { sudo -u git -H env -u XDG_CONFIG_HOME "$@"; }        # CI 가 준 설정 폴더는 이 계정이 못 읽는다
+dev() { as_git git -C "/home/git/work/$1" "${@:2}"; }
 put() { install -o git -g git -m 644 /dev/stdin "/home/git/work/$1/$2"; }        # 내용은 표준 입력
 push() {        # push <저장소> <제목> [git commit 옵션…]: 커밋해서 올리고 커밋을 TIP 에 둔다
   dev "$1" add -A; dev "$1" commit -q --allow-empty -m "$2" "${@:3}"; send "$1"
@@ -76,9 +77,10 @@ apt-get install -y -qq git rsync openssh-client openssh-server python3 curl util
 systemctl start ssh
 echo "127.0.0.1 git.example.test signet.example.test myapp.example.test imgapp.example.test" >> /etc/hosts
 useradd --create-home --shell /bin/bash git
-sudo -u git -H bash -euc '
+as_git bash -euc '
   mkdir -p ~/.ssh ~/octocat ~/work; chmod 700 ~/.ssh
   ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/git_signing
+  chmod 600 ~/.ssh/git_signing          # CI 의 가상 서버는 새 파일의 권한을 umask 대로 두지 않는다
   git config --global user.name octocat; git config --global user.email octocat@example.test
   git config --global init.defaultBranch main
   git config --global gpg.format ssh
@@ -87,6 +89,8 @@ sudo -u git -H bash -euc '
   for r in myapp imgapp; do
     git init -q --bare ~/octocat/$r.git; git init -q ~/work/$r; git -C ~/work/$r remote add origin ~/octocat/$r.git
   done'
+
+getfacl -p /home /home/git/.ssh /etc 2>/dev/null | grep -E '^# file|default' || true; ls -l /home/git/.ssh
 
 say "3. 서버에 설치"
 cp -a "$SRC" /opt/signet && chown -R root:root /opt/signet
@@ -243,9 +247,9 @@ wait_for imgapp succeeded; shows imgapp.example.test i2
 
 say "명령줄 도구로 등록하고 다룬다 (HTTPS 와 창구를 거쳐)"
 BOB=$(openssl rand -hex 12); printf '%s\n' "$BOB" | signet add-account bob --role deployer >/dev/null
-sudo -u git -H ssh-keygen -q -t ed25519 -N "" -f /home/git/.ssh/id_ed25519
+as_git ssh-keygen -q -t ed25519 -N "" -f /home/git/.ssh/id_ed25519; chmod 600 /home/git/.ssh/id_ed25519
 install -m 644 $CA "$T/ca.crt"
-ctl() { printf '%s\n' "$BOB" | sudo -u git -H env SSL_CERT_FILE="$T/ca.crt" setsid -w python3 "/opt/signet/signet-cli/signetctl.py" "$@" 2>&1; }
+ctl() { printf '%s\n' "$BOB" | as_git SSL_CERT_FILE="$T/ca.crt" setsid -w python3 "/opt/signet/signet-cli/signetctl.py" "$@" 2>&1; }
 ctl enroll https://signet.example.test/ops/v1 --name bob-laptop --user bob
 signet approve-signer bob-laptop
 for ((i = 0; i < 30; i++)); do ctl status > "$T/status.txt" && break; sleep 2; done
