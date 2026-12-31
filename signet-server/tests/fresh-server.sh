@@ -12,6 +12,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 GUIDE="$SRC/docs/ai-setup.md"
 T=$(mktemp -d); chmod 755 "$T"
+cd "$T"                 # 다른 계정으로 부르는 git 이 지금 폴더를 읽지 못하면 멈춘다
 STATE=/var/lib/signet/state
 export DEBIAN_FRONTEND=noninteractive
 
