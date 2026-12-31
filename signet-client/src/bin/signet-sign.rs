@@ -2,7 +2,7 @@
 //!
 //! - `-Y sign …` 은 트레이 앱에 넘긴다. 트레이 앱이 잠금·확인을 처리하고 `ssh-keygen` 으로 서명한다.
 //! - 그 밖의 호출(`find-principals`, `verify` …)은 손대지 않고 `ssh-keygen` 에 그대로 넘긴다.
-//! - `ssh-keygen` 이 암호를 물을 때(`SSH_ASKPASS`)도 이 프로그램이 불린다. 번호표로 트레이 앱에서 받아 답한다.
+//! - `ssh-keygen` 이 암호를 물을 때(`SSH_ASKPASS`)도 이 프로그램이 불린다. 일회용 토큰으로 트레이 앱에서 받아 답한다.
 
 use std::io::Write;
 use std::process::{exit, Command};
@@ -50,7 +50,7 @@ fn main() {
     }
 }
 
-/// `ssh-keygen` 이 암호를 물을 때. 번호표는 한 번만 쓸 수 있다.
+/// `ssh-keygen` 이 암호를 물을 때. 일회용 토큰은 한 번만 쓸 수 있다.
 fn askpass(nonce: String) -> ! {
     match ipc::call(&Request::Askpass { nonce }) {
         Ok(Response::Secret { mut value }) => {
@@ -101,7 +101,7 @@ fn start_tray() {
 }
 
 /// 앱 묶음이면 `open` 으로 띄운다: launchd 가 띄우므로 터미널의 표준 입출력·환경 변수·프로세스 묶음을 물려받지 않는다.
-/// 묶음이 아니거나 자료 폴더를 따로 준 실행(시험용)이면 직접 띄우되 터미널에서 떼어 놓는다.
+/// 묶음이 아니거나 데이터 폴더를 따로 준 실행(테스트용)이면 직접 띄우되 터미널에서 떼어 놓는다.
 #[cfg(target_os = "macos")]
 fn start_tray() {
     use std::os::unix::process::CommandExt;

@@ -1,4 +1,4 @@
-//! 스택 요청 창의 흐름: 로그인, 저장소·브랜치 고르기, 요청, 결과 사건.
+//! 스택 요청 창의 흐름: 로그인, 저장소·브랜치 고르기, 요청, 결과 이벤트.
 
 use signet::api::{self, Event, RemoteStacks, RepoList};
 use signet::settings;
@@ -45,7 +45,7 @@ impl App {
         let repo = stack.and_then(|st| st.repo.clone()).unwrap_or_default();
         // 승인·거부는 서버가 지금 기다리는 커밋 하나에 대한 것이고, 되돌리기는 서버가 준 목록에서만 고른다.
         let pending = stack.and_then(|st| st.approval.as_ref()).filter(|a| a.pending_commit().is_some());
-        // 이력 이어 받기는 서버가 거부한 그 끝 커밋 하나에 대한 것이다.
+        // 이력 이어 받기는 서버가 거부한 그 마지막 커밋 하나에 대한 것이다.
         let blocked = stack.and_then(|st| st.history_blocked.as_ref()).and_then(|h| h.commit.clone()).filter(|c| is_sha(c));
         let commit = if op == AcceptHistory { blocked.unwrap_or_default() } else { pending.and_then(|a| a.commit.clone()).unwrap_or_default() };
         let subject = stack.filter(|st| st.github_tip.as_deref() == Some(commit.as_str())).and_then(|st| st.github_tip_subject.clone());
@@ -352,7 +352,7 @@ impl App {
             (d.name.clone(), None, None)
         };
         // 서명한 승인이 필요한 요청: 승인을 먼저 받는다. 서명이 끝나면 `stack_signed` 가 이 함수를 다시 부른다.
-        // 승인은 고른 것(이름·저장소·브랜치, 치울 것)을 가리키므로, 서명한 뒤에 그것이 바뀌었으면 새로 서명한다.
+        // 승인은 고른 것(이름·저장소·브랜치, 정리할 것)을 가리키므로, 서명한 뒤에 그것이 바뀌었으면 새로 서명한다.
         let sign: Option<(&str, String, &str, &'static str, String)> = match op {
             net::StackOp::AcceptHistory => Some((
                 "history_accept",
@@ -464,7 +464,7 @@ impl App {
         }
         match r {
             net::StackResult::Accepted => {
-                // 접수일 뿐이다. 등록·제외의 결과는 사건으로 확인한다.
+                // 접수일 뿐이다. 등록·제외의 결과는 이벤트로 확인한다.
                 d.sent_at = now_unix();
                 d.phase = if d.op.has_result() { StackPhase::Waiting } else { StackPhase::Requested };
                 self.net.request_refresh();
@@ -476,7 +476,7 @@ impl App {
         self.invalidate(WinKind::Main);
     }
 
-    /// 새로 온 사건 중에 기다리던 스택 요청의 결과가 있는지 본다.
+    /// 새로 온 이벤트 중에 기다리던 스택 요청의 결과가 있는지 본다.
     pub(super) fn stack_result(&mut self, events: &[Event]) {
         let Some(d) = &mut self.stack_dlg else { return };
         if d.phase != StackPhase::Waiting {

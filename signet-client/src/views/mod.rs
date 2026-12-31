@@ -28,20 +28,20 @@ const LIST_W: f32 = 322.0;
 const LIST_W_MAX: f32 = 420.0;
 /// 왼쪽 메뉴를 넓혀도 오른쪽 내용에 남겨 둘 최소 너비.
 const CONTENT_MIN: f32 = 520.0;
-/// 화면의 글에 쓰는 이름.
+/// 화면의 텍스트에 쓰는 이름.
 pub(crate) const OS: &str = if cfg!(windows) { "Windows" } else { "macOS" };
 /// 앱의 아이콘이 있는 곳.
 pub(crate) const TRAY: &str = if cfg!(windows) { "트레이" } else { "메뉴 막대" };
 /// 창 위쪽의 띠. 운영체제의 제목 표시줄 대신 앱이 그린다: 잡고 끌면 창이 움직인다.
-/// 창 단추는 Windows 에서는 오른쪽 끝에 앱이 그리고, macOS 에서는 왼쪽 위에 macOS 의 것이 있다.
+/// 창 버튼은 Windows 에서는 오른쪽 끝에 앱이 그리고, macOS 에서는 왼쪽 위에 macOS 의 것이 있다.
 pub const CAPTION_H: f32 = 32.0;
 const CAPTION_BTN_W: f32 = 46.0;
-/// 왼쪽 메뉴의 내용이 시작하는 자리. macOS 에서는 왼쪽 위의 창 단추 아래에서 시작한다.
+/// 왼쪽 메뉴의 내용이 시작하는 자리. macOS 에서는 왼쪽 위의 창 버튼 아래에서 시작한다.
 pub(crate) const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") { 26.0 } else { 0.0 };
 /// 왼쪽 메뉴에서는 로고가 있는 머리 부분까지 잡고 끌 수 있다.
 pub const SIDEBAR_HEAD_H: f32 = SIDEBAR_TOP + 58.0;
 
-/// 창 단추 (최소화·최대화·닫기). 다른 것을 다 그린 뒤에 불러서 맨 위에 오게 한다.
+/// 창 버튼 (최소화·최대화·닫기). 다른 것을 다 그린 뒤에 불러서 맨 위에 오게 한다.
 pub fn caption_buttons(ui: &mut Ui, zoomed: bool) {
     let x = ui.w - CAPTION_BTN_W * 3.0;
     ui.caption_button(Rect::new(x, 0.0, CAPTION_BTN_W, CAPTION_H), glyph::WIN_MIN, Action::WinMinimize, false);
@@ -98,7 +98,7 @@ pub fn main(ui: &mut Ui, app: &App) {
     }
 }
 
-/// 상세 화면의 항목 하나: 작은 이름표와 값.
+/// 상세 화면의 항목 하나: 작은 제목과 값.
 struct F {
     label: String,
     value: String,
@@ -285,7 +285,7 @@ pub(crate) fn section_title(ui: &mut Ui, x: f32, y: f32, w: f32, s: &str) -> f32
 
 pub(crate) const SET_ROW: f32 = 62.0;
 
-/// 여럿 중 하나를 고르는 단추 묶음. 오른쪽 끝을 `right` 에 맞춘다.
+/// 여럿 중 하나를 고르는 버튼 묶음. 오른쪽 끝을 `right` 에 맞춘다.
 pub(crate) fn segmented(ui: &mut Ui, right: f32, y: f32, seg_w: f32, opts: &[(&str, bool, Action)]) {
     let t = ui.t;
     let n = opts.len() as f32;

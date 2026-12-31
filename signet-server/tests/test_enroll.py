@@ -1,4 +1,4 @@
-"""등록 처리 시험: 임시 폴더에서 실제 파일 형식으로 확인한다."""
+"""등록 처리 테스트: 임시 폴더에서 실제 파일 형식으로 확인한다."""
 import json
 import os
 import subprocess
@@ -73,7 +73,7 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual((len(s), s[0]["principal"]), (1, "pc1"))
 
     def test_site_otp_from_ops_setting(self):
-        """[ops] web_require_otp 로만 OTP 필수를 켠 서버도 root 부품이 OTP 확인을 다시 본다(창구와 같은 값)."""
+        """[ops] web_require_otp 로만 OTP 필수를 켠 서버도 root 프로세스가 OTP 확인을 다시 본다(API 서버와 같은 값)."""
         accounts.save({"boss": {"pw": {}, "role": "admin"}, "dan": {"pw": {}, "role": "deployer"}})
         req = {"account": "dan", "otp": False}
         self.assertEqual(enroll.authorize(req, "redeploy"), "dan")            # 설정이 없으면 OTP 는 선택
@@ -107,12 +107,12 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(oct(os.stat(enroll.PENDING).st_mode & 0o777), "0o600")
         s = json.load(open(f"{c.STATE}/signers.json"))
         self.assertEqual((s["signers"], [p["principal"] for p in s["pending"]]), ([], ["pc1"]))
-        self.assertNotIn(self.req["key"], json.dumps(s))                  # 창구에는 지문만 나간다
+        self.assertNotIn(self.req["key"], json.dumps(s))                  # API 서버에는 지문만 나간다
         enroll.apply(dict(self.req, otp=False, account="alice", token_sha256="c" * 64))    # 같은 키를 다시 보내면 요청이 바뀔 뿐
         self.assertEqual(len(enroll.pending()), 1)
         with self.assertRaises(ValueError):
             enroll.approve("nobody")
-        self.assertIn("허락했습니다", enroll.approve("pc1"))
+        self.assertIn("허용했습니다", enroll.approve("pc1"))
         self.assertIn(self.req["key"], open(enroll.ALLOWED).read())
         self.assertEqual(open(enroll.TOKENS).read(), "c" * 64 + f" pc1 alice {self.fp}\n")
         self.assertEqual(enroll.pending(), [])
@@ -120,7 +120,7 @@ class EnrollTest(unittest.TestCase):
         self.assertIn("alice 계정이 요청했습니다", open(c.EVENTS).readline())
 
     def test_new_keys_always_wait(self):
-        """첫 키 뒤의 새 키는 OTP 를 확인했어도 늘 승인을 기다린다. 예전의 signer_requires = "otp" 는 읽지 않는다."""
+        """첫 키 뒤의 새 키는 OTP 를 확인했어도 항상 승인을 기다린다. 예전의 signer_requires = "otp" 는 읽지 않는다."""
         self.first()
         with open(f"{self.d}/projects.toml", "w") as f:
             f.write('[accounts]\nsigner_requires = "otp"\nweb_requests = true\n')
@@ -151,7 +151,7 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(open(enroll.ALLOWED).read(), "# 머리말\n")
 
     def test_asking_again_does_not_raise_the_alarm_again(self):
-        """승인을 기다리는 키를 다시 요청해도 긴급 사건은 처음 한 번만 난다. 되풀이해서 진짜 경보를 기록에서 밀어내지 못한다."""
+        """승인을 기다리는 키를 다시 요청해도 긴급 이벤트는 처음 한 번만 난다. 반복해서 진짜 경보를 기록에서 밀어내지 못한다."""
         accounts.save({"boss": {"pw": {}, "role": "admin"}, "bob": {"pw": {}, "role": "deployer"}})
         self.addCleanup(setattr, enroll, "NOISE_MAX", enroll.NOISE_MAX)
         enroll.NOISE_MAX = 5
@@ -172,7 +172,7 @@ class EnrollTest(unittest.TestCase):
     def test_declined_key_cannot_come_back_under_another_name(self):
         """거부한 요청에 낸 승인이 살아 있는 동안, 같은 키를 다른 이름이나 계정으로 다시 올리지 못한다.
 
-        창구가 뚫리면 관리자가 서명한 승인(지문에만 서명한다)을 붙들어 두고, 거부를 꾸민 뒤 다른 이름으로 다시 올릴 수 있다.
+        API 서버가 뚫리면 관리자가 서명한 승인(지문에만 서명한다)을 붙들어 두고, 거부를 꾸민 뒤 다른 이름으로 다시 올릴 수 있다.
         """
         accounts.save({"boss": {"pw": {}, "role": "admin"}, "bob": {"pw": {}, "role": "deployer"}, "eve": {"pw": {}, "role": "deployer"}})
         self.first()
@@ -181,7 +181,7 @@ class EnrollTest(unittest.TestCase):
         fp2 = enroll.fingerprint(t2, k2)
         req = dict(self.req, principal="pc2", key_type=t2, key=k2, token_sha256="b" * 64, account="bob")
         enroll.apply(req)
-        held = self.sign("signer_approve", fp2)         # 관리자가 "pc2, bob" 을 보고 서명했지만 창구가 보내지 않았다
+        held = self.sign("signer_approve", fp2)         # 관리자가 "pc2, bob" 을 보고 서명했지만 API 서버가 보내지 않았다
         enroll.reject(fp2, "boss")
         self.assertEqual(os.stat(enroll.DECLINED).st_mode & 0o777, 0o600)
         for bad in ({"principal": "alice"}, {"account": "eve"}):
@@ -211,7 +211,7 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(enroll._declined(), {})
 
     def test_same_name_warns_before_replacing_the_old_device(self):
-        """같은 이름의 기기가 이미 있으면, 새 키의 요청·승인 사건과 승인 결과가 기존 기기의 조회가 끊긴다고 알린다."""
+        """같은 이름의 기기가 이미 있으면, 새 키의 요청·승인 이벤트와 승인 결과가 기존 기기의 조회가 끊긴다고 알린다."""
         open(enroll.TOKENS, "w").write("d" * 64 + " pc1\n")              # 기존 PC
         enroll.apply(dict(self.req, otp=False, account="alice"))
         ev = [json.loads(l) for l in open(c.EVENTS)]
@@ -370,7 +370,7 @@ class EnrollTest(unittest.TestCase):
             self.assertEqual(open(enroll.TOKENS).read(), "")
 
     def test_refused_enrolment_does_not_wait_for_approval(self):
-        """창구가 토큰을 내준 뒤에 거부한 등록: 그 PC 가 승인을 마냥 기다리지 않게 거부한 토큰으로 적는다."""
+        """API 서버가 토큰을 준 뒤에 거부한 등록: 그 PC 가 승인을 마냥 기다리지 않게 거부한 토큰으로 적는다."""
         old = enroll.ENROLL
         self.addCleanup(setattr, enroll, "ENROLL", old)
         enroll.ENROLL = f"{self.d}/enroll"
@@ -382,7 +382,7 @@ class EnrollTest(unittest.TestCase):
         self.assertEqual(list(json.load(open(enroll.waiting_path()))["declined"]), ["e" * 64])
         ev = [json.loads(l) for l in open(c.EVENTS)][-1]
         self.assertEqual((ev["type"], ev["principal"], ev["account"]), ("signer_rejected", "pc1", "boss"))
-        os.makedirs(f"{enroll.ENROLL}/x.json/y")                          # 남으면 systemd 가 이 부품을 끝없이 깨운다
+        os.makedirs(f"{enroll.ENROLL}/x.json/y")                          # 남으면 systemd 가 이 프로세스를 끝없이 깨운다
         enroll.main()
         self.assertEqual(os.listdir(enroll.ENROLL), [])
 
@@ -459,7 +459,7 @@ class StackApprovalTest(unittest.TestCase):
         self.assertEqual(self.run_req("stack_add", name="app2", approval=ap, **body), 1)       # 쓴 승인은 다시 못 쓴다
 
     def test_remove_approval_covers_what_is_cleaned(self):
-        """무엇을 치울지도 서명에 들어간다. 창구가 '그대로 두기'로 받은 승인에 '지우기'를 붙여 보내지 못한다."""
+        """무엇을 정리할지도 서명에 들어간다. API 서버가 '그대로 두기'로 받은 승인에 '지우기'를 붙여 보내지 못한다."""
         self.assertEqual(self.run_req("stack_add", repo="me/app", approval=self.sign("stack_add", "app:me/app:main")), 0)
         self.assertEqual(self.run_req("stack_remove"), 1)
         self.assertEqual(self.run_req("stack_remove", cleanup="all", approval=self.sign("stack_remove", "app:none")), 1)
@@ -522,7 +522,7 @@ class HistoryAcceptTest(unittest.TestCase):
             {"approval": self.sign("history_accept", f"blog:{self.tip}")},  # 다른 스택을 승인한 것
             {"approval": self.sign("history_accept", f"shop:{self.other}")},  # 다른 커밋
             {"approval": self.sign("stack_rollback", f"shop:{self.tip}")},  # 다른 일
-            {"commit": self.other, "approval": self.sign("history_accept", f"shop:{self.other}")},  # 끝 커밋이 아님
+            {"commit": self.other, "approval": self.sign("history_accept", f"shop:{self.other}")},  # 마지막 커밋이 아님
             {"account": "vic", "approval": ok()},                          # viewer 는 못 한다
             {"name": "blog", "approval": self.sign("history_accept", f"blog:{self.tip}")},  # signers 밖의 서명자
         ]
@@ -540,7 +540,7 @@ class HistoryAcceptTest(unittest.TestCase):
         self.assertIsNone(self.hist())
 
     def test_accept_history_checks_before_signature(self):
-        """끝 커밋이 아니면 승인을 확인하기 전에 거절한다(승인을 헛되이 쓰지 않는다)."""
+        """마지막 커밋이 아니면 승인을 확인하기 전에 거절한다(승인을 헛되이 쓰지 않는다)."""
         called = []
         with self.assertRaises(stacks.Rejected):
             stacks.accept_history({"name": "shop", "commit": self.other}, lambda t: called.append(t) or "pc1")

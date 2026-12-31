@@ -46,7 +46,7 @@ pub fn user_sid() -> Option<String> {
 pub fn pipe_name() -> String {
     let sid = user_sid().unwrap_or_else(|| "user".into());
     match std::env::var("SIGNET_HOME") {
-        // 자료 폴더를 따로 준 실행(시험용)은 파이프도 따로 쓴다. 평소에 떠 있는 앱과 섞이지 않게.
+        // 데이터 폴더를 따로 준 실행(테스트용)은 파이프도 따로 쓴다. 평소에 떠 있는 앱과 섞이지 않게.
         Ok(home) if !home.is_empty() => format!(r"\\.\pipe\signet-{sid}-{}", super::profile_tag(&home)),
         _ => format!(r"\\.\pipe\signet-{sid}"),
     }

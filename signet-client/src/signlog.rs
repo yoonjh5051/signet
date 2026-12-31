@@ -18,7 +18,7 @@ use crate::paths;
 pub struct SignArgs {
     pub key: String,
     pub file: String,
-    /// `-n` 의 값. git 은 늘 `git` 이다.
+    /// `-n` 의 값. git 은 항상 `git` 이다.
     pub namespace: String,
     /// `-U`: `-f` 의 파일이 공개 키이고 개인 키는 ssh-agent 에 있다.
     pub agent: bool,
@@ -179,7 +179,7 @@ pub fn append(rec: &SignRecord) {
     }
 }
 
-/// 서명 기록에 남길 줄 수. 낯선 커밋을 알아보는 데는 최근 것만 있으면 된다(서버의 끝 커밋은 최근 것이다).
+/// 서명 기록에 남길 줄 수. 낯선 커밋을 알아보는 데는 최근 것만 있으면 된다(서버의 마지막 커밋은 최근 것이다).
 /// 저장소 경로, 브랜치, 커밋 제목이 남는 기록이라 끝없이 쌓지 않는다.
 const KEEP_RECORDS: usize = 5000;
 
@@ -258,9 +258,9 @@ mod tests {
 
     #[test]
     fn payloads() {
-        let c = describe("tree 0858\nauthor 윤 <a@b> 1797663530 +0900\ncommitter 윤 <a@b> 1797663530 +0900\n\n첫 커밋 — 서명 시험\n\n본문\n".as_bytes());
+        let c = describe("tree 0858\nauthor 윤 <a@b> 1797663530 +0900\ncommitter 윤 <a@b> 1797663530 +0900\n\n첫 커밋 — 서명 테스트\n\n본문\n".as_bytes());
         assert_eq!(c.kind, Kind::Commit);
-        assert_eq!(c.subject, "첫 커밋 — 서명 시험");
+        assert_eq!(c.subject, "첫 커밋 — 서명 테스트");
         assert_eq!(c.author.as_deref(), Some("윤"));
         let t = describe(b"object 1e79\ntype commit\ntag v0\ntagger x <a@b> 1 +0900\n\ntag test\n");
         assert_eq!(t.kind, Kind::Tag);

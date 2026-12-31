@@ -62,7 +62,7 @@ impl App {
                     deps::Health::Missing => add(Tone::Danger, format!("{name}이(가) 설치돼 있지 않아 서명할 수 없습니다. 설정에서 설치하세요."), Some(Action::Nav(View::Settings))),
                     deps::Health::TooOld => add(
                         Tone::Danger,
-                        format!("{name} {}은(는) 너무 낮은 판입니다. {}.{} 이상이 있어야 서명할 수 있습니다.", tool.version.as_deref().unwrap_or(""), min.0, min.1),
+                        format!("{name} {}은(는) 버전이 너무 낮습니다. {}.{} 이상이 있어야 서명할 수 있습니다.", tool.version.as_deref().unwrap_or(""), min.0, min.1),
                         Some(Action::Nav(View::Settings)),
                     ),
                     deps::Health::Ok => {}
@@ -86,7 +86,7 @@ impl App {
             for s in &st.stacks {
                 let open = || Some(Action::OpenStack(s.name.clone()));
                 if s.signature.status == SigStatus::Untrusted {
-                    // 서명은 유효하지만 이 스택에 허락되지 않은 서명자면 서버가 까닭을 적어 준다 (v0.10).
+                    // 서명은 유효하지만 이 스택에 허용되지 않은 서명자면 서버가 이유를 적어 준다 (v0.10).
                     match &s.signature.note {
                         Some(note) => add(Tone::Danger, format!("{}: {note}{}", s.name, s.signature.principal.as_deref().map(|p| format!(" ({p})")).unwrap_or_default()), open()),
                         None => add(Tone::Danger, format!("{}: 마지막 커밋이 허용되지 않은 키로 서명됐습니다.", s.name), open()),

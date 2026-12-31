@@ -208,7 +208,7 @@ fn ask_permission() {
     // 알림 센터는 위임 객체를 붙들지 않는다. 앱이 끝날 때까지 둔다.
     std::mem::forget(delegate);
     let answered = RcBlock::new(|granted: Bool, error: *mut NSError| {
-        // 사용자가 거절한 것(UNErrorCodeNotificationsNotAllowed = 1)은 따른다. 그 밖의 오류만 다른 길로 간다.
+        // 사용자가 거절한 것(UNErrorCodeNotificationsNotAllowed = 1)은 따른다. 그 밖의 오류만 다른 방법으로 알린다.
         let refused = unsafe { error.as_ref() }.is_none_or(|e| e.code() == 1);
         if !granted.as_bool() && !refused {
             PERMISSION.store(UNAVAILABLE, Ordering::SeqCst);
@@ -218,7 +218,7 @@ fn ask_permission() {
     center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &answered);
 }
 
-/// 내용은 스크립트에 끼워 넣지 않고 인자로 넘긴다 (서버가 준 글이 들어 있다).
+/// 내용은 스크립트에 끼워 넣지 않고 인자로 넘긴다 (서버가 준 텍스트가 들어 있다).
 fn notify_by_script(title: &str, text: &str) {
     let (title, text) = (title.to_string(), text.to_string());
     std::thread::spawn(move || {

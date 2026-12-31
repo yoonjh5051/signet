@@ -1,6 +1,6 @@
 /* signet 기본 웹 화면.
  *
- * 서버가 준 글자(커밋 제목, 사건 설명, 배포 로그, 스택 이름)는 저장소에 push 할 수 있는 사람이 정하는 값이다.
+ * 서버가 준 글자(커밋 제목, 이벤트 설명, 배포 로그, 스택 이름)는 저장소에 push 할 수 있는 사람이 정하는 값이다.
  * 그래서 화면에는 전부 글자 그대로(textContent)만 넣는다. 마크업으로 풀어 넣는 길을 쓰지 않는다.
  */
 (function () {
@@ -244,7 +244,7 @@
         h("div", { class: "line2 mono repo", text: (st.host ? st.host + "/" : "") + (st.repo || "") + " @ " + (st.branch || "") })),
       h("td", { "data-label": "상태" }, badge(STATE, st.state === "idle" && st.watch_error ? "unseen" : st.state),       // 새 커밋을 받지 못하면 최신인지 알 수 없다
         st.watch_error ? h("div", { class: "line2 sig bad", text: ago(st.watch_error.since) + "부터 새 커밋을 받지 못함" }) : null, why ? h("div", { class: "line2", text: why }) : null),
-      h("td", { "data-label": "끝 커밋" },
+      h("td", { "data-label": "마지막 커밋" },
         h("div", null, h("span", { class: "mono", text: sha(st.github_tip) }), " ", sigEl),
         h("div", { class: "line2 subject", title: st.github_tip_subject || "", text: st.github_tip_subject || "" })),
       h("td", { "data-label": "CI", class: "nowrap" }, ciText ? h("span", { class: ci.state === "failed" ? "sig bad" : "", text: ciText }) : h("span", { class: "muted", text: "–" })),
@@ -294,7 +294,7 @@
       h("h2", { text: "스택" })
     ];
     out.push(stacks.length ? h("div", { class: "panel" }, h("table", { class: "stack" },
-      h("thead", null, h("tr", null, [["스택", "c-name"], ["상태", "c-state"], ["끝 커밋", ""], ["CI", "c-ci"], ["배포본", "c-dep"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
+      h("thead", null, h("tr", null, [["스택", "c-name"], ["상태", "c-state"], ["마지막 커밋", ""], ["CI", "c-ci"], ["배포본", "c-dep"]].map(function (t) { return h("th", { class: t[1], text: t[0] }); }))),
       h("tbody", null, stacks.map(stackRow)))) :
       h("div", { class: "panel" }, h("div", { class: "empty" }, h("b", { text: "스택 없음" }), "sudo signet add-stack 으로 추가")));
 

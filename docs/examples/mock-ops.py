@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""가짜 창구: 이 폴더의 응답 예시로 웹 화면을 띄워 본다. 화면 사진을 다시 찍거나 화면을 고칠 때 쓴다.
+"""가짜 API 서버: 이 폴더의 응답 예시로 웹 화면을 띄워 본다. 스크린샷을 다시 찍거나 화면을 고칠 때 쓴다.
 
     python docs/examples/mock-ops.py            # http://127.0.0.1:8787/ops/ui/
     python docs/examples/mock-ops.py --port 9000 --role admin
 
 진짜 서버가 아니다. 이 PC 안(127.0.0.1)에서만 듣고, 로그인은 아무 값이나 통과하며, 아무것도 바꾸지 않는다.
-웹 화면의 파일은 signet-server/web 의 것을 그대로 내보내고, 진짜 창구와 같은 보안 헤더(CSP)를 붙인다.
+웹 화면의 파일은 signet-server/web 의 것을 그대로 내보내고, 진짜 API 서버와 같은 보안 헤더(CSP)를 붙인다.
 그래서 CSP 에 걸리는 코드를 넣으면 여기서도 똑같이 걸린다.
 
 예시의 시각은 고정된 날짜다. 기본으로는 status.json 의 generated_at 이 지금이 되도록 모든 시각을 같은
 만큼 옮겨서 "2시간 전" 같은 표시가 찍을 때마다 같게 나온다(--no-shift 로 끈다).
 
-화면 사진은 헤드리스 브라우저로 찍는다. 화면이 새 사건을 기다리는 요청을 계속 걸어 두므로 --hold 0 으로
+스크린샷은 헤드리스 브라우저로 찍는다. 화면이 새 이벤트를 기다리는 요청을 계속 걸어 두므로 --hold 0 으로
 띄워야 브라우저가 "다 그렸다"고 본다:
 
     python docs/examples/mock-ops.py --hold 0 --role admin
@@ -119,7 +119,7 @@ class H(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         if path == "/web/me":
             me = load("web-me.json")
-            # 진짜 창구처럼 admin 은 OTP 가 늘 필요하다(예시는 OTP 로 로그인한 세션이라 잠기지 않는다)
+            # 진짜 API 서버처럼 admin 은 OTP 가 항상 필요하다(예시는 OTP 로 로그인한 세션이라 잠기지 않는다)
             me.update({"role": OPT["role"], "otp_required": OPT["role"] == "admin" or me["otp_required"]})
             return self.send(200, me)
         if path == "/status":
@@ -134,7 +134,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, example("repos.json"))
         if path == "/events":
             ev = example("events.json")
-            if "since" in q:        # 이어 받기: 새 사건은 없다. 진짜 창구처럼 기다렸다가 빈 답을 준다
+            if "since" in q:        # 이어 받기: 새 이벤트는 없다. 진짜 API 서버처럼 기다렸다가 빈 답을 준다
                 try:
                     wait = max(0, min(OPT["hold"], int(q.get("wait", ["0"])[0])))
                 except ValueError:
@@ -152,7 +152,7 @@ class H(BaseHTTPRequestHandler):
             pass
         if u.path in (API + "/web/login", API + "/web/logout"):
             return self.send(200, {})
-        return self.send(404, {"error": "not_found"})       # 웹 화면은 보기만 한다. 다른 요청은 진짜 창구도 받지 않는다
+        return self.send(404, {"error": "not_found"})       # 웹 화면은 보기만 한다. 다른 요청은 진짜 API 서버도 받지 않는다
 
 
 def main():
@@ -161,7 +161,7 @@ def main():
     ap.add_argument("--status", default="status.json", help="개요에 쓸 예시. /status 응답 전체가 든 파일이어야 한다")
     ap.add_argument("--role", choices=sorted(ROLES), default="deployer", help="로그인한 계정의 역할")
     ap.add_argument("--hold", type=int, default=25,
-                    help="새 사건을 기다리는 요청을 붙잡아 두는 초(기본 25). 헤드리스 브라우저로 사진을 찍을 때는 0")
+                    help="새 이벤트를 기다리는 요청을 잡아 두는 초(기본 25). 헤드리스 브라우저로 사진을 찍을 때는 0")
     ap.add_argument("--no-shift", action="store_true", help="예시의 시각을 지금에 맞춰 옮기지 않는다")
     a = ap.parse_args()
     if os.path.basename(a.status) != a.status or not os.path.isfile(os.path.join(HERE, a.status)):

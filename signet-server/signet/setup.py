@@ -1,18 +1,21 @@
 """서버 준비와 스택 관리: 설치 뒤에 손으로 하던 일을 명령으로 묶는다. 관리 명령(admin)이 부른다(root).
 
     signet init [--proxy host|container|none] [--proxy-ip <주소>] [--listen <주소:포트>] [--domain <이름>]
-        서버를 한 번 준비한다. 배포 전용 계정(signet-deploy)을 만들고, 창구가 듣는 주소와 믿을 프록시,
+        서버를 한 번 준비한다. 배포 전용 계정(signet-deploy)을 만들고, API 서버가 듣는 주소와 믿을 프록시,
         systemd 의 허용 주소를 맞춰 적고, 프록시에 붙여 넣을 설정을 보여 준다. 프록시는 건드리지 않는다.
     signet add-stack <이름> <소유자/저장소> [--branch main] [--dir <폴더>] [--url <주소>] [--ci <워크플로>] [--enforce]
-                     [--host <호스트[:SSH 포트]>]
+                     [--host <호스트[:SSH 포트]>] [--proxy-network <네트워크>]
         스택을 더한다. 배포 키, 배포 폴더(전용 계정 소유), 빈 .env, /etc/signet/stacks.d/<이름>.toml 을 만든다.
         --host 는 저장소가 GitHub 밖(Gitea, Forgejo, GitLab 등)에 있을 때 적는다. --ci 와 같이 쓸 수 없다.
+        --proxy-network 는 프록시가 docker 컨테이너일 때, 함께 쓸 네트워크를 그 스택에 허용한다.
     signet remove-stack <이름> [--down | --purge]
         스택을 설정에서 뺀다(감시·배포를 멈춘다). 폴더와 컨테이너는 그대로다.
     signet check <이름>
-        배포하지 않고 미리 본다: 설정·권한·서명·compose 정책·.env 에 빠진 변수. 정책에 걸리면 적을 허락 목록을 보여 준다.
+        배포하지 않고 미리 본다: 설정·권한·서명·compose 정책·.env 에 빠진 변수. 정책에 걸리면 고칠 줄과 허용하는 명령을 보여 준다.
+    signet allow <이름> [<항목> <값>…] [--remove]
+        compose 정책에서 그 스택에 허용할 것을 더하거나 뺀다. 항목을 적지 않으면 지금 허용한 것을 보여 준다.
     signet doctor
-        서버의 상태를 한 번에 점검한다(유닛, 창구 주소, 배포 키, GitHub 토큰, docker, 계정, 스택별 권한).
+        서버의 상태를 한 번에 점검한다(유닛, API 서버 주소, 배포 키, GitHub 토큰, docker, 계정, 스택별 권한).
 
 프록시 설정·방화벽·GitHub 은 건드리지 않는다. 무엇을 해야 하는지만 보여 준다.
 """
@@ -22,6 +25,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -35,7 +39,7 @@ DROPIN = "/etc/systemd/system/signet-ops.service.d/local.conf"
 UNITS = ("signet-watch.timer", "signet-verify.path", "signet-deploy.timer", "signet-collect.timer",
          "signet-enroll.path", "signet-repos.path", "signet-ops.service", "signet-notify.timer")
 ENV_NAME = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
-ENV_OFF = re.compile(r"^\s*#+\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=")          # 견본에서 # 으로 꺼 둔 이름(설명 글과 섞이지 않게 대문자만)
+ENV_OFF = re.compile(r"^\s*#+\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=")          # 예시에서 # 으로 꺼 둔 이름(설명 텍스트와 섞이지 않게 대문자만)
 ENV_BLANK = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:''|\"\")?(?:\s+#.*|\s*)$")
 PATH_ENV = {"PATH": c.GIT_ENV["PATH"]}
 
@@ -58,7 +62,7 @@ def value_end(lines, i):
 
 
 def set_key(text, table, key, literal):
-    """TOML 글에서 [table] 의 key 를 literal 로 바꾼다(없으면 표 머리글 바로 아래에 넣는다, 표가 없으면 끝에 더한다).
+    """TOML 글에서 [table] 의 key 를 literal 로 바꾼다(없으면 표 헤더 바로 아래에 넣는다, 표가 없으면 끝에 더한다).
 
     주석과 나머지 줄은 그대로 둔다. 여러 줄에 걸친 값은 통째로 바꾼다(그 안의 주석은 사라진다).
     """
@@ -78,11 +82,8 @@ def set_key(text, table, key, literal):
     return "\n".join(lines)
 
 
-def write_config(text):
-    tomllib.loads(text)                                    # 깨진 설정은 쓰지 않는다
-    path = f"{c.ETC}/projects.toml"
-    if os.path.exists(path):
-        shutil.copy2(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+def write_text(path, text):
+    """설정 파일을 통째로 바꿔 쓴다. 감시(signet 계정)가 읽어야 하므로 644 다."""
     tmp = path + ".new"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
@@ -90,8 +91,16 @@ def write_config(text):
     os.replace(tmp, path)
 
 
+def write_config(text):
+    tomllib.loads(text)                                    # 깨진 설정은 쓰지 않는다
+    path = f"{c.ETC}/projects.toml"
+    if os.path.exists(path):
+        shutil.copy2(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+    write_text(path, text)
+
+
 def tq(s):
-    return json.dumps(s, ensure_ascii=False)               # TOML 의 기본 문자열은 JSON 문자열과 같은 꼴이다
+    return json.dumps(s, ensure_ascii=False)               # TOML 의 기본 문자열은 JSON 문자열과 같은 형식이다
 
 
 # ── init ─────────────────────────────────────────────────────────
@@ -190,7 +199,7 @@ def init(argv):
         if not a.proxy_ip and tty:
             a.proxy_ip = input("프록시 컨테이너의 고정 주소(예: 172.20.0.5): ").strip()
         try:
-            ipaddress.IPv4Address(a.proxy_ip or "")        # 창구는 IPv4 로만 듣는다
+            ipaddress.IPv4Address(a.proxy_ip or "")        # API 서버는 IPv4 로만 듣는다
         except ValueError:
             raise Fail("--proxy-ip 에 프록시 컨테이너의 고정 IPv4 주소를 적어 주세요. 주소가 재시작마다 바뀌면 "
                        "compose 의 networks.<이름>.ipv4_address 로 고정합니다.") from None
@@ -202,7 +211,7 @@ def init(argv):
     else:
         a.listen = a.listen or "127.0.0.1:3300"
     if not valid_listen(a.listen):
-        raise Fail("--listen 은 <IPv4 주소>:<포트> 꼴입니다(예: 127.0.0.1:3300). 창구는 IPv6 로 듣지 않습니다.")
+        raise Fail("--listen 은 <IPv4 주소>:<포트> 형식입니다(예: 127.0.0.1:3300). API 서버는 IPv6 로 듣지 않습니다.")
 
     if ensure_user():
         out.append(f"배포 전용 계정 {DEPLOY_USER} 을 만들었습니다(로그인할 수 없음).")
@@ -216,9 +225,9 @@ def init(argv):
         text = set_key(text, "ops", "trusted_proxies", json.dumps(proxies))
     if tomllib.loads(text) != tomllib.loads(old):
         write_config(text)
-        out.append(f"창구 주소 {a.listen}" + (f", 믿을 프록시 {a.proxy_ip}" if proxies else "") + f" 를 {path} 에 적었습니다.")
+        out.append(f"API 서버 주소 {a.listen}" + (f", 믿을 프록시 {a.proxy_ip}" if proxies else "") + f" 를 {path} 에 적었습니다.")
 
-    if a.proxy == "container":                             # 창구는 기본으로 이 서버 안에서 오는 요청만 받는다
+    if a.proxy == "container":                             # API 서버는 기본으로 이 서버 안에서 오는 요청만 받는다
         want = f"IPAddressAllow={a.proxy_ip}"
         try:
             with open(DROPIN, encoding="utf-8") as f:
@@ -231,7 +240,7 @@ def init(argv):
             with open(DROPIN, "w", encoding="utf-8") as f:
                 f.write("\n".join(["[Service]", want, *keep]) + "\n")
             c.run(["systemctl", "daemon-reload"], env=PATH_ENV, timeout=60)
-            out.append(f"창구가 {a.proxy_ip} 에서 오는 요청만 받도록 했습니다 ({DROPIN}).")
+            out.append(f"API 서버가 {a.proxy_ip} 에서 오는 요청만 받도록 했습니다 ({DROPIN}).")
         if shutil.which("ufw"):
             host, port = a.listen.rsplit(":", 1)
             out.append(f"방화벽(ufw)을 쓰면 이 규칙이 필요합니다:\n"
@@ -280,15 +289,16 @@ def add_stack(argv):
     ap.add_argument("--url")
     ap.add_argument("--ci")
     ap.add_argument("--host")
+    ap.add_argument("--proxy-network")
     ap.add_argument("--enforce", action="store_true")
     a = ap.parse_args(argv)
     if not stacks.NAME_RE.match(a.name):
         raise Fail("스택 이름은 영문 소문자·숫자·하이픈 32자 이내입니다.")
     if not stacks.REPO_RE.match(a.repo) or a.repo.endswith(".git") or ".." in a.repo:
-        raise Fail("저장소는 <소유자>/<저장소> 꼴입니다.")
+        raise Fail("저장소는 <소유자>/<저장소> 형식입니다.")
     if not stacks.BRANCH_RE.match(a.branch) or ".." in a.branch:
         raise Fail("브랜치 이름이 올바르지 않습니다.")
-    if a.url and not collect.URL_RE.match(a.url):        # 수집 부품이 이 꼴만 앱과 웹 화면에 내보낸다
+    if a.url and not collect.URL_RE.match(a.url):        # 수집 프로세스가 이 형식만 앱과 웹 화면에 내보낸다
         raise Fail("--url 은 https:// 로 시작하는 주소입니다.")
     if a.ci and not re.match(r"^[A-Za-z0-9._-]{1,100}\Z", a.ci):
         raise Fail("--ci 는 워크플로 파일 이름입니다(예: ci.yml).")
@@ -298,6 +308,8 @@ def add_stack(argv):
         raise Fail("--host 는 저장소가 있는 호스트 이름입니다(예: git.example.com, SSH 포트가 다르면 git.example.com:2222).")
     if a.host and a.ci:
         raise Fail("--ci 는 GitHub 저장소에서만 됩니다. --host 와 같이 쓸 수 없습니다.")
+    if a.proxy_network is not None:
+        allow_value("networks", a.proxy_network)
     cfg = c.load_config(include_removed=True)
     rs = cfg.get("remote_stacks") or {}
     dd = (a.dir or f"{(rs.get('deploy_root') or '/srv').rstrip('/')}/{a.name}").rstrip("/")
@@ -340,7 +352,7 @@ def add_stack(argv):
     except stacks.Rejected as e:
         raise Fail(str(e)) from None
 
-    body = [f"# {a.name}: signet add-stack 으로 만듦 ({c.now()[:10]}). 스택의 항목을 머리글 없이 적는다.",
+    body = [f"# {a.name}: signet add-stack 으로 만듦 ({c.now()[:10]}). 스택의 항목을 헤더 없이 적는다.",
             f"repo = {tq(a.repo)}", f"branch = {tq(a.branch)}", f"deploy_dir = {tq(dd)}",
             'template = "compose"          # 정해진 절차: 빌드 → 올리기 → 헬스체크 대기',
             f'mode = "{"enforce" if a.enforce else "observe"}"' + ("" if a.enforce else
@@ -352,17 +364,20 @@ def add_stack(argv):
         body.append(f"url = {tq(a.url)}")
     if a.ci:
         body.append(f"ci_workflow = {tq(a.ci)}")
-    body += ["# require_signed = \"all\"      # 끝 커밋만이 아니라 모든 커밋에 서명을 요구한다",
-             "# accept_merges = false       # GitHub 병합 단추로 만든 병합 커밋을 받지 않는다(기본은 다시 계산해 같으면 받는다)",
+    body += ["# require_signed = \"all\"      # 마지막 커밋만이 아니라 모든 커밋에 서명을 요구한다",
+             "# accept_merges = false       # GitHub 병합 버튼으로 만든 병합 커밋을 받지 않는다(기본은 다시 계산해 같으면 받는다)",
              "# approval = \"merges\"         # GitHub 병합으로 받은 배포만 승인을 기다린다(\"required\" 면 모든 배포)",
              "# rollback = true             # 배포가 실패하면 컨테이너도 이전 이미지로 되돌린다", "",
-             "# compose 정책 검사에서 허락할 것.  sudo signet check " + a.name + "  이 필요한 값을 보여 준다.",
-             "# [allow]", '# binds = ["/srv/' + a.name + '-data"]', ""]
+             "# compose 정책 검사에서 허용한 것.  sudo signet allow " + a.name + " <항목> <값>  으로 더한다."]
+    body += ["[allow]", f"networks = [{tq(a.proxy_network)}]", ""] if a.proxy_network else \
+            ["# [allow]", '# binds = ["/srv/' + a.name + '-data"]', ""]
+    if a.proxy_network and c.run(["docker", "network", "inspect", a.proxy_network], env=PATH_ENV, timeout=20)[0] != 0:
+        notes.append(f"docker 네트워크 {a.proxy_network} 를 찾지 못했습니다. 이름을 확인하세요:  docker network ls")
     os.makedirs(c.STACKS_D, mode=0o755, exist_ok=True)
     path = f"{c.STACKS_D}/{a.name}.toml"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        os.chmod(path, 0o644)             # umask 와 상관없이. 감시 부품이 읽지 못하면 모든 스택의 감시가 멈춘다
+        os.chmod(path, 0o644)             # umask 와 상관없이. 감시 프로세스가 읽지 못하면 모든 스택의 감시가 멈춘다
         f.write("\n".join(body))
     stacks.clear_removed(a.name)          # 새 파일을 만든 뒤에 지운다. 앱에서 제외한 스택이면 위에서 실패하고 제외는 그대로다
     try:
@@ -386,7 +401,7 @@ def add_stack(argv):
                     f"   ssh-keygen -lf {c.ETC}/watch/known_hosts")
     if not a.enforce:
         steps.append(f'5. 배포를 맡기려면 {path} 의 mode 를 "enforce" 로 바꿉니다.')
-    return (f"스택 {a.name} 을 더했습니다.\n  설정  {path}\n  폴더  {dd} (주인 {user})\n\n남은 일\n" + "\n".join(steps)
+    return (f"스택 {a.name} 을 더했습니다.\n  설정  {path}\n  폴더  {dd} (소유자 {user})\n\n남은 일\n" + "\n".join(steps)
             + ("\n\n" + "\n".join(notes) if notes else ""))
 
 
@@ -402,14 +417,14 @@ def remove_stack(argv):
     st = cfg["stacks"].get(name)
     path = f"{c.STACKS_D}/{name}.toml"
     if not st or st.get("removed"):
-        # 이미 뺀 스택: 정리만 마저 한다(앱에서 제외했는데 정리가 실패했을 때 등)
+        # 이미 뺀 스택: 정리만 이어서 한다(앱에서 제외했는데 정리가 실패했을 때 등)
         if not st and os.path.exists(path + ".off"):
             with open(path + ".off", "rb") as f:
                 st = tomllib.load(f)
         if not st or cleanup == "none":
-            raise Fail(f"없는 스택: {name}" if not st else f"{name} 은 이미 뺀 스택입니다. 마저 정리하려면 --down 이나 --purge 를 붙입니다.")
+            raise Fail(f"없는 스택: {name}" if not st else f"{name} 은 이미 뺀 스택입니다. 마무리하려면 --down 이나 --purge 를 붙입니다.")
         stacks.request_cleanup(name, st, cleanup, "서버 명령")
-        return f"스택 {name} 의 정리를 맡겼습니다. {stacks.cleanup_words(cleanup)}\n배포 부품이 다음 주기(30초 안)에 하고, 결과는 사건으로 남습니다."
+        return f"스택 {name} 의 정리를 맡겼습니다. {stacks.cleanup_words(cleanup)}\n배포 프로세스가 다음 주기(30초 안)에 하고, 결과는 이벤트로 남습니다."
     if os.path.exists(path):
         os.replace(path, path + ".off")
         how = f"{path}.off 로 옮겼습니다(되살리려면 이름을 되돌립니다)."
@@ -424,7 +439,7 @@ def remove_stack(argv):
            f"서버에서 자동 배포에서 뺐습니다. {stacks.cleanup_words(cleanup)}",
            stack=name, repo=st["repo"], ip="local", cleanup=cleanup)
     tail = (f"폴더 {st.get('deploy_dir')} 와 컨테이너는 그대로입니다." if cleanup == "none"
-            else f"{stacks.cleanup_words(cleanup)} 배포 부품이 다음 주기(30초 안)에 하고, 결과는 사건으로 남습니다.")
+            else f"{stacks.cleanup_words(cleanup)} 배포 프로세스가 다음 주기(30초 안)에 하고, 결과는 이벤트로 남습니다.")
     return f"스택 {name} 을 뺐습니다. {how}\n{tail}"
 
 
@@ -435,7 +450,7 @@ def env_names(text):
 
 
 def env_off(text):
-    """견본에서 # 으로 꺼 둔 이름. 켜 둔 줄도 있으면 뺀다."""
+    """예시에서 # 으로 꺼 둔 이름. 켜 둔 줄도 있으면 뺀다."""
     return {m.group(1) for ln in text.split("\n") for m in [ENV_OFF.match(ln)] if m} - env_names(text)
 
 
@@ -445,12 +460,135 @@ def env_blank(text):
     return {k for k, blank in last.items() if blank}
 
 
-def toml_allow(need):
-    return "\n".join(["[allow]"] + [f"{k} = {json.dumps(v)}" for k, v in need.items()])
+def used_ports(project):
+    """이 서버에서 이미 쓰는 포트 번호. project(이 compose 프로젝트)의 컨테이너가 연 것은 뺀다: 다시 만들 때 비워진다."""
+    used, mine = set(), set()
+    for fn in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(fn, encoding="ascii") as f:
+                rows = [ln.split() for ln in f.read().splitlines()[1:]]
+        except OSError:
+            continue
+        used |= {int(r[1].rsplit(":", 1)[1], 16) for r in rows if len(r) > 3 and r[3] == "0A"}      # 0A: 접속을 기다리는 소켓
+    rc, out, _ = c.run(["docker", "ps", "--format", '{{.Label "com.docker.compose.project"}}\t{{.Ports}}'], env=PATH_ENV, timeout=20)
+    for ln in out.splitlines() if rc == 0 else []:
+        who, _, ports = ln.partition("\t")
+        (mine if who == project else used).update(
+            n for a, b in re.findall(r":(\d+)(?:-(\d+))?->", ports) for n in range(int(a), int(b or a) + 1))
+    return used - mine
+
+
+def check_policy(name, conf, found, allow):
+    """정책에 걸린 것마다 고칠 줄을, 끝에는 고칠 수 없을 때 허용하는 명령을 적는다. 반환: 줄들"""
+    from . import policy
+    taken = used_ports(conf.get("name"))
+    for sv in conf["services"].values():         # 이 compose 가 이미 주소를 정해 연 포트
+        for p in (sv.get("ports") or []) if isinstance(sv, dict) else []:
+            if isinstance(p, dict) and policy._private_ip(p.get("host_ip")) and str(p.get("published") or "").isdigit():
+                taken.add(int(p["published"]))
+    out = []
+    for f in found:
+        out.append("        " + (f.split(" — ")[0] if "허용하려면 allow." in f else f))
+        out += ["          " + ln for ln in policy.advice(f, conf, taken)]
+    need = {k: [v for v in vals if v not in allow[k]] for k, vals in policy.suggest(found, allow).items()}
+    if any(need.values()):
+        out.append("      compose 파일을 고칠 수 없을 때만 서버에서 허용합니다")
+        out += [f"        sudo signet allow {name} {k} " + " ".join(shlex.quote(v) for v in vals) for k, vals in need.items() if vals]
+    return out
+
+
+# ── allow ────────────────────────────────────────────────────────
+
+ALLOW_HELP = {
+    "binds": "배포 폴더 밖의 경로(그 아래 포함)", "ports": '모든 주소에 여는 포트("*" 는 전부)', "networks": "외부 네트워크의 이름",
+    "gpus": "GPU 를 쓸 서비스", "cap_add": "더할 권한", "devices": "호스트의 장치", "security_opt": "보안 옵션",
+    "host": "호스트의 네트워크·pid 등을 쓸 서비스", "privileged": "호스트의 모든 권한을 줄 서비스"}
+ALLOW_FORM = {
+    "binds": r"/[^\0\n]*", "devices": r"/dev/[^\0\n]+", "ports": r"\*|[1-9][0-9]{0,4}", "networks": r"[A-Za-z0-9][A-Za-z0-9_.-]*",
+    "cap_add": r"[A-Za-z_]+", "security_opt": r"[^\s\0]+", "gpus": r"[A-Za-z0-9._-]+", "host": r"[A-Za-z0-9._-]+",
+    "privileged": r"[A-Za-z0-9._-]+"}
+
+
+def allow_value(key, v):
+    if not re.fullmatch(ALLOW_FORM[key], v) or (key in ("binds", "devices") and ".." in v.split("/")) or (key == "ports" and v != "*" and int(v) > 65535):
+        raise Fail(f"{key} 에 쓸 수 없는 값: {v}  ({ALLOW_HELP[key]})")
+
+
+def allow_cmd(argv):
+    """스택의 허용 목록을 고친다. 스택이 적힌 파일에 쓰고, 앱에서 추가한 스택은 stacks.d/<이름>.allow 에 따로 쓴다."""
+    from . import policy
+    drop, args = "--remove" in argv, [a for a in argv if a != "--remove"]
+    if not args or len(args) == 2 or (drop and len(args) < 3) or any(a.startswith("--") for a in args):
+        raise Fail("사용법: signet allow <이름> [<항목> <값>…] [--remove]\n"
+                   + "\n".join(f"  {k:<13} {ALLOW_HELP[k]}" for k in ALLOW_HELP)
+                   + "\n항목을 적지 않으면 지금 허용한 것을 보여 줍니다.")
+    name = args[0]
+    st = c.load_config()["stacks"].get(name)
+    if not st:
+        raise Fail(f"없는 스택: {name}")
+    if len(args) == 1:
+        have = {k: v for k, v in policy.read_allow(st).items() if v}
+        return "\n".join(f"{k}: {', '.join(v)}" for k, v in have.items()) or f"{name} 에 허용한 것이 없습니다."
+    key, vals = args[1], args[2:]
+    if key not in ALLOW_HELP:
+        raise Fail(f"모르는 항목: {key}  (쓸 수 있는 것: {', '.join(ALLOW_HELP)})")
+    if not drop:
+        for v in vals:
+            allow_value(key, v)
+    table = "allow"
+    if st.get("managed"):
+        path = c.app_allow_path(name)
+    elif os.path.exists(f"{c.STACKS_D}/{name}.toml"):
+        path = f"{c.STACKS_D}/{name}.toml"
+    else:
+        path, table = f"{c.ETC}/projects.toml", f"stacks.{name}.allow"
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = f.read()
+    except FileNotFoundError:
+        old = None
+    if old is None or (st.get("managed") and not isinstance(st.get("allow"), dict)):      # 없거나, 전에 다른 저장소에 허용한 것
+        text = f"# signet allow 로 만듦. 앱에서 추가한 스택 {name} 에 허용한 것\nrepo = {tq(st['repo'])}\n"
+    else:
+        text = old
+    now = (st.get("allow") or {}).get(key) or []
+    if not isinstance(now, list):
+        raise Fail(f"{path} 의 allow.{key} 가 목록이 아닙니다. 파일을 직접 고쳐 주세요.")
+    new = [x for x in now if str(x) not in vals] if drop else now + [v for v in dict.fromkeys(vals) if v not in map(str, now)]
+    if new == now:
+        return f"{name} 의 {key} 는 바뀐 것이 없습니다."
+    want = tomllib.loads(text)
+    at = want
+    for part in table.split("."):
+        at = at.setdefault(part, {})
+    at[key] = new
+    text = set_key(text, table, key, "[" + ", ".join(tq(x) if isinstance(x, str) else str(x) for x in new) + "]")
+    try:
+        same = tomllib.loads(text) == want
+    except tomllib.TOMLDecodeError:
+        same = False
+    if not same:                                 # allow = {…} 처럼 한 줄로 적은 표 등, 줄 단위로 고칠 수 없는 모양
+        raise Fail(f"{path} 를 자동으로 고치지 못했습니다. [{table}] 의 {key} 를 직접 고쳐 주세요.")
+    if table == "allow":
+        write_text(path, text)
+    else:
+        write_config(text)
+    try:
+        c.load_config()
+    except Exception as e:
+        c.discard(path) if old is None else write_text(path, old)
+        raise Fail(f"설정을 읽지 못해 되돌렸습니다: {e}") from None
+    left = [v for v in vals if drop and v not in map(str, now)]
+    wide = {"privileged": "이 서비스는 서버의 모든 권한을 갖습니다.", "host": "이 서비스는 서버의 네트워크나 프로세스에 직접 접근합니다."}.get(key)
+    if key == "binds" and any(v == "/" or v.startswith(("/etc", "/root", "/var/run", "/run", "/var/lib/docker")) for v in vals):
+        wide = "이 경로를 쓰는 컨테이너는 서버 전체를 다룰 수 있습니다."
+    return (f"{name} 의 {key}: {', '.join(map(str, new)) or '없음'}\n  설정  {path}"
+            + (f"\n  주의  {wide}" if wide and not drop else "") + (f"\n  목록에 없던 값: {', '.join(left)}" if left else "")
+            + f"\n확인은  sudo signet check {name}  ·  실패한 커밋은 앱의 \"재배포…\"로 다시 시도합니다.")
 
 
 def check(argv):
-    """반환: (글, 문제 수)"""
+    """반환: (텍스트, 문제 수)"""
     from . import deploy, policy, project
     from . import verify as v
     if len(argv) != 1:
@@ -483,7 +621,7 @@ def check(argv):
     if st.get("signers") is not None:
         known = _signer_names()
         gone = [x for x in st["signers"] if x not in known]
-        line(not gone, "허락된 서명자", ", ".join(st["signers"]) + (f"  (허용 키 목록에 없는 이름: {', '.join(gone)})" if gone else ""))
+        line(not gone, "허용된 서명자", ", ".join(st["signers"]) + (f"  (허용 키 목록에 없는 이름: {', '.join(gone)})" if gone else ""))
     if v.accepts_merges(st):
         ver = v._git_version()
         line(True if ver >= v.MERGE_TREE_GIT else None, "GitHub 병합 받기", "켜짐" if ver >= v.MERGE_TREE_GIT
@@ -503,23 +641,23 @@ def check(argv):
              + (f"  (승인할 수 없는 계정: {', '.join(cannot)} · deployer 이상이어야 함)" if cannot else ""))
     sig_ok = False
     if not tip:
-        line(None, "끝 커밋", "아직 받은 커밋이 없습니다(배포 키를 GitHub 에 등록했는지, 감시가 도는지 확인)")
+        line(None, "마지막 커밋", "아직 받은 커밋이 없습니다(배포 키를 GitHub 에 등록했는지, 감시가 도는지 확인)")
     else:
         sig = v.stack_signature(repo_dir, tip, st, old)
         sig_ok = sig["status"] == "valid"
         what = f"유효 ({sig['principal']})" if sig_ok else v.reject_reason(sig)
         if sig_ok and sig.get("via") == "merge":
             what += f", GitHub 병합 {((sig.get('merge') or {}).get('head') or '')[:7]}을 다시 계산해 확인"
-        line(sig_ok, f"끝 커밋 {tip[:7]} 의 서명", what)
+        line(sig_ok, f"마지막 커밋 {tip[:7]} 의 서명", what)
         if old and old != tip:
             rc, _, _ = v.git(repo_dir, "merge-base", "--is-ancestor", old, tip)
             line(rc == 0, "이력", "" if rc == 0 else f"배포본({old[:7]})의 후속 커밋이 아님")
         elif not old and not first:
             line(False, "이력", "지금 배포본을 알 수 없고 폴더가 비어 있지 않음 · 서버에서 --force 로 한 번 배포해야 함")
         elif old == tip:
-            line(None, "이력", "끝 커밋이 이미 배포돼 있습니다")
+            line(None, "이력", "마지막 커밋이 이미 배포돼 있습니다")
 
-    # compose: 서명이 유효한 끝 커밋이 있으면 그것을, 아니면 지금 배포 폴더를 본다
+    # compose: 서명이 유효한 마지막 커밋이 있으면 그것을, 아니면 지금 배포 폴더를 본다
     dd = (st.get("deploy_dir") or "").rstrip("/")
     tmp = None
     look, src = dd, "지금 배포 폴더"
@@ -544,13 +682,13 @@ def check(argv):
                     shutil.copy2(f"{dd}/{fn}", f"{tmp}/{fn}")
                 elif fn == ".env" and os.path.islink(f"{dd}/{fn}"):      # 배포에서 막힌다. 링크째 두어 여기서도 걸리게 한다
                     os.symlink(os.readlink(f"{dd}/{fn}"), f"{tmp}/{fn}")
-            look, src = tmp, f"끝 커밋 {tip[:7]}"
+            look, src = tmp, f"마지막 커밋 {tip[:7]}"
     try:
         if look and not any(os.path.exists(f"{look}/{fn}") for fn in project.COMPOSE_FILES) and not deploy.named_files(look):
             line(None if look == dd and not tip else False, "compose 파일", f"{src} 에 없음")
         elif look:
             seen = dict(st, deploy_dir=look)
-            if tmp:                     # 배포 폴더의 절대 경로는 배포할 때 안쪽이다. 임시 폴더를 보는 지금만 바깥으로 보인다
+            if tmp:                     # 배포 폴더의 절대 경로는 배포할 때 안쪽이다. 임시 폴더를 보는 지금만 외부로 보인다
                 seen["allow"] = {**policy.read_allow(st), "binds": [*policy.read_allow(st)["binds"], dd]}
             conf, err = deploy.compose_config(name, seen)
             if conf is None:
@@ -563,19 +701,14 @@ def check(argv):
                 allow = policy.read_allow(st)
                 held = deploy.held_writes(name, st)
                 if held is None:
-                    line(False, "지금 있는 컨테이너", "docker 가 답하지 않아 무엇을 물고 있는지 보지 못했습니다")
+                    line(False, "지금 있는 컨테이너", "docker 가 답하지 않아 무엇을 마운트했는지 보지 못했습니다")
                 held = [(who, look + src[len(dd):] if (src + "/").startswith(dd + "/") else src) for who, src in held or ()]
                 found = policy.violations(conf, look, allow, held)
                 if tmp:                                    # 임시 폴더의 경로를 배포 폴더의 것으로 바꿔 보여 준다
                     found = [f.replace(tmp, dd) for f in found]
                 line(not found, f"compose 정책 ({src})", f"{len(found)}건" if found else "")
-                out += [f"        {f}" for f in found]
-                need = policy.suggest(found, allow)
-                if found and need:
-                    where = (f"{c.STACKS_D}/{name}.toml 의 끝" if os.path.exists(f"{c.STACKS_D}/{name}.toml")
-                             else f"{c.ETC}/projects.toml 의 [stacks.{name}.allow]")
-                    block = toml_allow(need) if "stacks.d" in where else toml_allow(need).replace("[allow]", f"[stacks.{name}.allow]")
-                    out.append(f"      허락하려면 {where} 에:\n" + "\n".join("        " + ln for ln in block.split("\n")))
+                if found:
+                    out += check_policy(name, conf, found, allow)
                 unh = [n for n, sv in conf["services"].items() if isinstance(sv, dict) and not sv.get("healthcheck")]
                 if unh:
                     line(None, "헬스체크", f"compose 에 healthcheck 가 없는 서비스: {', '.join(sorted(unh))} "
@@ -634,7 +767,7 @@ class _Quiet:
 # ── doctor ───────────────────────────────────────────────────────
 
 def doctor(argv):
-    """반환: (글, 문제 수)"""
+    """반환: (텍스트, 문제 수)"""
     from . import deploy
     out, bad = [], 0
 
@@ -680,12 +813,12 @@ def doctor(argv):
         pass
     local = host.startswith("127.") or host == "::1"
     if local:
-        line(True, "창구", f"{listen} (이 서버 안에서만)")
+        line(True, "API 서버", f"{listen} (이 서버 안에서만)")
     else:
-        line(bool(allow), "창구", f"{listen}" + ("" if allow else f" 에서 듣지만 허용 주소가 없어 요청이 버려집니다 ({DROPIN} 에 IPAddressAllow)"))
+        line(bool(allow), "API 서버", f"{listen}" + ("" if allow else f" 에서 듣지만 허용 주소가 없어 요청이 버려집니다 ({DROPIN} 에 IPAddressAllow)"))
         wide = [x for x in allow if "/" in x and not x.endswith(("/32", "/128"))]
         if wide:
-            line(None, "창구 허용 주소", f"대역 전체가 열려 있습니다({', '.join(wide)}). 프록시 주소 하나로 좁히는 것이 안전합니다")
+            line(None, "API 서버 허용 주소", f"대역 전체가 열려 있습니다({', '.join(wide)}). 프록시 주소 하나로 좁히는 것이 안전합니다")
         if not proxies:
             line(False, "믿을 프록시", "[ops] trusted_proxies 가 비어 있어 모든 요청이 프록시 주소 하나로 세어집니다")
         else:
@@ -762,7 +895,7 @@ def doctor(argv):
     pend = (c.read_json(f"{c.ETC}/pending_signers.json", {}) or {})
     pend = pend.get("pending") if isinstance(pend, dict) and isinstance(pend.get("pending"), list) else []
     line(n > 0 or None, "서명 키", f"{n}개" + (f", 승인 대기 {len(pend)}개 (signet list-signers)" if pend else "")
-         + ("" if n else " — 허락한 키가 없어 어떤 커밋도 배포되지 않습니다"))
+         + ("" if n else " — 허용한 키가 없어 어떤 커밋도 배포되지 않습니다"))
 
     seen = set()
     for name, st in cfg["stacks"].items():
@@ -784,7 +917,7 @@ def doctor(argv):
                 probs.append(err)
         s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
         sig = (s.get("signature") or {}).get("status")
-        note = f"{mode}" + (f", 끝 커밋 서명 {sig}" if sig else ", 받은 커밋 없음")
+        note = f"{mode}" + (f", 마지막 커밋 서명 {sig}" if sig else ", 받은 커밋 없음")
         line(not probs, f"스택 {name}", "; ".join(probs) if probs else note)
     out.append("문제 없음" if not bad else f"문제 {bad}건  ·  스택 하나를 자세히 보려면  sudo signet check <이름>")
     return "\n".join(out), bad
@@ -825,7 +958,7 @@ def resume_stack(argv):
     if len(argv) != 1:
         raise Fail("사용법: signet resume-stack <이름>")
     stacks.resume({"name": argv[0]}, by="서버 명령")
-    return f"{argv[0]} 의 배포를 다시 켰습니다. 다음 주기에 끝 커밋을 판정합니다."
+    return f"{argv[0]} 의 배포를 다시 켰습니다. 다음 주기에 마지막 커밋을 판정합니다."
 
 
 def list_approvals(argv):
@@ -875,7 +1008,7 @@ def rollback_stack(argv):
         raise Fail(f"되돌릴 수 있는 배포본이 아님: {argv[1]}  (목록: signet rollback-stack {argv[0]})")
     stacks.rollback({"name": argv[0], "commit": hit[0]}, by="서버 명령")
     return (f"{argv[0]} 를 {hit[0][:7]} 로 되돌립니다(다음 주기, 서명을 다시 확인). 되돌린 뒤 일시정지됩니다. "
-            f"끝 커밋으로 돌아가려면: sudo signet resume-stack {argv[0]}")
+            f"마지막 커밋으로 돌아가려면: sudo signet resume-stack {argv[0]}")
 
 
 def notify_test(argv):
@@ -883,7 +1016,7 @@ def notify_test(argv):
     return notify.test()
 
 
-COMMANDS = {"init": init, "add-stack": add_stack, "remove-stack": remove_stack, "check": check, "doctor": doctor,
+COMMANDS = {"init": init, "add-stack": add_stack, "remove-stack": remove_stack, "check": check, "doctor": doctor, "allow": allow_cmd,
             "pause-stack": pause_stack, "resume-stack": resume_stack, "notify-test": notify_test,
             "list-approvals": list_approvals, "approve-deploy": approve_deploy, "reject-deploy": reject_deploy,
             "rollback-stack": rollback_stack}

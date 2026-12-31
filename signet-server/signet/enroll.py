@@ -1,7 +1,7 @@
-"""등록: 창구가 계정을 확인하고 넘긴 요청(서명 키 등록, 스택 추가·제외)을 처리한다. root.
+"""등록: API 서버가 계정을 확인하고 넘긴 요청(서명 키 등록, 스택 추가·제외)을 처리한다. root.
 
 요청 파일은 인터넷에 열린 프로세스가 쓴 것이라 신뢰하지 않는다 — 모든 값을
-다시 검사하고, 지문은 ssh-keygen 으로 직접 계산한다. 창구가 뚫리면 공격자가
+다시 검사하고, 지문은 ssh-keygen 으로 직접 계산한다. API 서버가 뚫리면 공격자가
 자기 키를 등록할 수 있다는 점은 남는다(그래서 등록마다 경보를 낸다).
 """
 import json
@@ -23,7 +23,7 @@ ENROLL = f"{c.VAR}/enroll"
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}\Z")
 ALLOWED = f"{c.ETC}/allowed_signers"
 TOKENS = f"{c.ETC}/ops-tokens"
-PENDING = f"{c.ETC}/pending_signers.json"     # 받았지만 아직 허락하지 않은 키(root 600)
+PENDING = f"{c.ETC}/pending_signers.json"     # 받았지만 아직 허용하지 않은 키(root 600)
 REVOKED = f"{c.ETC}/revoked_signers"          # 폐기한 키. 검증이 이 키의 서명을 거부한다
 MAX_SIGNERS = 8
 MAX_PENDING = 8
@@ -34,7 +34,7 @@ HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
 
 
-REQUEST_MAX = 65536         # 요청 파일의 한도. 창구가 받는 본문(serve.BODY_MAX)에 계정·주소 등을 더해도 들어가야 한다
+REQUEST_MAX = 65536         # 요청 파일의 한도. API 서버가 받는 본문(serve.BODY_MAX)에 계정·주소 등을 더해도 들어가야 한다
 
 
 def read_request(path):
@@ -113,8 +113,8 @@ def _declined():
 def _note_declined(gone):
     """버린 요청의 키를, 그 요청에 낸 승인이 살아 있을 수 있는 동안 적어 둔다.
 
-    승인은 지문에만 서명한다. 창구가 뚫리면 관리자가 서명한 승인을 붙들어 두고, 거부를 꾸민 뒤(서명이 필요 없다)
-    같은 키를 다른 이름이나 계정으로 다시 올려 그 승인을 쓸 수 있다. 관리자가 보지 않은 이름이 허락된다.
+    승인은 지문에만 서명한다. API 서버가 뚫리면 관리자가 서명한 승인을 붙들어 두고, 거부를 꾸민 뒤(서명이 필요 없다)
+    같은 키를 다른 이름이나 계정으로 다시 올려 그 승인을 쓸 수 있다. 관리자가 보지 않은 이름이 허용된다.
     """
     cur = _declined()
     for p in gone:
@@ -146,7 +146,7 @@ def token_devices():
 def _set_token(name, tok, account=None, fp=None):
     """조회 토큰: 같은 기기 이름의 예전 것은 바꾼다. tok 가 None 이면 지우기만 한다.
 
-    셋째 칸은 등록한 계정이다. 창구가 그 계정에 보이는 저장소만 내보내는 데 쓴다(없으면 전부 보인다).
+    셋째 칸은 등록한 계정이다. API 서버가 그 계정에 보이는 저장소만 내보내는 데 쓴다(없으면 전부 보인다).
     넷째 칸은 그 토큰을 받은 키의 지문이다. 이름이 같은 키가 둘일 때 어느 키를 빼면 토큰도 없앨지 정한다.
     """
     tl = [l for l in _lines(TOKENS) if not (len(l.split()) >= 2 and l.split()[1] == name)]
@@ -186,7 +186,7 @@ def waiting_path():
 
 
 def note_declined(items):
-    """거부했거나 버린 요청의 조회 토큰(해시)을 적어 둔다. 그 PC 가 조회하면 창구가 거부됐다고 답한다. 30일, 64건까지."""
+    """거부했거나 버린 요청의 조회 토큰(해시)을 적어 둔다. 그 PC 가 조회하면 API 서버가 거부됐다고 답한다. 30일, 64건까지."""
     old = (c.read_json(waiting_path(), {}) or {}).get("declined") or {}
     cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30 * 86400))
     keep = {k: v for k, v in old.items() if isinstance(v, str) and v >= cut}
@@ -198,10 +198,10 @@ def note_declined(items):
 
 
 def publish(declined=()):
-    """창구가 내보내는 목록을 다시 쓴다(지문만. 대기 중인 키도 같이 보인다).
+    """API 서버가 내보내는 목록을 다시 쓴다(지문만. 대기 중인 키도 같이 보인다).
 
-    대기 중이거나 거부된 요청의 조회 토큰 해시는 따로 적는다(창구만 읽고 내보내지 않는다).
-    그 토큰으로 조회하면 창구가 401 의 error 로 signer_pending·signer_declined 를 알려 준다.
+    대기 중이거나 거부된 요청의 조회 토큰 해시는 따로 적는다(API 서버만 읽고 내보내지 않는다).
+    그 토큰으로 조회하면 API 서버가 401 의 error 로 signer_pending·signer_declined 를 알려 준다.
     """
     dec = note_declined(declined)
     wait = [p["token_sha256"] for p in pending() if isinstance(p.get("token_sha256"), str)]
@@ -219,9 +219,9 @@ def publish(declined=()):
 def apply(req):
     """서명 키 등록 요청.
 
-    - 이 서버의 첫 키(허용된 키도 폐기한 키도 없고, admin 계정이 보낸 것)만 바로 허락한다.
-    - 그 밖의 새 키는 늘 대기 목록에 둔다. 이미 허용된 키로 서명한 승인(앱) 또는
-      서버의 `signet approve-signer <이름>` 으로 허락해야 그 키로 서명한 커밋이 배포된다.
+    - 이 서버의 첫 키(허용된 키도 폐기한 키도 없고, admin 계정이 보낸 것)만 바로 허용한다.
+    - 그 밖의 새 키는 항상 대기 목록에 둔다. 이미 허용된 키로 서명한 승인(앱) 또는
+      서버의 `signet approve-signer <이름>` 으로 허용해야 그 키로 서명한 커밋이 배포된다.
     - 이미 허용된 키로 조회 토큰을 다시 받으려면 그 키로 서명한 token_renew 승인이 있어야 하고,
       이름도 그 키가 허용된 이름이어야 한다(공개 키는 비밀이 아니므로 키를 가졌다는 증명을 받는다).
     """
@@ -263,7 +263,7 @@ def apply(req):
              and accts.role_of(accts.load().get(who) or {"role": "viewer"}) == "admin")
     if first:
         why = None
-    # 같은 이름의 기기가 이미 있으면, 이 키가 허락될 때 그 기기의 조회 토큰이 새것으로 바뀐다
+    # 같은 이름의 기기가 이미 있으면, 이 키가 허용될 때 그 기기의 조회 토큰이 새것으로 바뀐다
     dup = name in token_devices()
     if why is None:
         _allow(name, ktype, key)
@@ -275,7 +275,7 @@ def apply(req):
                account=who, replaced=dup or None)
         return
     # 기다리는 키의 이름이나 계정을 바꾸는 요청은 받지 않는다. 승인은 지문에 하므로, 관리자가 이름을 보고 승인하는 사이에
-    # 다른 이름(어느 스택의 허용 서명자 등)으로 바뀌면 보지 않은 것을 허락하게 된다. 남의 요청의 토큰을 밀어내지도 못한다.
+    # 다른 이름(어느 스택의 허용 서명자 등)으로 바뀌면 보지 않은 것을 허용하게 된다. 남의 요청의 토큰을 밀어내지도 못한다.
     if any(p.get("key") == key and (p.get("principal"), p.get("account")) != (name, who) for p in pending()):
         raise ValueError(f"이 키는 다른 이름이나 계정으로 이미 승인을 기다리고 있습니다. 그 요청을 거부한 뒤 다시 등록해 주세요. 지문은 {fp}입니다.")
     # 방금 버린 요청도 같다. 그 요청에 낸 승인이 아직 쓰이지 않은 채 남아 있을 수 있다(_note_declined)
@@ -284,8 +284,8 @@ def apply(req):
         raise ValueError(f"이 키는 방금 다른 이름이나 계정으로 요청했다가 거부됐습니다. {max(1, round((was[2] - time.time()) / 60))}분 뒤에 "
                          f"다시 등록하거나 같은 이름으로 등록해 주세요. 지문은 {fp}입니다.")
     if any(p.get("key") == key for p in pending()):
-        # 이미 기다리는 요청을 같은 이름과 계정으로 다시 보낸 것. 창구가 새로 내준 조회 토큰으로만 바꾼다.
-        # 긴급 사건을 다시 내지 않는다. 같은 요청을 되풀이해 진짜 경보를 기록과 알림에서 밀어낼 수 있었다.
+        # 이미 기다리는 요청을 같은 이름과 계정으로 다시 보낸 것. API 서버가 새로 발급한 조회 토큰으로만 바꾼다.
+        # 긴급 이벤트를 다시 내지 않는다. 같은 요청을 반복해 진짜 경보를 기록과 알림에서 밀어낼 수 있었다.
         _save_pending([dict(p, token_sha256=tok, ip=ip) if p.get("key") == key else p for p in pending()])
         publish()
         if noisy("pending", "같은 서명 키를 다시 등록하는 요청이"):
@@ -329,7 +329,7 @@ def reject(fp, by, account=None):
 
 
 def approve(who, by="서버 명령", signed=None, account=None):
-    """대기 중인 키를 허락한다. who: 이름 또는 지문. by: 누가(서버 명령, 또는 승인한 계정). account: 그 계정의 이름."""
+    """대기 중인 키를 허용한다. who: 이름 또는 지문. by: 누가(서버 명령, 또는 승인한 계정). account: 그 계정의 이름."""
     items = pending()
     hit = [p for p in items if _match(p.get("principal"), p.get("fingerprint"), who)]
     if not hit:
@@ -353,7 +353,7 @@ def approve(who, by="서버 명령", signed=None, account=None):
            f"{c.actor(by)} 승인했습니다. " + (f"{signed} 키로 서명한 승인입니다. " if signed else "")
            + f"지문은 {fp}입니다." + (DUP_DONE if dup else ""), principal=p["principal"], fingerprint=fp,
            replaced=dup or None, signed_by=signed, account=account)
-    return (f"{p['principal']} ({fp}) 키를 허락했습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
+    return (f"{p['principal']} ({fp}) 키를 허용했습니다. 이제 이 키로 서명한 커밋이 배포됩니다."
             + (f"\n같은 이름({p['principal']})의 기존 기기는 조회 토큰이 바뀌어 다시 등록해야 합니다." if dup else ""))
 
 
@@ -400,7 +400,7 @@ def remove_signer(who, by="서버 명령", account=None, name=None):
         rewrite(REVOKED, rev, 0o644)          # 먼저 폐기 목록에 올리고, 그다음 허용 목록에서 뺀다
         rewrite(ALLOWED, keep, 0o644)
         for k, fp in gone:
-            # 그 키로 받은 조회 토큰도 뺀다. 어느 키의 것인지 적혀 있지 않으면 마지막에 허락한 키의 것으로 본다
+            # 그 키로 받은 조회 토큰도 뺀다. 어느 키의 것인지 적혀 있지 않으면 마지막에 허용한 키의 것으로 본다
             if set(same[k[0]]) == {fp} or (token_key(k[0]) or same[k[0]][-1]) == fp:
                 _set_token(k[0], None)
             c.emit("signer_removed", "critical", f"서명 키 폐기: {k[0]}",
@@ -449,15 +449,15 @@ NOISE_WINDOW, NOISE_MAX = 600, 30
 
 
 def noisy(kind="", what="거부하거나 실패한 요청이"):
-    """거부·로그인 실패 사건을 낼 수 있는가(kind 마다 10분에 30건까지). 넘으면 세기만 하고, 그 창에 한 번 긴급 사건을 낸다.
+    """거부·로그인 실패 이벤트를 낼 수 있는가(kind 마다 10분에 30건까지). 넘으면 세기만 하고, 그 창에 한 번 긴급 이벤트를 낸다.
 
-    창구가 뚫리면 요청 파일을 얼마든지 내려놓을 수 있다. 그 하나하나가 사건이 되면 사건 기록이 넘쳐
+    API 서버가 뚫리면 요청 파일을 얼마든지 내려놓을 수 있다. 그 하나하나가 이벤트가 되면 이벤트 기록이 넘쳐
     키 등록 같은 경보가 알림으로 나가기 전에 밀려난다. OTP 실패("otp")는 따로 센다. 로그인 실패를 잔뜩 내서
     비밀번호가 샌 것을 알리는 경보를 묻지 못하게 하려는 것이다. 기다리는 키를 다시 등록하는 요청("pending")도
-    따로 센다. 받아들이는 요청이지만 되풀이하면 똑같이 기록이 넘친다.
+    따로 센다. 받아들이는 요청이지만 반복하면 똑같이 기록이 넘친다.
     """
     now = time.time()
-    noise = f"{c.STATE}/.enroll-noise{'-' + kind if kind else ''}.json"          # 부를 때 정한다(시험이 c.STATE 를 옮긴다)
+    noise = f"{c.STATE}/.enroll-noise{'-' + kind if kind else ''}.json"          # 부를 때 정한다(테스트가 c.STATE 를 옮긴다)
     st = c.read_json(noise, {}) or {}
     if not isinstance(st, dict) or not isinstance(st.get("start"), (int, float)) or now - st["start"] >= NOISE_WINDOW:
         st = {"start": now, "n": 0, "told": False}
@@ -466,14 +466,14 @@ def noisy(kind="", what="거부하거나 실패한 요청이"):
     if not ok and not st.get("told"):
         st["told"] = True
         c.emit("requests_flood", "critical", "거부한 요청이 쏟아짐",
-               f"10분 동안 {what} {NOISE_MAX}건을 넘었습니다. 창구가 뚫렸을 수 있습니다. "
-               "이 창이 끝날 때까지 나머지는 사건으로 남기지 않습니다.")
+               f"10분 동안 {what} {NOISE_MAX}건을 넘었습니다. API 서버가 뚫렸을 수 있습니다. "
+               "이 창이 끝날 때까지 나머지는 이벤트로 남기지 않습니다.")
     c.write_json(noise, st, 0o600)
     return ok
 
 
 def auth_report(req):
-    """창구가 알린 로그인 실패. 값은 표시에만 쓴다."""
+    """API 서버가 알린 로그인 실패. 값은 표시에만 쓴다."""
     kind = req.get("kind")
     who = req.get("account") if isinstance(req.get("account"), str) and accts.NAME_RE.match(req["account"]) else None
     ip = req.get("ip") if isinstance(req.get("ip"), str) and IP_RE.match(req["ip"]) else "?"
@@ -489,9 +489,9 @@ def auth_report(req):
 
 
 def authorize(req, what):
-    """요청한 계정이 지금도 있고 그 일을 할 역할인지 다시 본다. 창구가 한 번 확인했더라도 여기서 직접 읽는다.
+    """요청한 계정이 지금도 있고 그 일을 할 역할인지 다시 본다. API 서버가 한 번 확인했더라도 여기서 직접 읽는다.
 
-    계정 이름이 없는 요청은 받지 않는다(창구는 늘 실어 보낸다). 반환: 계정 이름
+    계정 이름이 없는 요청은 받지 않는다(API 서버는 항상 실어 보낸다). 반환: 계정 이름
     """
     who = req.get("account")
     if not (isinstance(who, str) and accts.NAME_RE.match(who)):
@@ -502,7 +502,7 @@ def authorize(req, what):
     role = accts.role_of(rec)
     if not accts.can(role, what):
         raise ValueError(f"{who} 계정({role})에는 권한이 없습니다. {accts.NEEDS[what]} 이상이어야 합니다.")
-    # admin 계정과 OTP 필수인 서버: 창구가 OTP 를 확인한 세션의 요청만 받는다(창구가 뚫려도 OTP 없이 일하지 못하게)
+    # admin 계정과 OTP 필수인 서버: API 서버가 OTP 를 확인한 세션의 요청만 받는다(API 서버가 뚫려도 OTP 없이 일하지 못하게)
     if req.get("otp") is not True:
         if accts.otp_due(role, False):
             raise ValueError(f"{who} 계정이 OTP를 확인하지 않은 요청입니다. 관리 계정은 OTP가 필수입니다.")
@@ -527,8 +527,8 @@ def approval_text(server, action, target, nonce, expires):
 def check_approval(req, action, target, only_key=None):
     """믿는 범위를 넓히는 요청에 붙은 승인 서명을 확인한다. 통과하면 서명한 키의 이름을 돌려준다.
 
-    창구는 계정과 세션을 확인하지만, 창구가 뚫리면 그 확인도 꾸며낼 수 있다. 이 서명은 PC 에만 있는
-    서명 키로 만든 것이라 창구가 만들어 낼 수 없다. 허용된(폐기하지 않은) 키의 서명이어야 하고,
+    API 서버는 계정과 세션을 확인하지만, API 서버가 뚫리면 그 확인도 꾸며낼 수 있다. 이 서명은 PC 에만 있는
+    서명 키로 만든 것이라 API 서버가 만들어 낼 수 없다. 허용된(폐기하지 않은) 키의 서명이어야 하고,
     이 서버, 이 일, 이 대상을 가리켜야 하며, 한 번만 쓸 수 있다.
     only_key=(종류, 키) 면 바로 그 키의 서명이어야 한다(키를 가졌다는 증명).
     """
@@ -579,15 +579,15 @@ def check_approval(req, action, target, only_key=None):
     return who
 
 
-PROOF_DIR = "/run/signet-ops"                  # 창구가 현재 비밀번호의 쪽지를 두는 곳(메모리의 폴더, serve.leave_proof)
+PROOF_DIR = "/run/signet-ops"                  # API 서버가 현재 비밀번호를 담은 임시 파일을 두는 곳(메모리의 폴더, serve.leave_proof)
 PROOF_RE = re.compile(r"^proof-[0-9a-f]{32}\Z")
 
 
 def check_self(req, rec):
     """자기 비밀번호·OTP 를 바꾸는 요청: 현재 비밀번호를 여기서 직접 맞춰 본다.
 
-    계정 이름은 창구가 적어 넘긴 값이다. 이름이 같다는 것만 보면, 창구가 뚫렸을 때 관리자의 것을 "자기 것"이라며
-    서명한 승인 없이 바꿀 수 있다. 창구는 해시만 읽을 수 있고 비밀번호는 모른다.
+    계정 이름은 API 서버가 적어 넘긴 값이다. 이름이 같다는 것만 보면, API 서버가 뚫렸을 때 관리자의 것을 "자기 것"이라며
+    서명한 승인 없이 바꿀 수 있다. API 서버는 해시만 읽을 수 있고 비밀번호는 모른다.
     """
     pid = req.get("proof")
     if not (isinstance(pid, str) and PROOF_RE.match(pid)):
@@ -604,7 +604,7 @@ def check_self(req, rec):
 
 
 def reset_target(op, name, pw):
-    """account_reset 승인의 대상. passwd 는 새 비밀번호 해시의 앞 16자까지 묶는다(창구가 바꿔 넣지 못하게)."""
+    """account_reset 승인의 대상. passwd 는 새 비밀번호 해시의 앞 16자까지 묶는다(API 서버가 바꿔 넣지 못하게)."""
     if op == "passwd":
         h = pw.get("hash") if isinstance(pw, dict) and isinstance(pw.get("hash"), str) else ""
         return f"passwd:{name}:{h[:16]}"
@@ -658,7 +658,7 @@ def add_signer(name, pubkey):
 
 
 def in_scope(req):
-    """그 계정에 보이는 저장소의 스택인가(admin 은 전부). 창구가 봤더라도 여기서 다시 본다."""
+    """그 계정에 보이는 저장소의 스택인가(admin 은 전부). API 서버가 봤더라도 여기서 다시 본다."""
     st = c.load_config()["stacks"].get(req.get("name")) if isinstance(req.get("name"), str) else None
     rec = accts.load().get(req.get("account")) if isinstance(req.get("account"), str) else None
     # 없는 계정은 범위가 정해지지 않은 계정(전부 보임)과 다르다. 앞에서 authorize 가 막지만 여기서도 받지 않는다
@@ -670,7 +670,7 @@ def manage(req):
     """앱의 관리 요청. 요청한 계정이 지금도 admin 인지 여기서 다시 본다(자기 비밀번호·OTP 만 예외).
 
     계정을 지우거나 역할을 내려 admin 이 하나도 남지 않게 되는 요청은 받지 않는다.
-    원격 관리를 꺼 둔 서버에서는 창구가 내려놓았더라도 반영하지 않는다(창구가 뚫려도 꺼 둔 것은 꺼진 채다).
+    원격 관리를 꺼 둔 서버에서는 API 서버가 내려놓았더라도 반영하지 않는다(API 서버가 뚫려도 꺼 둔 것은 꺼진 채다).
     믿는 범위를 넓히는 세 가지(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기)는 서명한 승인을 확인한다.
     """
     op, name = req.get("op"), req.get("name")
@@ -695,7 +695,7 @@ def manage(req):
     if op == "set_otp":
         if name != who:
             raise ValueError("OTP는 자기 계정에만 켤 수 있습니다.")
-        # 창구가 코드를 확인했더라도 여기서 다시 맞춰 본다
+        # API 서버가 코드를 확인했더라도 여기서 다시 맞춰 본다
         return admin.set_otp(name, code=req.get("code") if isinstance(req.get("code"), str) else "",
                              secret=req.get("secret") if isinstance(req.get("secret"), str) else "x", by=by)
     if op == "clear_otp" and name == who:
@@ -731,10 +731,10 @@ def manage(req):
     if op == "setting":
         key, val = req.get("key"), req.get("value")
         if key == "signer_approval" and val is True:
-            return "설정 변경 없음"            # 새 키는 늘 서명 승인을 받는다(0.13). 끌 수 없다
+            return "설정 변경 없음"            # 새 키는 항상 서명 승인을 받는다(0.13). 끌 수 없다
         if key != "require_otp" or not isinstance(val, bool):
             raise ValueError("처리할 수 없는 요청입니다." if key != "signer_approval" else
-                             "새 서명 키는 늘 서명한 승인으로 넣습니다. 이 설정은 끌 수 없습니다.")
+                             "새 서명 키는 항상 서명한 승인으로 넣습니다. 이 설정은 끌 수 없습니다.")
         if val is False:                       # 느슨하게 바꾸는 일은 서명한 승인이 있어야 한다
             check_approval(req, "setting_off", key)
         cur = accts.site_settings(c.ETC)
@@ -754,7 +754,7 @@ def manage(req):
         return approve(fp, by=by, signed=signed, account=who)
     if op == "repos":
         if accts.role_of(acc.get(name)) == "admin" and req.get("repos") is not None:
-            raise ValueError("admin 계정은 늘 전체 저장소를 봅니다.")
+            raise ValueError("admin 계정은 항상 전체 저장소를 봅니다.")
         return admin.set_repos(name, req.get("repos"), by=by)
     if op == "signer_remove":
         if not (isinstance(name, str) and c.SIGNER_NAME_RE.match(name)):
@@ -810,7 +810,7 @@ def main():
         try:
             stacks.forget_gone()
         except Exception as e:
-            print(f"지운 스택의 정의를 치우지 못함: {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"지운 스택의 정의를 정리하지 못함: {type(e).__name__}: {e}", file=sys.stderr)
         for fn in sorted(os.listdir(ENROLL)) if os.path.isdir(ENROLL) else []:
             if not fn.endswith(".json") or fn.startswith("."):
                 continue
@@ -853,7 +853,7 @@ def main():
                 elif action == "manage":
                     manage(req)
                 elif action == "repos_refresh":
-                    # 로그인한 앱이 저장소 목록을 새로 달라고 한 것. 조회는 네트워크가 있는 부품이 한다.
+                    # 로그인한 앱이 저장소 목록을 새로 달라고 한 것. 조회는 네트워크가 있는 프로세스가 한다.
                     fd = os.open(f"{c.STATE}/.repos-refresh", os.O_WRONLY | os.O_CREAT, 0o640)
                     os.close(fd)
                 elif action == "auth_report":
@@ -869,7 +869,7 @@ def main():
                 rc_all = 1
                 print(f"[{fn}] 거부: {type(e).__name__}: {e}", file=sys.stderr)
                 if action is None and isinstance(req, dict):
-                    # 창구는 이미 조회 토큰을 내줬다. 거부한 것으로 적어 두어야 그 PC 가 승인을 마냥 기다리지 않는다
+                    # API 서버는 이미 조회 토큰을 내줬다. 거부한 것으로 적어 두어야 그 PC 가 승인을 마냥 기다리지 않는다
                     try:
                         publish(declined=[req])
                     except Exception as e2:
@@ -880,7 +880,7 @@ def main():
                 who = req.get("account") if isinstance(req, dict) else None
                 who = who if isinstance(who, str) and accts.NAME_RE.match(who) else None
                 if not noisy():
-                    pass                          # 거부가 쏟아지는 중: 세기만 하고 사건은 내지 않는다
+                    pass                          # 거부가 쏟아지는 중: 세기만 하고 이벤트는 내지 않는다
                 elif action == "manage":
                     c.emit("admin_rejected", "warning", "관리 요청 거부", str(e)[:200], account=who)
                 elif action == "deploy_approve":

@@ -1,7 +1,7 @@
 //! 키 다루기. 키 만들기와 서명은 운영체제의 OpenSSH(`ssh-keygen`)에 맡긴다.
 //!
 //! 암호는 명령줄 인자로 넘기지 않는다. `SSH_ASKPASS` 로 중계 프로그램을 지정하고,
-//! 중계 프로그램이 한 번만 쓸 수 있는 번호표(nonce)로 트레이 앱에서 암호를 받아 간다.
+//! 중계 프로그램이 일회용 토큰(nonce)로 트레이 앱에서 암호를 받아 간다.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -81,7 +81,7 @@ pub fn key_info(key: &str) -> Result<KeyInfo, String> {
 /// 보안 키(FIDO)에 든 키.
 const SECURITY_KEY: &str = "sk-ssh-ed25519@openssh.com";
 
-/// 이 종류의 키를 쓸 수 없으면 그 까닭. 서버는 ed25519 와 보안 키의 ed25519 를 받는다.
+/// 이 종류의 키를 쓸 수 없으면 그 이유. 서버는 ed25519 와 보안 키의 ed25519 를 받는다.
 pub fn refused_type(key_type: &str) -> Option<String> {
     match key_type {
         "ssh-ed25519" => None,
@@ -130,14 +130,14 @@ pub fn is_wrong_passphrase(stderr: &str) -> bool {
     stderr.contains("incorrect passphrase")
 }
 
-/// `ssh-keygen` 으로 서명한다. 인자는 부르는 쪽이 만든다(git 이 넘긴 것을 그대로 받지 않는다). 암호는 번호표로 받아 간다.
+/// `ssh-keygen` 으로 서명한다. 인자는 부르는 쪽이 만든다(git 이 넘긴 것을 그대로 받지 않는다). 암호는 일회용 토큰으로 받아 간다.
 pub fn sign(args: &[String], cwd: &Path, nonce: &str) -> std::io::Result<Output> {
     let mut cmd = Command::new(keygen_exe());
     cmd.args(args).current_dir(cwd);
     run_hidden(&mut with_askpass(cmd, nonce))
 }
 
-/// 새 ed25519 키를 만든다. 암호는 번호표로 받아 간다(두 번 묻는다).
+/// 새 ed25519 키를 만든다. 암호는 일회용 토큰으로 받아 간다(두 번 묻는다).
 pub fn generate(key: &str, comment: &str, nonce: &str) -> Result<(), String> {
     if Path::new(key).exists() || Path::new(&pub_path(key)).exists() {
         return Err("같은 이름의 키 파일이 이미 있습니다".into());

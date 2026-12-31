@@ -1,4 +1,4 @@
-"""스택 추가·제외 시험: 임시 폴더에서 요청 검사와 설정 반영을 확인한다."""
+"""스택 추가·제외 테스트: 임시 폴더에서 요청 검사와 설정 반영을 확인한다."""
 import json
 import os
 import sys
@@ -36,7 +36,7 @@ class StacksTest(unittest.TestCase):
             return []
 
     def test_remove_can_ask_for_cleanup(self):
-        """제외하면서 고른 정리는 배포 부품에 맡긴다. 처리 전의 한 번짜리 요청은 치운다: 남으면 되살릴 때 옛 요청이 실행된다."""
+        """제외하면서 고른 정리는 배포 프로세스에 맡긴다. 처리 전의 한 번짜리 요청은 정리한다: 남으면 되살릴 때 옛 요청이 실행된다."""
         self.assertEqual((stacks.add_target(self.req), stacks.remove_target({"name": "app", "cleanup": "all"}),
                           stacks.remove_target({"name": "app"})), ("app:Me/app:main", "app:all", "app:none"))
         for bad in ({"name": "app", "cleanup": "everything"}, {"name": 3}, {}):
@@ -62,11 +62,11 @@ class StacksTest(unittest.TestCase):
         os.unlink(stacks.teardown_path("app"))
         stacks.add(self.req)
         c.write_json(f"{c.STATE}/deploy/app.retry", {})
-        stacks.remove({"name": "app", "otp": True})                    # 고르지 않으면 자동 배포만 멈춘다. 옛 요청은 그래도 치운다
+        stacks.remove({"name": "app", "otp": True})                    # 고르지 않으면 자동 배포만 멈춘다. 옛 요청은 그래도 정리한다
         self.assertEqual(sorted(os.listdir(f"{c.STATE}/deploy")), ["app.json", "app.paused"])
 
     def test_name_is_free_after_everything_is_gone(self):
-        """배포 부품이 폴더까지 모두 지운 스택(.gone)은 정의도 치운다. 그 이름을 다른 저장소가 쓸 수 있다."""
+        """배포 프로세스가 폴더까지 모두 지운 스택(.gone)은 정의도 정리한다. 그 이름을 다른 저장소가 쓸 수 있다."""
         stacks.add(self.req)
         stacks.remove({"name": "app", "cleanup": "all"})
         other = dict(self.req, repo="me/other")
@@ -76,8 +76,11 @@ class StacksTest(unittest.TestCase):
         with self.assertRaises(stacks.Rejected):                       # 정리하지 못했다: 폴더와 컨테이너가 남은 이름이다
             stacks.add(other)
         c.write_json(stacks.gone_path("app"), {"at": c.now()})
+        with open(c.app_allow_path("app"), "w") as f:
+            f.write('repo = "me/other"\n[allow]\nhost = ["web"]\n')
         stacks.add(other)
         self.assertEqual(c.load_config()["stacks"]["app"]["repo"], "me/other")
+        self.assertNotIn("allow", c.load_config()["stacks"]["app"])        # 새 스택은 허용한 것 없이 시작한다
         self.assertFalse(os.path.exists(stacks.gone_path("app")))
         # 서버 설정에 적은 스택은 제외 표시를 지우면 되살아난다. 표시를 그대로 둔다
         open(f"{c.STACKS_D}/old.removed", "w").close()
@@ -114,7 +117,7 @@ class StacksTest(unittest.TestCase):
         self.assertFalse(os.path.exists(f"{c.STACKS_D}/app.removed"))
 
     def test_otp_is_optional(self):
-        """OTP 는 선택이다. 켜지 않은 계정의 요청도 추가·제외·재배포가 된다(로그인은 창구가 확인했다)."""
+        """OTP 는 선택이다. 켜지 않은 계정의 요청도 추가·제외·재배포가 된다(로그인은 API 서버가 확인했다)."""
         stacks.add(dict(self.req, otp=False))
         self.assertEqual(sorted(c.load_config()["stacks"]), ["app", "old"])
         stacks.redeploy({"name": "old"})
@@ -194,7 +197,7 @@ class StacksTest(unittest.TestCase):
             self.assertIsNone([json.loads(l) for l in f][-1].get("account"))
 
     def test_misplaced_key_under_allow(self):
-        """allow 표 아래에 적힌 스택 항목은 말없이 빠지지 않고 설정 오류가 된다."""
+        """allow 표 아래에 적힌 스택 항목은 아무 알림 없이 빠지지 않고 설정 오류가 된다."""
         with open(f"{self.d}/etc/projects.toml", "a") as f:
             f.write('[stacks.old.allow]\nbinds = ["/srv/x"]\nmode = "enforce"\n')
         with self.assertRaises(ValueError) as e:

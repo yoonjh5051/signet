@@ -13,7 +13,7 @@ const TOKEN_STORE: &str = if cfg!(windows) { "토큰은 Windows 자격 증명 �
 
 // ───────────────────────── 설정 ─────────────────────────
 
-/// 빠진 프로그램을 설치하는 단추의 이름. 무엇을 하는지 알 수 있게 방법을 붙인다.
+/// 빠진 프로그램을 설치하는 버튼의 이름. 무엇을 하는지 알 수 있게 방법을 붙인다.
 pub(crate) fn install_label(d: &deps::Report, dep: deps::Dep) -> &'static str {
     match dep {
         deps::Dep::Git if d.winget => "설치 (winget)",
@@ -33,7 +33,7 @@ pub(crate) fn dep_desc(dep: deps::Dep, tool: &deps::Tool) -> String {
     };
     match tool.health {
         deps::Health::Ok => {
-            let ver = tool.version.as_deref().map(|v| format!("{v} 판")).unwrap_or_else(|| "판 알 수 없음".into());
+            let ver = tool.version.as_deref().map(|v| format!("{v} 버전")).unwrap_or_else(|| "버전 알 수 없음".into());
             match (&tool.path, dep) {
                 (Some(p), _) => format!("{ver} · {p}"),
                 (None, deps::Dep::Git) => format!("{ver} · PATH의 git"),
@@ -45,11 +45,11 @@ pub(crate) fn dep_desc(dep: deps::Dep, tool: &deps::Tool) -> String {
             deps::Dep::OpenSsh if cfg!(target_os = "macos") => "/usr/bin/ssh-keygen이 없습니다. 키를 만들거나 서명할 수 없습니다".into(),
             deps::Dep::OpenSsh => "Windows 기능 'OpenSSH 클라이언트'가 없습니다. 키를 만들거나 서명할 수 없습니다".into(),
         },
-        deps::Health::TooOld => format!("{} 판은 SSH 서명을 하지 못합니다. {}.{} 이상이 필요합니다", tool.version.as_deref().unwrap_or("지금"), min.0, min.1),
+        deps::Health::TooOld => format!("{} 버전은 SSH 서명을 하지 못합니다. {}.{} 이상이 필요합니다", tool.version.as_deref().unwrap_or("지금"), min.0, min.1),
     }
 }
 
-/// 설정의 "필요한 프로그램": git 과 OpenSSH 가 있는지, 판이 맞는지. 빠졌으면 설치 단추.
+/// 설정의 "필요한 프로그램": git 과 OpenSSH 가 있는지, 버전이 맞는지. 빠졌으면 설치 버튼.
 fn deps_section(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     y = section_title(ui, x, y, w, "필요한 프로그램");
     let Some(d) = &app.deps else {
@@ -67,7 +67,7 @@ fn deps_section(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
             ui.pill(row.right() - 18.0 - pw, y + 21.0, "정상", Tone::Ok);
         } else {
             let label = install_label(d, dep);
-            let (pill, tone) = if tool.health == deps::Health::Missing { ("없음", Tone::Danger) } else { ("판 낮음", Tone::Danger) };
+            let (pill, tone) = if tool.health == deps::Health::Missing { ("없음", Tone::Danger) } else { ("버전 낮음", Tone::Danger) };
             let bw1 = ui.measure(label, font(13.0).semibold()) + 28.0;
             let bw2 = ui.measure("다시 확인", font(13.0).semibold()) + 28.0;
             let pw = ui.measure(pill, font(11.5).semibold()) + 16.0;
@@ -162,7 +162,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
                 app.git.tag_sign.as_deref().unwrap_or("없음")
             ),
         };
-        // 오른쪽 단추: 켜져 있으면 [비활성화][제거], 꺼져 있으면 [켜기][제거], 설정이 없으면 [적용].
+        // 오른쪽 버튼: 켜져 있으면 [비활성화][제거], 꺼져 있으면 [켜기][제거], 설정이 없으면 [적용].
         let buttons: &[(&str, Btn, Action)] = match state {
             SigningState::On => &[("비활성화", Btn::Secondary, Action::GitDisableSigning), ("제거", Btn::Secondary, Action::GitRemoveSigning)],
             SigningState::Off => &[("켜기", Btn::Primary, Action::GitApplySigning), ("제거", Btn::Secondary, Action::GitRemoveSigning)],
@@ -222,7 +222,7 @@ pub(super) fn settings_page(ui: &mut Ui, app: &App, r: Rect) {
     ui.toggle(row.right() - 58.0, y + 20.0, app.settings.close_to_tray, Action::ToggleCloseToTray);
     y += SET_ROW + 26.0;
 
-    // 서버 · 자료
+    // 서버 · 데이터
     y = section_title(ui, x, y, w, "서버 · 데이터");
     set_card(ui, x, y, w, 2);
     let token = match &app.conn {

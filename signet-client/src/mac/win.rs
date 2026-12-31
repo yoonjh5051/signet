@@ -62,7 +62,7 @@ pub fn later(f: impl FnOnce() + 'static) {
     }));
 }
 
-/// 어느 스레드에서든 화면 스레드의 일을 부른다. 스레드를 건너므로 자료를 담지 않는 함수만 받는다.
+/// 어느 스레드에서든 화면 스레드의 일을 부른다. 스레드를 건너므로 데이터를 담지 않는 함수만 받는다.
 pub fn on_main(f: fn()) {
     perform(&RcBlock::new(f));
 }
@@ -102,7 +102,7 @@ fn timer(secs: f64, repeats: bool, f: impl Fn() + 'static) -> Retained<NSTimer> 
 
 // ───────────────────────── 창 하나 ─────────────────────────
 
-/// 창의 이름표. 0 은 없는 창.
+/// 창의 식별자. 0 은 없는 창.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Handle(u8);
 
@@ -180,7 +180,7 @@ impl Win {
         match kind {
             WinKind::Main => {
                 window.setContentMinSize(size(880.0, 580.0));
-                // 닫으면 숨는 창이라 전체 화면(별도 공간)을 쓰지 않는다. 초록 단추는 창을 화면에 맞춰 키운다.
+                // 닫으면 숨는 창이라 전체 화면(별도 공간)을 쓰지 않는다. 초록 버튼은 창을 화면에 맞춰 키운다.
                 window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenNone);
                 window.center();
             }
@@ -342,7 +342,7 @@ fn first_line(s: &str) -> Option<&str> {
     s.find(['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']).map(|i| &s[..i])
 }
 
-/// 입력 칸 둘(보통, 암호)에 같은 것을 더한다: 붙여넣은 글은 첫 줄만 받는다.
+/// 입력 칸 둘(보통, 암호)에 같은 것을 더한다: 붙여넣은 텍스트는 첫 줄만 받는다.
 macro_rules! one_line_field {
     ($name:ident, $class:literal, $base:ty) => {
         define_class!(
@@ -357,7 +357,7 @@ macro_rules! one_line_field {
                     let text = new.map(|s| s.to_string());
                     match text.as_deref().and_then(first_line) {
                         Some(line) => {
-                            // 줄바꿈이 없는 글로 이 함수를 다시 지난다.
+                            // 줄바꿈이 없는 텍스트로 이 함수를 다시 지난다.
                             unsafe { t.insertText_replacementRange(&NSString::from_str(line), range) };
                             false
                         }
@@ -526,7 +526,7 @@ define_class!(
             true
         }
 
-        /// 뒤에 있는 창을 누른 첫 번이 단추에도 통하게 한다. 큰 창은 macOS 의 버릇대로 앞으로 나오기만 한다.
+        /// 뒤에 있는 창을 누른 첫 번이 버튼에도 전달되게 한다. 큰 창은 macOS 의 관례대로 앞으로 나오기만 한다.
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
             self.ivars().kind != WinKind::Main
@@ -595,7 +595,7 @@ define_class!(
         fn mouse_down(&self, e: &NSEvent) {
             let kind = self.ivars().kind;
             let p = self.point(e);
-            // 단추 같은 것이 없는 제목 자리면 잡고 끌 수 있다 (큰 창은 두 번 누르면 화면에 맞춰 커진다).
+            // 버튼 같은 것이 없는 제목 자리면 잡고 끌 수 있다 (큰 창은 두 번 누르면 화면에 맞춰 커진다).
             let caption = with_app(|app| {
                 let over_control = win_mut(app, kind).is_some_and(|w| w.hit_at(p).is_some());
                 !over_control && app.is_caption(kind, p)
@@ -753,7 +753,7 @@ define_class!(
     }
 
     unsafe impl NSWindowDelegate for Delegate {
-        /// 닫기 단추. 닫지 않고 앱에 묻는다.
+        /// 닫기 버튼. 닫지 않고 앱에 묻는다.
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, window: &NSWindow) -> bool {
             if let Some(kind) = kind_of(window) {
@@ -891,7 +891,7 @@ fn submenu(bar: &NSMenu, title: &str) -> Retained<NSMenu> {
     menu
 }
 
-/// 화면 위의 메뉴. 입력 칸의 복사·붙여넣기 단축키도 여기에 있어야 통한다.
+/// 화면 위의 메뉴. 입력 칸의 복사·붙여넣기 단축키도 여기에 있어야 동작한다.
 fn main_menu() -> Retained<NSMenu> {
     let mtm = mtm();
     let bar = NSMenu::new(mtm);
@@ -1029,7 +1029,7 @@ pub fn show(h: Handle, activate: bool) {
                     window.deminiaturize(None);
                 }
                 window.makeKeyAndOrderFront(None);
-                #[allow(deprecated)] // 새 방식(activate)은 macOS 14 부터 있고, 앞에 있는 앱이 양보해야만 통한다
+                #[allow(deprecated)] // 새 방식(activate)은 macOS 14 부터 있고, 앞에 있는 앱이 양보해야만 동작한다
                 app.activateIgnoringOtherApps(true);
             }
             _ => {
@@ -1063,7 +1063,7 @@ pub fn is_zoomed(h: Handle) -> bool {
     native(h, |n| n.window.isZoomed()).unwrap_or(false)
 }
 
-/// 창 단추의 일. macOS 에서는 창에 달린 단추가 하므로 앱의 그림에는 나오지 않는다.
+/// 창 버튼의 일. macOS 에서는 창에 달린 버튼이 하므로 앱의 그림에는 나오지 않는다.
 pub fn window_command(h: Handle, a: &Action) {
     let a = a.clone();
     later(move || {
@@ -1167,7 +1167,7 @@ pub fn set_edit_theme(t: &Theme) {
     NATIVE.with(|n| n.borrow().iter().flat_map(|n| &n.edits).for_each(|(_, e)| e.setTextColor(Some(&c))));
 }
 
-/// 창의 단추·커서·선택 색을 앱의 테마에 맞춘다.
+/// 창의 버튼·커서·선택 색을 앱의 테마에 맞춘다.
 pub fn apply_dark_title(h: Handle, dark: bool) {
     later(move || {
         let look = NSAppearance::appearanceNamed(unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } });
@@ -1202,7 +1202,7 @@ fn pick(start: Option<&Path>) -> Option<String> {
     Some(panel.URL()?.path()?.to_string())
 }
 
-/// 글을 저장할 자리를 고르는 대화 상자. 있는 파일을 고르면 덮어쓸지 macOS 가 묻는다.
+/// 텍스트를 저장할 자리를 고르는 대화 상자. 있는 파일을 고르면 덮어쓸지 macOS 가 묻는다.
 fn pick_save(name: &str) -> Option<String> {
     let panel = NSSavePanel::savePanel(mtm());
     panel.setNameFieldStringValue(&NSString::from_str(name));
@@ -1249,7 +1249,7 @@ pub fn autostart_get() -> bool {
     agent_path().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|s| s == agent_plist(&paths::tray_exe().to_string_lossy()))
 }
 
-/// `~/Library/LaunchAgents` 에 적거나 지운다. 다음 로그인부터 통한다.
+/// `~/Library/LaunchAgents` 에 적거나 지운다. 다음 로그인부터 적용된다.
 pub fn autostart_set(on: bool) {
     let Some(p) = agent_path() else { return };
     if on {

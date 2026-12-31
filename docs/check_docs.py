@@ -1,8 +1,8 @@
 """문서가 코드와 서로 어긋나지 않는지 본다. 저장소 최상위에서 `python docs/check_docs.py`.
 
 1. 마크다운의 상대 링크와 `#앵커`가 가리키는 파일·제목이 있는지
-2. 창구(signet-server/signet/serve.py)가 받는 경로가 명세(docs/ops-api-spec.md)에 다 있는지, 명세의 경로가 창구에 있는지
-3. 창구가 보낼 수 있는 오류 코드("error": "…")가 명세에 다 있는지
+2. API 서버(signet-server/signet/serve.py)가 받는 경로가 명세(docs/ops-api-spec.md)에 다 있는지, 명세의 경로가 API 서버에 있는지
+3. API 서버가 보낼 수 있는 오류 코드("error": "…")가 명세에 다 있는지
 4. 버전 표기(signet-server/VERSION, UPGRADING.md, 명세 제목, CHANGELOG.md)가 같은지
 
 표준 라이브러리만 쓴다(Python 3.9+). 문제마다 `경로:줄: 내용` 한 줄을 찍고, 하나라도 있으면 1 로 끝난다.
@@ -22,8 +22,8 @@ SERVE = "signet-server/signet/serve.py"
 COMMON = "signet-server/signet/common.py"
 SERVER_PKG = "signet-server/signet"
 
-# 명세에 적혀 있지만 창구의 경로 목록에 없어도 되는 것. 지금은 없다. 더할 때는 까닭을 한 줄씩 적는다.
-#   (예) "/ops/ui": 창구가 "/ops/ui/" 로 넘기기(308)만 하는 주소
+# 명세에 적혀 있지만 API 서버의 경로 목록에 없어도 되는 것. 지금은 없다. 더할 때는 이유를 한 줄씩 적는다.
+#   (예) "/ops/ui": API 서버가 "/ops/ui/" 로 넘기기(308)만 하는 주소
 SPEC_ONLY_ROUTES = set()
 
 problems = []      # (경로, 줄, 내용)
@@ -68,8 +68,8 @@ def md_lines(text):
 
 def slug_text(text):
     """GitHub 이 제목에서 앵커를 만드는 규칙(중복 번호는 붙이기 전)."""
-    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)        # 그림 → 대체 글
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)         # 링크 → 글
+    text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)        # 그림 → 대체 텍스트
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)         # 링크 → 텍스트
     text = re.sub(r"<[^>]+>", "", text)                          # HTML 태그
     text = text.replace("`", "")
     out = []
@@ -187,7 +187,7 @@ def check_links():
                         problem(rel, no, f"앵커가 {target} 의 제목에 없다: {t}")
 
 
-# ── 2. 명세 ↔ 창구 경로 ──
+# ── 2. 명세 ↔ API 서버 경로 ──
 
 def module_ast(rel):
     return ast.parse(read(rel), filename=rel)
@@ -221,10 +221,10 @@ def method(tree, cls, name):
 
 
 def server_routes():
-    """창구가 받는 경로. 반환: {(방식, 경로): (파일, 줄)}. 경로는 /ops/v1 뒤의 것, 웹 화면 파일은 /ops/ui/… 그대로.
+    """API 서버가 받는 경로. 반환: {(방식, 경로): (파일, 줄)}. 경로는 /ops/v1 뒤의 것, 웹 화면 파일은 /ops/ui/… 그대로.
 
     POST: do_POST 가 common.OPS_POST 에 없는 경로를 404 로 돌려보내므로 그 튜플이 곧 목록이다.
-    GET: do_GET 안에서 `path` 와 견주는 문자열(==, !=, in, not in)과 `path.startswith("…")`.
+    GET: do_GET 안에서 `path` 와 비교하는 문자열(==, !=, in, not in)과 `path.startswith("…")`.
          startswith 의 접두사로 시작하는 고정 경로가 따로 없으면 `접두사{}`(예: /deploys/{id})로 본다.
          웹 화면 파일은 UI + UI_FILES 의 열쇠다.
     """
@@ -266,7 +266,7 @@ def server_routes():
             for v in str_consts(k):
                 routes[("GET", str_consts(ui)[0] + v)] = (SERVE, files.lineno)
     if sum(1 for m, _ in routes if m == "GET") < 5 or sum(1 for m, _ in routes if m == "POST") < 5:
-        problem(SERVE, 1, "창구의 경로를 거의 찾지 못했다(검사 스크립트를 코드에 맞게 고쳐야 한다)")
+        problem(SERVE, 1, "API 서버의 경로를 거의 찾지 못했다(검사 스크립트를 코드에 맞게 고쳐야 한다)")
     return routes
 
 
@@ -305,7 +305,7 @@ def check_routes():
             if not m or "*" in m.group(2):
                 continue
             path = norm_path(m.group(2))
-            # 방식(GET·POST)을 붙여 적은 것은 늘 경로다. 붙이지 않은 것은 창구 경로의 첫 마디로 시작할 때만
+            # 방식(GET·POST)을 붙여 적은 것은 항상 경로다. 붙이지 않은 것은 API 서버 경로의 첫 마디로 시작할 때만
             # 경로로 본다(`/etc/signet/…` 같은 서버의 파일 경로를 거른다).
             if m.group(1) or (len(path) > 1 and path.split("/")[1] in known_first):
                 meth = {"HEAD": "GET"}.get(m.group(1), m.group(1))
@@ -313,14 +313,14 @@ def check_routes():
     for (meth, path), (f, ln) in sorted(routes.items(), key=lambda kv: (kv[1], kv[0])):
         if not any(p == path and mm in (None, meth) for _, mm, p in mentions):
             shown = path.replace("{}", "{…}")
-            problem(f, ln, f"창구가 받는 `{meth} {shown}` 이 {SPEC} 에 없다")
+            problem(f, ln, f"API 서버가 받는 `{meth} {shown}` 이 {SPEC} 에 없다")
     paths = {p for _, p in routes}
     for no, meth, path in mentions:
         if path in SPEC_ONLY_ROUTES:
             continue
         ok = (meth, path) in routes if meth else path in paths
         if not ok:
-            problem(SPEC, no, f"명세의 `{(meth + ' ') if meth else ''}{path}` 를 창구가 받지 않는다")
+            problem(SPEC, no, f"명세의 `{(meth + ' ') if meth else ''}{path}` 를 API 서버가 받지 않는다")
 
 
 # ── 3. 명세 ↔ 오류 코드 ──

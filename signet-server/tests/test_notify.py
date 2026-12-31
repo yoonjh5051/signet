@@ -1,4 +1,4 @@
-"""앱 밖 알림 시험: 형식별 본문, 커서, 실패했을 때 다시 보내기. 받는 쪽은 이 PC 안의 가짜 서버다."""
+"""앱 밖 알림 테스트: 형식별 본문, 커서, 실패했을 때 다시 보내기. 받는 쪽은 이 PC 안의 가짜 서버다."""
 import json
 import os
 import sys
@@ -51,7 +51,7 @@ class NotifyTest(unittest.TestCase):
         open(f"{self.d}/notify-url", "w").write((url or f"http://127.0.0.1:{self.srv.server_address[1]}/hook") + "\n")
 
     def test_formats_cursor_and_retry(self):
-        c.emit("deploy_failed", "critical", "옛 사건", "처음 돌기 전의 것")
+        c.emit("deploy_failed", "critical", "옛 이벤트", "처음 돌기 전의 것")
         self.assertEqual(notify.main(), 0)                               # 처음: 과거는 보내지 않고 위치만 잡는다
         self.assertEqual(self.got, [])
         c.emit("commit_seen", "info", "shop 서명 확인", "")
@@ -68,7 +68,7 @@ class NotifyTest(unittest.TestCase):
         h = json.load(open(f"{notify.DIR}/health.json"))
         self.assertTrue(h["ok"] and h["last_sent_at"])
 
-        # 실패하면 커서를 넘기지 않고, 풀리면 그 사건부터 다시 보낸다
+        # 실패하면 커서를 넘기지 않고, 풀리면 그 이벤트부터 다시 보낸다
         self.fail = True
         c.emit("deploy_rejected", "critical", "docs 배포 거부", "서명 없음")
         self.assertEqual(notify.main(), 1)
@@ -89,7 +89,7 @@ class NotifyTest(unittest.TestCase):
         """다른 주소로 넘기는 답과 HTTP 가 아닌 답은 실패다. 보낸 것으로 알고 커서를 넘기면 그 알림은 사라진다."""
         import socket
         notify.main()
-        c.emit("x", "critical", "사건", "")
+        c.emit("x", "critical", "이벤트", "")
         at = open(f"{notify.DIR}/cursor").read()
         hook = f"http://127.0.0.1:{self.srv.server_address[1]}/hook"
         s = socket.socket()
@@ -122,7 +122,7 @@ class NotifyTest(unittest.TestCase):
         with open(c.EVENTS, "w") as f:
             f.write(json.dumps({"id": "999999", "at": c.now(), "severity": "critical", "type": "x", "title": "앞"}) + "\n")
         notify.main()                                                     # 커서를 999999 에 둔다
-        c.emit("x", "critical", "일곱 자리 사건", "")                     # 1000000
+        c.emit("x", "critical", "일곱 자리 이벤트", "")                     # 1000000
         self.assertEqual(notify.main(), 0)
         self.assertEqual(len(self.got), 1)                                # 문자열로 비교하면 "1000000" < "999999" 라 못 보낸다
         self.assertEqual(open(f"{notify.DIR}/cursor").read().strip(), "1000000")
@@ -154,7 +154,7 @@ class NotifyTest(unittest.TestCase):
             self.assertIn("octocat/local-api", notify.build(ev, {"name": "home", "format": fmt})[0].decode(), fmt)
 
     def test_critical_events_outlive_the_trim(self):
-        """사건 기록을 자를 때도 긴급 사건은 따로 남긴다."""
+        """이벤트 기록을 자를 때도 긴급 이벤트는 따로 남긴다."""
         self.addCleanup(setattr, c, "EVENTS_KEEP", c.EVENTS_KEEP)
         self.addCleanup(setattr, c, "EVENTS_CRITICAL_KEEP", c.EVENTS_CRITICAL_KEEP)
         c.EVENTS_KEEP, c.EVENTS_CRITICAL_KEEP = 10, 2
@@ -168,7 +168,7 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(titles[-1], "보통 29")
 
     def test_lost_events_behind_a_kept_critical(self):
-        """따로 남긴 긴급 사건 뒤에서 밀려난 사건도 센다. 나눠 보낼 때 같은 것을 두 번 세지 않는다."""
+        """따로 남긴 긴급 이벤트 뒤에서 밀려난 이벤트도 센다. 나눠 보낼 때 같은 것을 두 번 세지 않는다."""
         c.emit("x", "info", "처음", "")
         notify.main()                                                    # 커서는 1
         rows = [2, 5] + list(range(10, 10 + notify.BATCH)) + [40]        # 빠진 것: 3·4, 6~9, 30~39
@@ -178,17 +178,17 @@ class NotifyTest(unittest.TestCase):
                                     "title": f"긴급 {n}"}) + "\n")
         notify.main()
         self.assertEqual(len(self.got), 1 + notify.BATCH)
-        self.assertIn("사건 6건", json.loads(self.got[0][1])["content"])
+        self.assertIn("이벤트 6건", json.loads(self.got[0][1])["content"])
         self.got.clear()
         notify.main()
         self.assertEqual(len(self.got), 1 + 3)                           # 28, 29, 40
-        self.assertIn("사건 10건", json.loads(self.got[0][1])["content"])
+        self.assertIn("이벤트 10건", json.loads(self.got[0][1])["content"])
         self.got.clear()
         notify.main()
         self.assertEqual(self.got, [])
 
     def test_health_values_are_cleaned(self):
-        """알림 부품이 남긴 상태 값은 모양을 맞춰 쓴다(그 부품이 뚫려도 사건에 아무 글이나 넣지 못하게)."""
+        """알림 프로세스가 남긴 상태 값은 모양을 맞춰 쓴다(그 프로세스가 뚫려도 이벤트에 아무 글이나 넣지 못하게)."""
         from signet import collect
         os.makedirs(notify.DIR, exist_ok=True)
         with open(f"{notify.DIR}/health.json", "w") as f:
@@ -204,7 +204,7 @@ class NotifyTest(unittest.TestCase):
     def test_batch_age_and_address(self):
         notify.main()
         for i in range(25):
-            c.emit("x", "critical", f"사건 {i}", "")
+            c.emit("x", "critical", f"이벤트 {i}", "")
         notify.main()
         self.assertEqual(len(self.got), notify.BATCH)                    # 한 번에 20건까지, 나머지는 다음에
         notify.main()
@@ -212,13 +212,13 @@ class NotifyTest(unittest.TestCase):
         old = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 2 * 86400))
         nxt = f"{int(json.loads(open(c.EVENTS).readlines()[-1])['id']) + 1:06d}"
         with open(c.EVENTS, "a") as f:
-            f.write(json.dumps({"id": nxt, "at": old, "severity": "critical", "type": "x", "title": "하루가 지난 사건"}) + "\n")
+            f.write(json.dumps({"id": nxt, "at": old, "severity": "critical", "type": "x", "title": "하루가 지난 이벤트"}) + "\n")
         notify.main()
         self.assertEqual(len(self.got), 25)
-        # 보내기 전에 기록에서 밀려난 사건이 있으면(번호가 건너뛰면) 그 사실을 먼저 알린다
+        # 보내기 전에 기록에서 밀려난 이벤트가 있으면(번호가 건너뛰면) 그 사실을 먼저 알린다
         with open(c.EVENTS, "a") as f:
             f.write(json.dumps({"id": f"{int(nxt) + 5:06d}", "at": c.now(), "severity": "critical", "type": "x",
-                                "title": "뒤의 사건"}) + "\n")
+                                "title": "뒤의 이벤트"}) + "\n")
         notify.main()
         self.assertEqual(len(self.got), 27)
         self.assertIn("4건", self.got[-2][1].decode())

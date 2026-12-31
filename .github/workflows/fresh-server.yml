@@ -1,6 +1,6 @@
 name: fresh-server
 
-# 빈 서버 시험. 새 가상 서버에 docs/ai-setup.md 의 순서대로 설치하고 실제 docker 로 배포해 본다.
+# 빈 서버 테스트. 새 가상 서버에 docs/ai-setup.md 의 순서대로 설치하고 실제 docker 로 배포해 본다.
 # 오래 걸려서 서버나 그 안내를 고친 push 에서만 돈다.
 on:
   push:

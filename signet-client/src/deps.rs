@@ -1,8 +1,8 @@
-//! 이 앱이 기대는 바깥 프로그램이 있는지, 쓸 만한 판인지 확인한다.
+//! 이 앱에 필요한 외부 프로그램이 있는지, 쓸 수 있는 버전인지 확인한다.
 //!
 //! - git: 2.34 이상. 그보다 낮으면 `gpg.format=ssh` 서명을 모른다.
 //! - OpenSSH(`ssh-keygen`): 8.1 이상. 그보다 낮으면 `ssh-keygen -Y sign` 이 없다.
-//!   Windows 10 의 옛 판(7.7)이 여기에 걸린다.
+//!   Windows 10 의 옛 버전(7.7)이 여기에 걸린다.
 //!
 //! macOS 의 GUI 앱은 셸의 PATH 를 물려받지 않으므로 git 은 정해진 자리에서 찾는다.
 //! Windows 에서 설치 직후에는 이 프로세스의 PATH 가 옛 값이어서, git 은 흔히 설치되는 곳도 찾아본다.
@@ -15,7 +15,7 @@ use crate::util::run_hidden;
 pub const GIT_MIN: (u32, u32) = (2, 34);
 pub const SSH_MIN: (u32, u32) = (8, 1);
 
-/// macOS 에서 OpenSSH 는 시스템에 들어 있어, 판이 낮으면 macOS 를 올려야 한다.
+/// macOS 에서 OpenSSH 는 시스템에 들어 있어, 버전이 낮으면 macOS 를 올려야 한다.
 #[cfg(not(windows))]
 pub const OPENSSH_DOWNLOAD: &str = "https://support.apple.com/macos/upgrade";
 #[cfg(not(windows))]
@@ -39,7 +39,7 @@ pub enum Dep {
 pub enum Health {
     Ok,
     Missing,
-    /// 있지만 판이 낮다.
+    /// 있지만 버전이 낮다.
     TooOld,
 }
 
@@ -48,7 +48,7 @@ pub struct Tool {
     pub health: Health,
     /// 찾은 실행 파일.
     pub path: Option<String>,
-    /// 사람이 읽는 판 이름 (`2.47.1`, `9.5p1`). 알아내지 못하면 없다.
+    /// 사람이 읽는 버전 이름 (`2.47.1`, `9.5p1`). 알아내지 못하면 없다.
     pub version: Option<String>,
 }
 
@@ -175,7 +175,7 @@ fn check_git() -> Tool {
     let path = (path.as_os_str() != "git").then(|| path.to_string_lossy().to_string());
     match parse_git_version(&text) {
         Some((ma, mi, shown)) => Tool { health: if at_least((ma, mi), GIT_MIN) { Health::Ok } else { Health::TooOld }, path, version: Some(shown) },
-        // 판을 읽지 못했으면 막지 않는다.
+        // 버전을 읽지 못했으면 막지 않는다.
         None => Tool { health: Health::Ok, path, version: None },
     }
 }
@@ -183,7 +183,7 @@ fn check_git() -> Tool {
 // ───────────────────────── OpenSSH ─────────────────────────
 
 /// 쓸 `ssh-keygen.exe`. 따로 설치한 Win32-OpenSSH(Program Files)가 있으면 그것을, 없으면 Windows 기본(System32).
-/// Windows 10 의 기본 판은 서명을 못 하는 7.7 일 수 있어서, 새로 깐 쪽을 먼저 본다.
+/// Windows 10 의 기본 버전은 서명을 못 하는 7.7 일 수 있어서, 새로 깐 쪽을 먼저 본다.
 #[cfg(windows)]
 pub fn keygen_exe() -> PathBuf {
     for var in ["ProgramW6432", "ProgramFiles"] {
@@ -216,14 +216,14 @@ fn check_ssh() -> Tool {
         return Tool { health: Health::Missing, path: None, version: None };
     }
     let path = Some(keygen.to_string_lossy().to_string());
-    // 판은 같은 폴더의 ssh 가 알려 준다 (`ssh -V` 는 stderr 에 쓴다).
+    // 버전은 같은 폴더의 ssh 가 알려 준다 (`ssh -V` 는 stderr 에 쓴다).
     let ssh = keygen.with_file_name(format!("ssh{}", crate::paths::EXE));
     let text = run_hidden(Command::new(&ssh).arg("-V")).ok().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout)));
     if let Some((ma, mi, shown)) = text.as_deref().and_then(parse_openssh_version) {
         let health = if at_least((ma, mi), SSH_MIN) { Health::Ok } else { Health::TooOld };
         return Tool { health, path, version: Some(shown) };
     }
-    // ssh 가 없으면 `-Y` 를 아는지만 본다. 옛 판은 "illegal option -- Y".
+    // ssh 가 없으면 `-Y` 를 아는지만 본다. 옛 버전은 "illegal option -- Y".
     let probe = run_hidden(Command::new(&keygen).arg("-Y")).ok().map(|o| String::from_utf8_lossy(&o.stderr).to_lowercase()).unwrap_or_default();
     let old = probe.contains("illegal option") || probe.contains("unknown option");
     Tool { health: if old { Health::TooOld } else { Health::Ok }, path, version: None }

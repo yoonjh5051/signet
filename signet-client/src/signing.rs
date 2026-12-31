@@ -1,7 +1,7 @@
 //! 키 암호 보관(메모리)과 서명 실행.
 //!
 //! 잠금이 풀려 있는 동안 암호는 이 프로세스의 메모리에만 있다. 앱이 꺼지면 반드시 잠긴다.
-//! `ssh-keygen` 에는 번호표(nonce)를 환경 변수로 넘기고, 암호는 그 번호표를 가진 쪽에만 내준다.
+//! `ssh-keygen` 에는 일회용 토큰(nonce)을 환경 변수로 넘기고, 암호는 그 일회용 토큰을 가진 쪽에만 넘겨준다.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -20,7 +20,7 @@ use crate::app::{post, Msg};
 #[derive(Default)]
 struct Inner {
     secret: Option<Secret>,
-    /// 번호표 → (내줄 암호, 남은 사용 횟수)
+    /// 일회용 토큰 → (넘겨줄 암호, 남은 사용 횟수)
     tickets: HashMap<String, (Secret, u8)>,
     /// 지금까지 잠근 횟수. 암호를 확인하는 사이에 잠갔는지 안다.
     locks: u64,
@@ -49,7 +49,7 @@ impl Vault {
         g.locks += 1;
     }
     /// 잠긴 채로 화면이 잠기거나 절전에 들어갔다. 확인하던 암호로 뒤늦게 풀리지 않게 한다.
-    /// 사용자가 이미 암호를 넣은 서명은 끝내게 번호표는 둔다.
+    /// 사용자가 이미 암호를 넣은 서명은 끝내게 일회용 토큰은 둔다.
     pub fn stay_locked(&self) {
         self.inner.lock().unwrap().locks += 1;
     }
@@ -62,7 +62,7 @@ impl Vault {
     pub fn secret(&self) -> Option<Secret> {
         self.inner.lock().unwrap().secret.as_ref().map(Secret::duplicate)
     }
-    /// 이 암호를 `uses` 번까지 받아 갈 수 있는 번호표를 만든다.
+    /// 이 암호를 `uses` 번까지 받아 갈 수 있는 일회용 토큰을 만든다.
     pub fn issue(&self, s: Secret, uses: u8) -> String {
         let nonce = random_hex(24);
         self.inner.lock().unwrap().tickets.insert(nonce.clone(), (s, uses));
@@ -287,14 +287,15 @@ mod tests {
     use super::*;
     use std::process::{Command, Stdio};
 
+    /// 앱처럼 콘솔을 따로 준다. 테스트를 돌리는 터미널의 콘솔을 같이 쓰면, 그 콘솔로 온 Ctrl+C 에 이것까지 끝난다.
     fn keygen(args: &[&str], stdin: Option<&[u8]>) -> std::process::Output {
         let mut cmd = Command::new(sshkey::keygen_exe());
-        cmd.args(args).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().expect("ssh-keygen");
-        if let Some(b) = stdin {
-            child.stdin.take().unwrap().write_all(b).unwrap();
+        cmd.args(args);
+        match stdin {
+            Some(b) => signet::util::run_hidden_with_input(&mut cmd, b),
+            None => signet::util::run_hidden(&mut cmd),
         }
-        child.wait_with_output().unwrap()
+        .expect("ssh-keygen")
     }
 
     /// 암호를 확인하는 사이에 화면이 잠기면, 확인이 끝나도 풀리지 않는다.
@@ -327,7 +328,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let key = dir.join("key");
         let key_s = key.to_string_lossy().to_string();
-        assert!(keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", &key_s], None).status.success());
+        let made = keygen(&["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", &key_s], None);
+        assert!(made.status.success(), "{:?} {}{}", made.status, String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
 
         let file = dir.join("buffer");
         let file_s = file.to_string_lossy().to_string();
@@ -355,7 +357,7 @@ mod tests {
         assert!(!verify("git", b"swapped after the prompt"));
         assert!(!verify(signet::api::APPROVE_NAMESPACE, &seen));
 
-        // 복사본은 남지 않는다(이 시험이 만든 것만 본다: 서명이 같은 복사본의 .sig 가 없어야 한다).
+        // 복사본은 남지 않는다(이 테스트가 만든 것만 본다: 서명이 같은 복사본의 .sig 가 없어야 한다).
         let leftover = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().any(|e| {
             let n = e.file_name().to_string_lossy().to_string();
             n.starts_with("signet-sign-") && n.ends_with(".sig") && std::fs::read(e.path()).ok().as_deref() == Some(sig.as_slice())

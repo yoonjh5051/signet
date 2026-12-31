@@ -1,4 +1,4 @@
-//! 서버에서 받은 것: 읽지 않은 알림, 낯선 커밋, 경보, 새 사건의 처리.
+//! 서버에서 받은 것: 읽지 않은 알림, 낯선 커밋, 경보, 새 이벤트의 처리.
 
 use signet::api::{event_after, Event, Severity, SigStatus, Status};
 use signet::util::{self, now_unix};
@@ -32,7 +32,7 @@ impl App {
         }
     }
 
-    /// 조회가 401 이면 그 까닭.
+    /// 조회가 401 이면 그 이유.
     pub fn auth_issue(&self) -> Option<AuthIssue> {
         let awaiting = self.net.awaiting_approval.load(std::sync::atomic::Ordering::SeqCst);
         (self.conn == Conn::Unauthorized).then(|| auth_issue(self.declined, awaiting))
@@ -96,7 +96,7 @@ impl App {
         Some(mine)
     }
 
-    /// 끝 커밋 자체를 이 PC 에서 서명했는가.
+    /// 마지막 커밋 자체를 이 PC 에서 서명했는가.
     pub fn signed_tip(&self, stack: &signet::api::Stack) -> bool {
         stack.github_tip.as_ref().is_some_and(|t| self.signed.contains(t))
     }
@@ -174,7 +174,7 @@ impl App {
             }
         }
         if (backlog || reset) && events.len() > 3 {
-            // 꺼져 있던 동안의 사건과, 새로 시작된 기록에서 한꺼번에 온 것은 하나씩 알리지 않고 요약한다.
+            // 꺼져 있던 동안의 이벤트와, 새로 시작된 기록에서 한꺼번에 온 것은 하나씩 알리지 않고 요약한다.
             let when = if backlog { "꺼져 있는 동안" } else { "새로 시작된 서버 기록의" };
             let critical = events.iter().filter(|e| e.severity == Severity::Critical).count();
             let warning = events.iter().filter(|e| e.severity == Severity::Warning).count();
@@ -195,9 +195,9 @@ impl App {
                     // 긴급은 닫을 때까지 떠 있는 앱의 알림 창으로 알린다 (Windows 알림은 띄우지 않는다: 중복).
                     // 다른 PC 의 키가 승인을 기다리면 관리 화면의 서명 키로 바로 간다.
                     Severity::Critical if e.kind == "signer_pending" => self.raise_alert(App::pending_alert(e)),
-                    // 토큰 주인이 바뀌었다: 그 주인을 믿으려면 서명해 소유자로 더한다 (관리 화면의 GitHub).
+                    // 토큰 소유자가 바뀌었다: 그 소유자를 믿으려면 서명해 소유자로 더한다 (관리 화면의 GitHub).
                     Severity::Critical if e.kind == "gh_token_owner_changed" => self.raise_alert(App::owner_changed_alert(e)),
-                    // 거부된 요청이 쏟아짐(requests_flood) 등 그 밖의 긴급 사건은 알림 목록을 연다.
+                    // 거부된 요청이 쏟아짐(requests_flood) 등 그 밖의 긴급 이벤트는 알림 목록을 연다.
                     Severity::Critical => self.raise_alert(Alert { title: e.title.clone(), detail: e.detail.clone(), nav: None, tab: None }),
                     Severity::Warning => self.tray.notify(&e.title, &e.detail, Level::Warning),
                     _ => {
@@ -214,7 +214,7 @@ impl App {
             self.mark_events_seen();
         }
         self.update_tray();
-        // 사건이 왔으면 상태도 바뀌었을 가능성이 높다.
+        // 이벤트가 왔으면 상태도 바뀌었을 가능성이 높다.
         self.net.request_refresh();
         self.invalidate(WinKind::Main);
     }
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(shifted_row(Some(2), 10, 1, false), None, "보고 있지 않았으면 다음에 가장 최근 것부터");
     }
 
-    /// 거부된 뒤에 다시 요청해 승인받은 키: 지난 거부 사건을 뒤늦게 받아도 거부된 것으로 보지 않는다.
+    /// 거부된 뒤에 다시 요청해 승인받은 키: 지난 거부 이벤트를 뒤늦게 받아도 거부된 것으로 보지 않는다.
     #[test]
     fn old_declines_do_not_count() {
         let ev = |kind: &str, fp: &str| -> Event { serde_json::from_value(serde_json::json!({ "id": "000001", "type": kind, "fingerprint": fp })).unwrap() };

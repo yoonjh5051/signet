@@ -1,6 +1,6 @@
 //! 개발용 미리 보기: `signet --preview <폴더>` (디버그 빌드에만 있다).
 //!
-//! 앱을 띄우지 않고 화면과 아이콘을 예시 자료로 그려 그림 파일(`.raw`)로 남긴다. 상태·배포·알림은
+//! 앱을 띄우지 않고 화면과 아이콘을 예시 데이터로 그려 그림 파일(`.raw`)로 남긴다. 상태·배포·알림은
 //! `docs/examples` 의 응답 예시를 읽고, 그 시각을 지금 기준으로 옮겨서 "N분 전" 이 자연스럽게 나오게 한다.
 //! README 의 앱 사진(`docs/images`)은 이것으로 찍는다(`app-*.raw`, 1180×860).
 //! 이미 떠 있는 Signet 과 부딪치지 않고, 서버에 연결하지 않으며, 설정도 저장하지 않는다.
@@ -73,7 +73,7 @@ pub fn run(dir: &str) {
     let Ok(mut gfx) = Gfx::new() else { return };
     let dir = Path::new(dir);
     let _ = std::fs::create_dir_all(dir);
-    // 평소 쓰는 설정·상태를 읽지도 쓰지도 않는다: 빈 시험 폴더를 쓴다. 그래서 그림에 이 PC 의 기기 이름이나
+    // 평소 쓰는 설정·상태를 읽지도 쓰지도 않는다: 빈 테스트 폴더를 쓴다. 그래서 그림에 이 PC 의 기기 이름이나
     // 서버 주소가 실리지 않고, 고정된 서버 주소를 맞추느라 settings.json 을 고쳐 쓰는 일도 없다.
     let home = dir.join("home");
     let _ = std::fs::create_dir_all(&home);
@@ -98,7 +98,7 @@ pub fn run(dir: &str) {
                     ui.mark(Rect::new(0.0, 0.0, s as f32, s as f32), rgb(BRAND));
                 });
             }
-            // macOS 앱 아이콘의 재료 (assets/signet.icns). macOS 의 아이콘 규격대로 1024 가운데 824 를 채우고 둘레를 비운다.
+            // macOS 앱 아이콘의 재료 (assets/signet.icns). macOS 의 아이콘 규격대로 1024 중 824 를 채우고 둘레를 비운다.
             for s in [16, 32, 64, 128, 256, 512, 1024] {
                 let path = dir.join(format!("icns-{s}.raw"));
                 let _ = gfx::render_raw_on(&mut gfx, s, s, theme, crate::gfx::Color(0.0, 0.0, 0.0, 0.0), &path, |ui| {
@@ -167,7 +167,7 @@ pub fn run(dir: &str) {
         shot(&mut gfx, &app, theme, dir, &format!("7c-server-{sfx}"));
         app.manage.tab = crate::manage::Tab::Me;
 
-        // 필요한 프로그램: OpenSSH 없음 + git 옛 판, 그리고 다 있음.
+        // 필요한 프로그램: OpenSSH 없음 + git 옛 버전, 그리고 다 있음.
         use signet::deps::{Health, Report, Tool};
         let bad = Report {
             git: Tool { health: Health::TooOld, path: None, version: Some("2.30.1".into()) },
@@ -236,7 +236,7 @@ fn example<T: serde::de::DeserializeOwned + Default>(name: &str, delta: i64) -> 
     })
 }
 
-/// 예시 자료를 채운 앱: 키가 풀려 있고, 서버에 붙어 있다.
+/// 예시 데이터를 채운 앱: 키가 풀려 있고, 서버에 붙어 있다.
 fn sample_app(gfx: &mut Gfx, theme: Theme) -> App {
     let now = now_unix();
     let st = example_value("status.json");
@@ -252,7 +252,7 @@ fn sample_app(gfx: &mut Gfx, theme: Theme) -> App {
     app.deploys = example::<DeployList>("deploys.json", delta).deploys;
     app.signers = Some(example::<SignerList>("signers.json", delta).signers);
 
-    // 알림: 예시 파일 여럿을 모아 시각 순서로 번호를 다시 매긴다. 가장 늦은 사건이 몇 분 전이 되게 옮긴다.
+    // 알림: 예시 파일 여럿을 모아 시각 순서로 번호를 다시 매긴다. 가장 늦은 이벤트가 몇 분 전이 되게 옮긴다.
     let mut events = Vec::new();
     for f in ["events.json", "events-signer-added.json", "events-stack.json", "events-deploy.json", "events-stack-paused.json"] {
         events.extend(example::<EventBatch>(f, 0).events);
@@ -291,7 +291,7 @@ fn sample_app(gfx: &mut Gfx, theme: Theme) -> App {
     app.git.commit_sign = Some("true".into());
     app.git.tag_sign = Some("true".into());
 
-    // 서명 기록: 스택의 끝 커밋들(이 PC 에서 서명한 것)과 그 밖의 것 몇 개.
+    // 서명 기록: 스택의 마지막 커밋들(이 PC 에서 서명한 것)과 그 밖의 것 몇 개.
     let tips: Vec<(String, String, String, String)> = app
         .status
         .iter()
@@ -369,7 +369,7 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
     }
     app.deploy_log = None;
 
-    // 알림: 사건마다.
+    // 알림: 이벤트마다.
     app.view = View::Events;
     let n = app.state.events.len();
     for i in 0..n {
@@ -440,7 +440,7 @@ fn app_screens(gfx: &mut Gfx, dir: &Path) {
     app.vault.lock();
     app.prompt = Some(Prompt { job: None, approve: None, error: None, busy: false, signing: false, locks: 0 });
     shot_with(gfx, 440, 336, theme, dir, "app-unlock", |ui| crate::dialogs::prompt(ui, &app));
-    // 높이가 모자란 화면: 창이 줄어도 암호 칸과 단추가 남고, 배포본이 많아도 되돌리기 단추가 남는다.
+    // 높이가 부족한 화면: 창이 줄어도 암호 칸과 버튼이 남고, 배포본이 많아도 되돌리기 버튼이 남는다.
     app.prompt = Some(Prompt {
         job: None,
         approve: Some(Box::new(crate::manage::ApproveJob {

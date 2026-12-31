@@ -118,7 +118,7 @@ fn delete_by_ref(name: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// 진짜 키체인에 시험용 이름으로 넣었다 지운다.
+    /// 진짜 키체인에 테스트용 이름으로 넣었다 지운다.
     #[test]
     fn save_replaces_and_delete_removes() {
         let name = format!("signet:test:{}", crate::util::random_hex(8));

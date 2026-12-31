@@ -1,5 +1,5 @@
 #!/bin/bash
-# 빈 서버 시험. 새로 만든 Linux 서버에 docs/ai-setup.md 의 순서대로 설치하고, 실제 docker 로 배포해 본다.
+# 빈 서버 테스트. 새로 만든 Linux 서버에 docs/ai-setup.md 의 순서대로 설치하고, 실제 docker 로 배포해 본다.
 #
 #   sudo SIGNET_FRESH_SERVER=yes signet-server/tests/fresh-server.sh
 #
@@ -31,7 +31,7 @@ trouble() {
 }
 trap trouble EXIT
 
-# 문서의 코드 블록: block <언어> <그 안에 든 글>
+# 문서의 코드 블록: block <언어> <그 안에 든 텍스트>
 block() {
   python3 -I - "$GUIDE" "$1" "$2" <<'PY'
 import re, sys
@@ -57,7 +57,7 @@ push() {        # push <저장소> <제목> [git commit 옵션…]: 커밋해서
   dev "$1" add -A; dev "$1" commit -q --allow-empty -m "$2" "${@:3}"; send "$1"
 }
 send() { dev "$1" push -q origin main; TIP=$(dev "$1" rev-parse HEAD); systemctl start signet-watch; }
-# 배포 부품이 TIP 에 결론을 낼 때까지 기다린다. 타이머가 스스로 도는 것까지 시험이라 배포는 직접 부르지 않는다
+# 배포 프로세스가 TIP 에 결론을 낼 때까지 기다린다. 타이머가 스스로 도는 것까지 테스트라 배포는 직접 부르지 않는다
 wait_for() {    # wait_for <스택> <결과> [멈춘 단계]
   local f=$STATE/deploy/$1.json i
   for ((i = 0; i < 150; i++)); do
@@ -97,7 +97,7 @@ cd /opt/signet/signet-server
 ./install.sh --yes | tail -n 3
 (umask 077; signet init --proxy host --domain signet.example.test </dev/null > "$T/init.txt")      # 비밀번호가 들어 있어 보이지 않는다
 grep -q "관리자 계정" "$T/init.txt" || die "첫 관리 계정이 만들어지지 않음"
-systemctl is-active -q signet-ops && ok "창구가 떴음"
+systemctl is-active -q signet-ops && ok "API 서버가 떴음"
 signet doctor || true          # 스택과 키가 아직 없다는 말은 괜찮다
 
 say "4. 주소와 HTTPS"
@@ -110,7 +110,7 @@ for ((i = 0; i < 30; i++)); do
   code=$(curl -s -o /dev/null -w '%{http_code}' --cacert $CA https://signet.example.test/ops/v1/status || true)
   [[ $code == 401 ]] && break; sleep 1
 done
-[[ $code == 401 ]] && ok "토큰 없이 부르면 401" || die "창구가 $code 로 답함"
+[[ $code == 401 ]] && ok "토큰 없이 부르면 401" || die "API 서버가 $code 로 답함"
 
 say "5. 서명 키"
 signet add-signer alice-pc "$(cat /home/git/.ssh/git_signing.pub)"
@@ -166,14 +166,14 @@ wait_for myapp rejected 서명; shows myapp.example.test v2
 echo v3 | put myapp version.txt; push myapp "v3"
 wait_for myapp succeeded; shows myapp.example.test v3
 
-say "서명한 두 커밋을 단추로 합친 것과 같은 병합(서명 없음)은 다시 계산해 받는다"
+say "서명한 두 커밋을 버튼으로 합친 것과 같은 병합(서명 없음)은 다시 계산해 받는다"
 dev myapp switch -q -c feature; echo f | put myapp feature.txt; dev myapp add -A; dev myapp commit -q -m "기능"
 dev myapp switch -q main; echo v4 | put myapp version.txt; dev myapp add -A; dev myapp commit -q -m "v4"
 dev myapp merge -q --no-ff --no-gpg-sign -m "Merge pull request #1 from octocat/feature" feature; send myapp
 wait_for myapp succeeded; shows myapp.example.test v4
 [[ $(get $STATE/stacks/myapp.json signature.via) == merge ]] && ok "GitHub 병합으로 표시" || die "via 가 merge 가 아님"
 
-say "봇의 커밋(모르는 서명)을 단추로 합치면 거부되고, 로컬에서 병합해 서명하면 된다"
+say "봇의 커밋(모르는 서명)을 버튼으로 합치면 거부되고, 로컬에서 병합해 서명하면 된다"
 dev myapp switch -q -c bot; echo b | put myapp bot.txt; dev myapp add -A; dev myapp commit -q --no-gpg-sign -m "bump"
 dev myapp switch -q main; dev myapp merge -q --no-ff --no-gpg-sign -m "Merge pull request #2 from octocat/bot" bot; send myapp
 wait_for myapp rejected 서명
@@ -188,6 +188,22 @@ wait_for myapp failed "정책 검사"; get $STATE/deploy/myapp.json reason | gre
 shows myapp.example.test v4
 echo "NEW_NAME=x" >> /srv/myapp/.env; push myapp "채운 뒤"
 wait_for myapp succeeded
+
+say "compose 정책에 걸린 것을 고치거나 허용한다"
+cp /home/git/work/myapp/compose.yaml "$T/good.yaml"; docker network create edge-net >/dev/null
+sed 's/"127.0.0.1:3001:8080"/"3001:8080"/' "$T/good.yaml" | put myapp compose.yaml; push myapp "모든 주소에 엶"
+wait_for myapp failed "정책 검사"; shows myapp.example.test v4
+(signet check myapp || true) | tee "$T/check.txt"
+grep -qF '"3001:8080" → "127.0.0.1:3001:8080"' "$T/check.txt" && ok "check 가 고칠 줄을 보여 줌" || die "고칠 줄이 없음"
+{ sed 's|^    env_file: .env$|&\n    volumes: ["/etc/localtime:/etc/localtime:ro"]\n    networks: [default, edge]|' "$T/good.yaml"
+  printf '\nnetworks:\n  edge: {name: edge-net, external: true}\n'; } > "$T/c.yaml"
+put myapp compose.yaml < "$T/c.yaml"; push myapp "프록시의 네트워크"
+wait_for myapp failed "정책 검사"
+(signet check myapp || true) | tee "$T/check.txt"; ! grep -q localtime "$T/check.txt" || die "시간대 파일이 막힘"
+grep -o 'sudo signet allow myapp .*' "$T/check.txt" > "$T/allow.sh"; cat "$T/allow.sh"; bash -eu "$T/allow.sh"
+signet check myapp && ok "보여 준 명령을 돌린 뒤에는 문제 없음" || die "허용한 뒤에도 걸림"
+push myapp "허용한 뒤"
+wait_for myapp succeeded; shows myapp.example.test v4
 
 say "서브모듈과 Git LFS 파일"
 printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 5\n' 0 | put myapp logo.bin
@@ -225,7 +241,8 @@ release() {     # CI 가 새 이미지를 올린다. 이 서버에는 아무 이
   [[ -z $have ]] || docker tag "$have" $IMG
 }
 release i1
-add_stack imgapp --enforce
+add_stack imgapp --enforce --proxy-network edge-net
+[[ $(signet allow imgapp) == "networks: edge-net" ]] && ok "프록시 네트워크를 허용한 채로 추가됨" || die "허용 목록이 다름"
 image_compose() { put imgapp compose.yaml <<X
 services:
   web:
@@ -246,7 +263,7 @@ grep -q pull_policy "$STATE/deploy-logs/$(get $STATE/deploy/imgapp.json last_id)
 image_compose "    pull_policy: always"; push imgapp "pull_policy: always"
 wait_for imgapp succeeded; shows imgapp.example.test i2
 
-say "명령줄 도구로 등록하고 다룬다 (HTTPS 와 창구를 거쳐)"
+say "명령줄 도구로 등록하고 다룬다 (HTTPS 와 API 서버를 거쳐)"
 BOB=$(openssl rand -hex 12); printf '%s\n' "$BOB" | signet add-account bob --role deployer >/dev/null
 as_git ssh-keygen -q -t ed25519 -N "" -f /home/git/.ssh/id_ed25519; chmod 600 /home/git/.ssh/id_ed25519
 install -m 644 $CA "$T/ca.crt"
@@ -255,14 +272,14 @@ ctl enroll https://signet.example.test/ops/v1 --name bob-laptop --user bob
 signet approve-signer bob-laptop
 for ((i = 0; i < 30; i++)); do ctl status > "$T/status.txt" && break; sleep 2; done
 grep -q myapp "$T/status.txt" && ok "승인된 뒤 상태가 보임" || { cat "$T/status.txt"; die "상태를 읽지 못함"; }
-ctl pause myapp --reason 시험; for ((i = 0; i < 20; i++)); do [[ -e $STATE/deploy/myapp.paused ]] && break; sleep 1; done
+ctl pause myapp --reason 테스트; for ((i = 0; i < 20; i++)); do [[ -e $STATE/deploy/myapp.paused ]] && break; sleep 1; done
 [[ -e $STATE/deploy/myapp.paused ]] && ok "일시정지" || die "일시정지가 반영되지 않음"
 ctl resume myapp; for ((i = 0; i < 20; i++)); do [[ ! -e $STATE/deploy/myapp.paused ]] && break; sleep 1; done
 [[ ! -e $STATE/deploy/myapp.paused ]] && ok "재개" || die "재개가 반영되지 않음"
 
 say "갱신"
 if ./install.sh --yes --require-signed > "$T/up.txt" 2>&1; then die "--require-signed 가 남의 서명을 받음"; fi
-grep -q "직접 서명해" "$T/up.txt" && ok "--require-signed 는 까닭을 적고 멈춤" || { cat "$T/up.txt"; die "까닭이 없음"; }
+grep -q "직접 서명해" "$T/up.txt" && ok "--require-signed 는 이유를 적고 멈춤" || { cat "$T/up.txt"; die "이유가 없음"; }
 ./install.sh --yes | tail -n 1
 echo v6 | put myapp version.txt; dev myapp add version.txt; dev myapp commit -q -m "v6"; send myapp
 wait_for myapp succeeded; shows myapp.example.test v6

@@ -18,12 +18,12 @@ pub fn short_fp(fp: &str) -> String {
     }
 }
 
-/// 서명 키의 지문 꼴인가: `SHA256:` 과 base64 43자. 서버가 보내는 지문은 늘 이 꼴이다.
+/// 서명 키의 지문 형식인가: `SHA256:` 과 base64 43자. 서버가 보내는 지문은 항상 이 형식이다.
 pub fn valid_fp(fp: &str) -> bool {
     fp.strip_prefix("SHA256:").is_some_and(|b| b.len() == 43 && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/')))
 }
 
-/// 지문 전체를 두 줄로 나눈 것. 한 줄에 다 넣으면 창 폭에 잘려 뒤쪽을 견줄 수 없다.
+/// 지문 전체를 두 줄로 나눈 것. 한 줄에 다 넣으면 창 폭에 잘려 뒤쪽을 비교할 수 없다.
 pub fn fp_lines(fp: &str) -> (&str, &str) {
     fp.split_at_checked(29).unwrap_or((fp, ""))
 }
@@ -48,10 +48,10 @@ pub fn prompt(ui: &mut Ui, app: &App) {
     let (w, h) = (ui.w, ui.h);
     let pad = 28.0;
     let inner = w - pad * 2.0;
-    // 화면이 낮아 창이 줄었다: 표식을 빼고 사이를 좁혀 암호 칸과 단추가 창 안에 남게 한다.
+    // 화면이 낮아 창이 줄었다: 표식을 빼고 사이를 좁혀 암호 칸과 버튼이 창 안에 남게 한다.
     let tight = h < prompt_height(p) - 1.0;
 
-    // Windows 에서는 제목 표시줄이 없는 창이라 닫기 단추를 직접 둔다. 바탕 어디를 잡아도 창이 움직인다.
+    // Windows 에서는 제목 표시줄이 없는 창이라 닫기 버튼을 직접 둔다. 바탕 어디를 잡아도 창이 움직인다.
     if cfg!(windows) {
         ui.caption_button(Rect::new(w - 46.0, 0.0, 46.0, 32.0), glyph::WIN_CLOSE, Action::PromptCancel, true);
     }
@@ -147,7 +147,7 @@ pub fn prompt(ui: &mut Ui, app: &App) {
         ui.text(Rect::new(pad + 2.0, y, inner, 18.0), "잠금을 풀면 다음 서명부터 암호를 묻지 않습니다.", font(12.0), t.text3);
     }
 
-    // 단추
+    // 버튼
     let by = h - if tight { 12.0 } else { 28.0 } - 40.0;
     let bw = (inner - 12.0) / 2.0;
     let go = if p.approve.is_some() {
@@ -270,7 +270,7 @@ fn card_height(ui: &mut Ui, app: &App, ob: &Onboard, w: f32) -> f32 {
     96.0 + missing + body + err + 78.0
 }
 
-/// 시작하기 화면에서 빠진 프로그램을 알리는 글. 등록 단계는 서버만 쓰므로 보이지 않는다.
+/// 시작하기 화면에서 빠진 프로그램을 알리는 텍스트. 등록 단계는 서버만 쓰므로 보이지 않는다.
 fn deps_box_text(app: &App, ob: &Onboard) -> Option<String> {
     let d = app.deps.as_ref().filter(|d| !d.ok() && ob.step != ObStep::Enroll)?;
     let parts: Vec<String> = [(deps::Dep::OpenSsh, "OpenSSH"), (deps::Dep::Git, "git")]
@@ -281,7 +281,7 @@ fn deps_box_text(app: &App, ob: &Onboard) -> Option<String> {
     Some(format!("서명에 필요한 프로그램이 준비되지 않았습니다. {}", parts.join(" ")))
 }
 
-/// 빠진 프로그램 알림과 설치 단추. 설치를 마치면 알아서 다시 확인해 사라진다.
+/// 빠진 프로그램 알림과 설치 버튼. 설치를 마치면 알아서 다시 확인해 사라진다.
 fn deps_box(ui: &mut Ui, app: &App, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     let (Some(text), Some(d)) = (deps_box_text(app, ob), app.deps.as_ref()) else { return y };
     let (fg, bg) = ui.tone(Tone::Danger);
@@ -367,7 +367,7 @@ pub fn onboard(ui: &mut Ui, app: &App) {
         status_box(ui, x, y, inner, Tone::Danger, glyph::ERROR, e);
     }
 
-    // 아래 단추
+    // 아래 버튼
     let by = card.bottom() - 28.0 - 36.0;
     let right = card.right() - 32.0;
     let (primary, primary_action, secondary): (&str, Action, Option<(&str, Action)>) = match ob.step {
@@ -427,7 +427,7 @@ fn step_key(ui: &mut Ui, ob: &Onboard, x: f32, mut y: f32, w: f32) -> f32 {
     y + bh + 10.0
 }
 
-/// 등록은 접수됐지만 관리자가 승인해야 할 때 보이는 안내 (0.13 부터 첫 키가 아니면 늘 그렇다).
+/// 등록은 접수됐지만 관리자가 승인해야 할 때 보이는 안내 (0.13 부터 첫 키가 아니면 항상 그렇다).
 /// 같은 이름의 기기가 있어서 기다리는 경우도 이 안내 하나로 알린다 (`replaces_text` 가 덧붙는다).
 const PENDING_TEXT: &str = "등록 요청을 보냈습니다. 관리자의 승인을 기다립니다. 이미 허용된 키가 있는 PC의 관리 화면에서 승인하면 배포 상태와 알림이 보이기 시작합니다. 승인할 PC가 없으면 서버에서 signet add-signer로 넣습니다.";
 
@@ -569,7 +569,7 @@ fn stack_redeploy_text(name: &str) -> String {
     format!("{name}의 마지막 커밋 배포를 한 번 더 시도합니다. 서명·이력·CI 확인은 처음과 똑같이 다시 합니다. 다른 커밋으로 되돌리는 기능은 아닙니다.")
 }
 
-/// 확인 단계에 보이는 글. 무엇이 일어나는지만 적는다.
+/// 확인 단계에 보이는 텍스트. 무엇이 일어나는지만 적는다.
 fn stack_confirm_text(d: &StackDialog) -> String {
     let name = &d.name;
     let commit = short_hash(&d.commit);
@@ -587,7 +587,7 @@ fn stack_confirm_text(d: &StackDialog) -> String {
     }
 }
 
-/// 요청마다 다른 말: (창 제목, 보내는 단추, 조심할 일인가).
+/// 요청마다 다른 말: (창 제목, 보내는 버튼, 조심할 일인가).
 fn stack_op_words(op: StackOp) -> (&'static str, &'static str, bool) {
     match op {
         StackOp::Add => ("스택 등록", "등록", false),
@@ -604,8 +604,8 @@ fn stack_op_words(op: StackOp) -> (&'static str, &'static str, bool) {
 
 const TARGET_ROW_H: f32 = 46.0;
 
-/// 확인 글 아래에 더 그리는 것의 높이: 일시정지의 사유 칸, 되돌리기의 배포본 목록, 승인할 커밋의 제목.
-/// `room` 은 창 안에 남은 높이다. 배포본 목록은 거기까지만 늘리고 나머지는 굴려서 본다(두 줄은 늘 보인다).
+/// 확인 텍스트 아래에 더 그리는 것의 높이: 일시정지의 사유 칸, 되돌리기의 배포본 목록, 승인할 커밋의 제목.
+/// `room` 은 창 안에 남은 높이다. 배포본 목록은 거기까지만 늘리고 나머지는 스크롤해서 본다(두 줄은 항상 보인다).
 fn confirm_extra_height(d: &StackDialog, room: f32) -> f32 {
     match d.op {
         StackOp::Pause => 60.0 + 14.0,
@@ -624,7 +624,7 @@ fn confirm_extra(ui: &mut Ui, d: &StackDialog, x: f32, y: f32, w: f32, extra: f3
     match d.op {
         StackOp::Pause => labeled_field(ui, x, y, w, "사유 (선택, 200자까지)", EditId::StackReason, false),
         StackOp::Remove if d.signed => {
-            // 제외하면서 치울 것. 폴더를 지우려면 컨테이너부터 내려야 해서, 고르면 위의 것도 같이 켜진다.
+            // 제외하면서 정리할 것. 폴더를 지우려면 컨테이너부터 내려야 해서, 고르면 위의 것도 같이 켜진다.
             for (i, (label, on, action)) in [(STACK_DOWN_LABEL, d.down, Action::StackToggleDown), (STACK_WIPE_LABEL, d.wipe, Action::StackToggleWipe)].into_iter().enumerate() {
                 let ry = y + i as f32 * CLEANUP_ROW_H;
                 ui.text(Rect::new(x + 2.0, ry, w - 56.0, 22.0), label, font(13.0), t.text);
@@ -800,7 +800,7 @@ fn picker(ui: &mut Ui, d: &StackDialog, x: f32, mut y: f32, w: f32, list_h: f32)
     y
 }
 
-/// 스택 등록·제외·재배포 창. 로그인 → (저장소 → 브랜치 →) 요청 → 결과 사건 순서로 바뀐다.
+/// 스택 등록·제외·재배포 창. 로그인 → (저장소 → 브랜치 →) 요청 → 결과 이벤트 순서로 바뀐다.
 pub fn stack(ui: &mut Ui, app: &App) {
     let t = ui.t;
     let Some(d) = &app.stack_dlg else { return };
@@ -819,7 +819,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
         _ => String::new(),
     };
     let err = d.error.as_ref().filter(|_| login || ready).map(|e| box_height(ui, e, inner)).unwrap_or(0.0);
-    // 카드의 위아래 여백, 머리, 단추, 오류를 뺀 높이
+    // 카드의 위아래 여백, 머리, 버튼, 오류를 뺀 높이
     let room = h - 40.0 - 20.0 - 96.0 - 78.0 - err;
     let extra = confirm_extra_height(d, room - box_height(ui, &confirm_text, inner));
     // 저장소 목록은 창 높이에 맞춰 늘이고 줄인다.
@@ -922,7 +922,7 @@ pub fn stack(ui: &mut Ui, app: &App) {
         }
     }
 
-    // 아래 단추
+    // 아래 버튼
     let by = card.bottom() - 28.0 - 36.0;
     let right = card.right() - 32.0;
     let (primary, action, enabled, close): (&str, Action, bool, bool) = match &d.phase {

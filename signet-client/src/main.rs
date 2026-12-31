@@ -1,7 +1,7 @@
 //! signet — 트레이(macOS 는 메뉴 막대)에 상주하는 git 서명 키 관리 에이전트.
 //!
 //! - 잠금 상태를 보여 주고, 잠긴 채로 서명 요청이 오면 암호 창을 띄운다.
-//! - 서버 창구에서 배포 상태와 사건을 받아 창과 운영체제의 알림으로 보여 준다 (조회 전용).
+//! - 서버 API에서 배포 상태와 이벤트를 받아 창과 운영체제의 알림으로 보여 준다 (조회 전용).
 //!
 //! 운영체제마다 다른 것은 `win`(창)·`tray`·`gfx` 의 `backend` 에만 있다. macOS 의 것은 `mac/` 에 있고, 이름과 뜻이 Windows 의 것과 같다.
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -40,7 +40,7 @@ fn main() {
         let _ = std::fs::write(signet::paths::data_dir().join("crash.log"), format!("{info}\n"));
     }));
 
-    // 어디서 띄웠든 작업 폴더를 앱이 있는 폴더로 옮긴다. 띄운 곳의 폴더(커밋하던 저장소 등)를 붙잡지 않는다.
+    // 어디서 띄웠든 작업 폴더를 앱이 있는 폴더로 옮긴다. 띄운 곳의 폴더(커밋하던 저장소 등)를 계속 쓰지 않는다.
     if let Some(dir) = signet::paths::exe_dir() {
         let _ = std::env::set_current_dir(dir);
     }

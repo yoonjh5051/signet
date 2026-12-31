@@ -60,12 +60,12 @@ python3 signet-cli/signetctl.py deploys --limit 10          # 1~200건, 기본 2
 python3 signet-cli/signetctl.py deploy 1797682463-shop      # 기록 하나와 로그
 python3 signet-cli/signetctl.py events --follow             # 알림을 계속 받기 (Ctrl+C로 끝냅니다)
 python3 signet-cli/signetctl.py pause shop --reason "DB 점검"
-python3 signet-cli/signetctl.py approve shop                # 기다리는 커밋을 보여 주고 되묻습니다
+python3 signet-cli/signetctl.py approve shop                # 기다리는 커밋을 보여 주고 한 번 더 묻습니다
 ```
 
-- 조회 명령에 `--json`을 붙이면 서버의 응답을 그대로 냅니다. `events --follow`는 늘 글로 냅니다.
+- 조회 명령에 `--json`을 붙이면 서버의 응답을 그대로 냅니다. `events --follow`는 항상 텍스트로 냅니다.
 - `events`는 최근 알림을 30건 보여 줍니다(`--limit`으로 1~500건). `--follow` 중에 연결이 끊기면 간격을 늘려 가며 다시 받습니다.
-- 배포를 다루는 명령은 할 때마다 로그인합니다. 다른 계정으로 하려면 `--user`를, 되묻지 않게 하려면 `approve`나 `reject`에 `--yes`를 붙입니다. 결과는 `events`로 옵니다.
+- 배포를 다루는 명령은 할 때마다 로그인합니다. 다른 계정으로 하려면 `--user`를, 확인을 묻지 않게 하려면 `approve`나 `reject`에 `--yes`를 붙입니다. 결과는 `events`로 옵니다.
 
 ## 어디에 무엇을 두나
 
@@ -75,20 +75,20 @@ python3 signet-cli/signetctl.py approve shop                # 기다리는 커�
 | 비밀번호, OTP 코드 | 저장하지 않습니다. 명령줄 인자로도 받지 않습니다 |
 | 로그인 세션 | 저장하지 않습니다. 명령이 끝나면 닫습니다 |
 
-| 환경 변수 | 쓰임 |
+| 환경 변수 | 용도 |
 |---|---|
 | `SIGNETCTL_CONFIG` | 설정 파일의 자리를 바꿉니다 |
 | `SIGNET_SERVER`, `SIGNET_TOKEN` | 설정 파일보다 먼저 쓰는 서버와 토큰. 다른 서버를 가리킬 때는 둘 다 적습니다 |
 
-서버 주소는 `https`만 받고, 다른 주소로 넘기는 응답은 따라가지 않습니다. 서버에서 온 글에 든 제어 문자는 `?`로 바꿔 보여 줍니다.
+서버 주소는 `https`만 받고, 다른 주소로 넘기는 응답은 따라가지 않습니다. 서버에서 온 텍스트에 든 제어 문자는 `?`로 바꿔 보여 줍니다.
 
-## 시험
+## 테스트
 
 ```bash
 cd signet-cli && python3 -m unittest discover -s tests
 ```
 
-[명세](../docs/ops-api-spec.md)대로 답하는 가짜 창구를 띄워 명령을 돌려 봅니다. 서버 없이 화면만 보고 싶으면 [예시 창구](../docs/examples/mock-ops.py)를 띄우고 붙이세요. 이 PC 자신의 주소만 `http`를 받습니다.
+[명세](../docs/ops-api-spec.md)대로 답하는 가짜 API 서버를 띄워 명령을 돌려 봅니다. 서버 없이 화면만 보고 싶으면 [예시 API 서버](../docs/examples/mock-ops.py)를 띄우고 붙이세요. 이 PC 자신의 주소만 `http`를 받습니다.
 
 ```bash
 SIGNET_SERVER=http://127.0.0.1:8787/ops/v1 SIGNET_TOKEN=sgt_xxxxxxxxxxxxxxxxxxxxxxxx python3 signet-cli/signetctl.py status

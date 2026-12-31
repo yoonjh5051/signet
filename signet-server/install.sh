@@ -2,7 +2,7 @@
 # signet-server 설치·갱신. 집 LAN 에서 root 로 직접 실행한다(자동 배포 대상이 아니다).
 #   sudo ./install.sh          차이를 보여 주고 물어본 뒤 설치
 #   sudo ./install.sh --yes    묻지 않고 설치
-#   sudo ./install.sh --require-signed   받은 커밋(HEAD)이 이 서버가 허락한 키로 서명돼 있을 때만 설치
+#   sudo ./install.sh --require-signed   받은 커밋(HEAD)이 이 서버가 허용한 키로 서명돼 있을 때만 설치
 #   --no-start                 유닛을 켜지 않는다(이미 꺼 둔 서버를 갱신할 때)
 # 계정·폴더·유닛을 만들고 코드를 /usr/local/lib/signet 에 복사한다.
 # /etc/signet 의 설정(projects.toml, allowed_signers, 키, 토큰)은 없을 때만 만든다 — 덮어쓰지 않는다.
@@ -62,19 +62,19 @@ done
 # 프로그램을 실행할 수 있다. 소스 저장소는 root 소유여야 하고, 그래도 실행에 닿는 설정은 끈다.
 GITDIR=$(cd "$SRC" && git -c safe.directory='*' -c core.fsmonitor=false rev-parse --absolute-git-dir 2>/dev/null || true)
 if [[ -n $GITDIR ]] && [[ $(stat -c %u "$GITDIR") != 0 || $(stat -c %u "$GITDIR/config" 2>/dev/null || echo 0) != 0 ]]; then
-  echo "소스 저장소($GITDIR)의 주인이 root 가 아닙니다. root 로 git 을 돌리면 그 설정이 root 로 프로그램을 실행할 수 있어 설치하지 않습니다." >&2
+  echo "소스 저장소($GITDIR)의 소유자가 root 가 아닙니다. root 로 git 을 돌리면 그 설정이 root 로 프로그램을 실행할 수 있어 설치하지 않습니다." >&2
   echo "  sudo chown -R root:root $(dirname "$GITDIR")   또는 root 로 다시 clone 하세요." >&2
   exit 1
 fi
 G=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -c safe.directory='*' -c core.fsmonitor=false
    -c core.hooksPath=/dev/null -c gpg.ssh.program=ssh-keygen -C "$SRC")
 VERSION=$(tr -d ' \n' < "$SRC/VERSION" 2>/dev/null || echo "?")
-# 서명은 이 서버가 허락한 키로만 확인한다. 저장소에 든 키로 확인하면 받은 코드가 자기 자신을 보증하는 셈이다.
+# 서명은 이 서버가 허용한 키로만 확인한다. 저장소에 든 키로 확인하면 받은 코드가 자기 자신을 보증하는 것과 같다.
 SIGNERS=$ETC/allowed_signers
 if [[ ! -s $SIGNERS ]]; then
   SIGNERS="$SRC/etc/allowed_signers"
   if (( NEED_SIG )); then
-    echo "--require-signed: 이 서버에 허락한 키($ETC/allowed_signers)가 없어 서명을 확인할 수 없습니다. 설치하지 않습니다." >&2
+    echo "--require-signed: 이 서버에 허용한 키($ETC/allowed_signers)가 없어 서명을 확인할 수 없습니다. 설치하지 않습니다." >&2
     exit 1
   fi
 fi
@@ -89,14 +89,14 @@ if "${G[@]}" rev-parse HEAD >/dev/null 2>&1; then
   fi
 fi
 case $SIGNED in
-  valid) echo "서명 확인: HEAD 는 이 서버가 허락한 키로 서명돼 있습니다." ;;
+  valid) echo "서명 확인: HEAD 는 이 서버가 허용한 키로 서명돼 있습니다." ;;
   dirty) echo "서명 확인: 커밋하지 않은 변경이 있어 서명으로 보증되지 않는 코드입니다." ;;
-  *)     echo "서명 확인: HEAD 에 이 서버가 허락한 키의 서명이 없습니다." ;;
+  *)     echo "서명 확인: HEAD 에 이 서버가 허용한 키의 서명이 없습니다." ;;
 esac
 if (( NEED_SIG )) && [[ $SIGNED != valid ]]; then
   echo "--require-signed: 설치하지 않습니다." >&2
-  echo "  이 옵션은 끝 커밋을 이 서버에 등록한 키로 직접 서명해 올리는 경우에 씁니다. 남이 만든 signet 을 받아 쓰거나" >&2
-  echo "  끝 커밋이 GitHub 의 병합 커밋이면 늘 여기서 멈춥니다. 그때는 옵션 없이 실행해 차이를 보고 설치하세요." >&2
+  echo "  이 옵션은 마지막 커밋을 이 서버에 등록한 키로 직접 서명해 올리는 경우에 씁니다. 남이 만든 signet 을 받아 쓰거나" >&2
+  echo "  마지막 커밋이 GitHub 의 병합 커밋이면 항상 여기서 멈춥니다. 그때는 옵션 없이 실행해 차이를 보고 설치하세요." >&2
   exit 1
 fi
 
@@ -122,15 +122,15 @@ install -d -o root   -g root       -m 755  $ETC/stacks.d $LIB/templates
 install -o root -g root -m 755 "$SRC"/templates/*.sh $LIB/templates/
 # 감시가 GitHub 에 붙을 때 확인하는 호스트 키. 없을 때만 넣는다.
 [[ -e $ETC/watch/known_hosts ]] || install -o root -g root -m 644 "$SRC/etc/github_known_hosts" $ETC/watch/known_hosts
-# 0.13 에서 관리 화면의 계정 요청을 없앴다. 예전 폴더가 남아 있으면 알린다(바깥 화면이 물고 있을 수 있어 지우지 않는다).
-[[ -d $VAR/accounts ]] && echo "참고: $VAR/accounts 는 더 쓰지 않습니다. 이 폴더를 물고 있는 컨테이너에서 빼고 지워 주세요 (UPGRADING.md 0.13.0)."
+# 0.13 에서 관리 화면의 계정 요청을 없앴다. 예전 폴더가 남아 있으면 알린다(외부 화면이 마운트했을 수 있어 지우지 않는다).
+[[ -d $VAR/accounts ]] && echo "참고: $VAR/accounts 는 더 쓰지 않습니다. 이 폴더를 마운트한 컨테이너에서 빼고 지워 주세요 (UPGRADING.md 0.13.0)."
 [[ -e $ETC/gh-owner ]] || install -o root -g root -m 644 /dev/null $ETC/gh-owner
 # 이 서버의 식별자(무작위). 앱이 서버 여러 대를 구분하는 데 쓴다. 없을 때만 만든다.
 if [[ ! -s $ETC/server-id ]]; then
   ( umask 022; head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' > $ETC/server-id.new; echo >> $ETC/server-id.new )
   chown root:root $ETC/server-id.new; chmod 644 $ETC/server-id.new; mv $ETC/server-id.new $ETC/server-id
 fi
-# 창구가 계정 확인을 마친 요청을 내려놓는 곳. 없을 때만 만든다(이미 있으면 주인을 건드리지 않는다).
+# API 서버가 계정 확인을 마친 요청을 내려놓는 곳. 없을 때만 만든다(이미 있으면 소유자를 건드리지 않는다).
 [[ -d $VAR/enroll ]] || install -d -o signet-ops -g signet-ops -m 700 $VAR/enroll
 
 rm -rf $LIB/signet.new
@@ -171,20 +171,20 @@ systemctl try-restart signet-verify.path signet-enroll.path signet-repos.path   
 systemctl enable -q signet-ops.service
 systemctl restart signet-ops.service
 
-# 창구가 실제로 떴는지 본다. 떠 있지 않으면 설치가 끝났다고 말하지 않는다.
+# API 서버가 실제로 떴는지 본다. 떠 있지 않으면 설치가 끝났다고 말하지 않는다.
 sleep 2
 if ! systemctl is-active -q signet-ops.service; then
-  echo "창구(signet-ops)가 뜨지 않았습니다. 아래 기록을 확인해 주세요." >&2
+  echo "API 서버(signet-ops)가 뜨지 않았습니다. 아래 기록을 확인해 주세요." >&2
   journalctl -u signet-ops -n 15 --no-pager >&2 || true
   echo "흔한 원인: [ops] listen 의 주소가 아직 없거나(docker 네트워크) 포트를 다른 프로그램이 쓰고 있습니다." >&2
   exit 1
 fi
-# 창구는 기본으로 이 서버 안(localhost)에서 오는 요청만 받는다. 다른 주소에서 듣게 해 두고
-# 허용 대역을 더하지 않으면 요청이 말없이 버려진다(접속하는 쪽은 시간 초과만 본다).
+# API 서버는 기본으로 이 서버 안(localhost)에서 오는 요청만 받는다. 다른 주소에서 듣게 해 두고
+# 허용 대역을 더하지 않으면 요청이 아무 알림 없이 버려진다(접속하는 쪽은 시간 초과만 본다).
 LISTEN=$(/usr/bin/python3 -I -c 'import tomllib,sys
 print((tomllib.load(open(sys.argv[1],"rb")).get("ops") or {}).get("listen","127.0.0.1:3300"))' $ETC/projects.toml 2>/dev/null || echo "?")
 if [[ $LISTEN != 127.* && $LISTEN != "?" ]] && ! grep -qs '^IPAddressAllow=' /etc/systemd/system/signet-ops.service.d/*.conf; then
-  echo "주의: 창구가 $LISTEN 에서 듣지만 허용 대역이 localhost 뿐입니다."
+  echo "주의: API 서버가 $LISTEN 에서 듣지만 허용 대역이 localhost 뿐입니다."
   echo "      /etc/systemd/system/signet-ops.service.d/local.conf 에 [Service] IPAddressAllow=<대역> 을 더해야 합니다."
 fi
 echo "설치 완료: $VERSION $COMMIT (dirty=$DIRTY)"

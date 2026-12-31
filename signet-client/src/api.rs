@@ -1,4 +1,4 @@
-//! 서버 창구가 주는 응답의 형식 (docs/ops-api-spec.md).
+//! 서버 API가 주는 응답의 형식 (docs/ops-api-spec.md).
 //!
 //! 지킬 것: 모르는 필드는 무시하고, 모르는 enum 값은 `Unknown` 으로 받고,
 //! `null` 이 올 수 있는 값은 `Option` 으로 받는다. `id`·`cursor` 는 문자열이다.
@@ -76,13 +76,13 @@ pub struct Status {
 
 impl Status {
     /// 일시정지·승인·되돌리기 요청을 받는 서버인가 (0.10 부터).
-    /// 예전 서버에는 그 단추를 내놓지 않는다.
+    /// 예전 서버에는 그 버튼을 내놓지 않는다.
     pub fn has_controls(&self) -> bool {
         self.server_version.as_ref().and_then(|v| v.version.as_deref()).and_then(parse_version).is_some_and(|v| v >= (0, 10))
     }
 
-    /// 스택 추가·제외에 서명한 승인을 받고, 제외하면서 컨테이너와 폴더를 치워 주는 서버인가 (0.16 부터).
-    /// 예전 서버에는 승인을 붙이지 않고 치우는 선택도 내놓지 않는다(받지 않는 것을 고르게 하지 않는다).
+    /// 스택 추가·제외에 서명한 승인을 받고, 제외하면서 컨테이너와 폴더를 정리해 주는 서버인가 (0.16 부터).
+    /// 예전 서버에는 승인을 붙이지 않고 정리하는 선택도 내놓지 않는다(받지 않는 것을 고르게 하지 않는다).
     pub fn signed_stacks(&self) -> bool {
         self.server_version.as_ref().and_then(|v| v.version.as_deref()).and_then(parse_version).is_some_and(|v| v >= (0, 16))
     }
@@ -101,17 +101,17 @@ fn parse_version(v: &str) -> Option<(u32, u32)> {
 #[serde(default)]
 pub struct RemoteStacks {
     /// 서버가 이 값을 주었는가. 관리자가 아닌 계정의 조회 토큰에는 주지 않는다(0.13, 명세 3.1).
-    /// `/status` 의 `github` 도 같이 빠지므로, `github` 가 없는 까닭을 이것으로 가른다.
+    /// `/status` 의 `github` 도 같이 빠지므로, `github` 가 없는 이유를 이것으로 가른다.
     #[serde(default = "yes")]
     pub given: bool,
     #[serde(deserialize_with = "nd")]
     pub enabled: bool,
     /// 추가할 수 있는 저장소의 소유자.
     pub owner: Option<String>,
-    /// 토큰 주인과 서버 설정에 적은 조직 전체 (v0.10).
+    /// 토큰 소유자와 서버 설정에 적은 조직 전체 (v0.10).
     #[serde(deserialize_with = "nd")]
     pub owners: Vec<String>,
-    /// 그 가운데 관리 화면에서 더한 것. 이것만 지울 수 있다 (나머지는 토큰 주인과 서버 설정에 적힌 것).
+    /// 그중 관리 화면에서 더한 것. 이것만 지울 수 있다 (나머지는 토큰 소유자와 서버 설정에 적힌 것).
     #[serde(deserialize_with = "nd")]
     pub owners_added: Vec<String>,
     #[serde(deserialize_with = "nd")]
@@ -187,7 +187,7 @@ pub struct Stack {
     pub hosts: Vec<String>,
     /// 표시용 묶음 이름 (v0.10).
     pub group: Option<String>,
-    /// 이 스택에 허락된 서명자. 없으면 제한이 없다 (v0.10).
+    /// 이 스택에 허용된 서명자. 없으면 제한이 없다 (v0.10).
     pub signers: Option<Vec<String>>,
     /// 일시정지한 스택이면 누가 언제 왜 멈췄는지 (v0.10).
     pub paused: Option<Paused>,
@@ -196,7 +196,7 @@ pub struct Stack {
     /// 되돌릴 수 있는 배포본, 최근 것부터. 원격 되돌리기를 켠 서버만 준다 (v0.10).
     #[serde(deserialize_with = "nd")]
     pub rollback_to: Vec<RollbackTarget>,
-    /// 끝 커밋이 배포본에서 이어지지 않아 거부된 상태 (v0.14). 서명한 승인으로 이어 받을 수 있다.
+    /// 마지막 커밋이 배포본에서 이어지지 않아 거부된 상태 (v0.14). 서명한 승인으로 이어 받을 수 있다.
     /// 이어 받지 못하는 서버이거나 그런 상태가 아니면 없다.
     pub history_blocked: Option<HistoryBlocked>,
     /// 서버가 새 커밋을 받지 못하고 있으면 언제부터, 왜 그런지 (0.15.6). 그동안 마지막 커밋과 상태는 그전에 받은 것이다.
@@ -215,11 +215,11 @@ pub struct WatchError {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct HistoryBlocked {
-    /// 거부된 끝 커밋. 이어 받기 승인의 대상이다.
+    /// 거부된 마지막 커밋. 이어 받기 승인의 대상이다.
     pub commit: Option<String>,
     /// 지금 배포본.
     pub deployed: Option<String>,
-    /// 이미 이어 받기를 승인한 서명자. 배포 부품이 다음 주기에 배포한다.
+    /// 이미 이어 받기를 승인한 서명자. 배포 프로세스가 다음 주기에 배포한다.
     pub accepted_by: Option<String>,
 }
 
@@ -250,7 +250,7 @@ pub struct Paused {
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Approval {
-    /// 지금 끝 커밋을 올리려면 승인이 필요한가. `scope` 가 `merges` 면 GitHub 병합으로 받은 커밋일 때만 true 다.
+    /// 지금 마지막 커밋을 올리려면 승인이 필요한가. `scope` 가 `merges` 면 GitHub 병합으로 받은 커밋일 때만 true 다.
     #[serde(deserialize_with = "nd")]
     pub required: bool,
     /// (v0.15) `all`(모든 배포) / `merges`(GitHub 병합으로 받은 배포만). 옛 서버는 보내지 않는다(그때는 `all`).
@@ -278,7 +278,7 @@ impl Approval {
 
 /// 이 계정이 그 스택의 배포를 승인할 수 있는가 (명세 6.11).
 /// 승인자를 적어 둔 스택은 거기 있는 `deployer` 이상의 계정, 아니면 `admin` 이다.
-/// 역할을 모르면(예전 서버) 막지 않는다. 판단은 늘 서버가 한다.
+/// 역할을 모르면(예전 서버) 막지 않는다. 판단은 항상 서버가 한다.
 pub fn may_approve(approvers: Option<&[String]>, account: Option<&str>, role: Option<&str>) -> bool {
     let Some(role) = role else { return true };
     match approvers.filter(|a| !a.is_empty()) {
@@ -317,11 +317,11 @@ pub struct Signature {
     pub principal: Option<String>,
     pub fingerprint: Option<String>,
     pub kind: Option<SigKind>,
-    /// 서명은 유효하지만 이 스택에 허락되지 않은 서명자일 때의 까닭 (v0.10).
+    /// 서명은 유효하지만 이 스택에 허용되지 않은 서명자일 때의 이유 (v0.10).
     pub note: Option<String>,
     /// 서명 말고 다른 근거로 받았으면 그 방식 (v0.14). `merge`: GitHub 병합 커밋을 서버가 다시 계산해 확인했다.
     pub via: Option<String>,
-    /// `via` 가 `merge` 일 때 합친 두 커밋. `principal`·`fingerprint` 는 `head`(보통 PR 의 끝 커밋)의 서명이다.
+    /// `via` 가 `merge` 일 때 합친 두 커밋. `principal`·`fingerprint` 는 `head`(보통 PR 의 마지막 커밋)의 서명이다.
     pub merge: Option<MergeParents>,
 }
 
@@ -451,13 +451,13 @@ pub struct Deploy {
 }
 
 impl Deploy {
-    /// 서버가 로그의 앞을 잘라 보냈으면 그것을 알리는 글. 서버는 끝의 60,000 바이트까지만 보낸다.
+    /// 서버가 로그의 앞을 잘라 보냈으면 그것을 알리는 텍스트. 서버는 끝의 60,000 바이트까지만 보낸다.
     pub fn log_cut(&self) -> Option<String> {
         const KEEP: usize = 60_000;
         self.log.as_deref().filter(|l| l.len() >= KEEP).map(|_| format!("로그가 길어 끝부분 60KB만 있습니다. 전체는 서버의 /var/lib/signet/state/deploy-logs/{}.log 에 있습니다.", self.id))
     }
 
-    /// 파일로 내보낼 글. 앞이 잘린 로그면 첫 줄에 그렇게 적는다.
+    /// 파일로 내보낼 텍스트. 앞이 잘린 로그면 첫 줄에 그렇게 적는다.
     pub fn log_file_text(&self) -> Option<String> {
         let log = self.log.as_deref()?;
         Some(match self.log_cut() {
@@ -529,14 +529,14 @@ pub struct EventBatch {
     pub cursor: Option<String>,
 }
 
-/// 사건 번호 `a` 가 `b` 보다 뒤인가. 번호는 0 을 채운 6자리로 오지만 999999 를 넘으면 자리가 늘어난다.
+/// 이벤트 번호 `a` 가 `b` 보다 뒤인가. 번호는 0 을 채운 6자리로 오지만 999999 를 넘으면 자리가 늘어난다.
 /// 문자열 그대로 비교하면 "1000000" 이 "999999" 보다 앞이 되므로, 앞의 0 을 떼고 자리 수부터 본다.
 pub fn event_after(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
     (a.len(), a) > (b.len(), b)
 }
 
-/// 사건 하나. 종류마다 덧붙는 필드는 `extra` 에 그대로 담는다.
+/// 이벤트 하나. 종류마다 덧붙는 필드는 `extra` 에 그대로 담는다.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Event {
@@ -606,7 +606,7 @@ pub struct SessionAccepted {
     pub otp_setup_required: Option<bool>,
 }
 
-/// 역할로 되는 일. 서버가 적지 않은 항목은 되는 것으로 본다. 판단은 늘 서버가 한다.
+/// 역할로 되는 일. 서버가 적지 않은 항목은 되는 것으로 본다. 판단은 항상 서버가 한다.
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct Can {
@@ -652,7 +652,7 @@ pub struct StackRequest<'a> {
     pub action: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<&'a serde_json::Value>,
-    /// 제외하면서 치울 것: `none`·`containers`·`all` (서버 0.16).
+    /// 제외하면서 정리할 것: `none`·`containers`·`all` (서버 0.16).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup: Option<&'a str>,
 }
@@ -662,17 +662,17 @@ pub fn stack_add_target(stack: &str, repo: &str, branch: &str) -> String {
     format!("{stack}:{repo}:{branch}")
 }
 
-/// 스택 제외 승인의 대상: `<스택>:<치울 것>` (명세 6.4, 서버 0.16). 무엇을 치울지도 서명에 들어간다.
+/// 스택 제외 승인의 대상: `<스택>:<정리할 것>` (명세 6.4, 서버 0.16). 무엇을 정리할지도 서명에 들어간다.
 pub fn stack_remove_target(stack: &str, cleanup: &str) -> String {
     format!("{stack}:{cleanup}")
 }
 
-/// 이력 이어 받기 승인의 대상: `<스택>:<끝 커밋>` (명세 6.15).
+/// 이력 이어 받기 승인의 대상: `<스택>:<마지막 커밋>` (명세 6.15).
 pub fn history_target(stack: &str, commit: &str) -> String {
     format!("{stack}:{commit}")
 }
 
-/// `GET /repos` — 서버 토큰 주인의 저장소·브랜치 목록.
+/// `GET /repos` — 서버 토큰 소유자의 저장소·브랜치 목록.
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct RepoList {
@@ -718,9 +718,9 @@ pub struct EnrollAccepted {
     pub principal: Option<String>,
     pub fingerprint: Option<String>,
     pub token: Option<String>,
-    /// `"pending"` 이면 서버에서 승인해야 키와 토큰이 통한다 (명세 5절).
+    /// `"pending"` 이면 서버에서 승인해야 키와 토큰을 쓸 수 있다 (명세 5절).
     pub approval: Option<String>,
-    /// 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기는 조회가 끊긴다 (v0.11).
+    /// 같은 이름의 기기가 이미 있다. 이 키가 허용되면 그 기기는 조회가 끊긴다 (v0.11).
     pub replaces: Option<bool>,
 }
 
@@ -840,7 +840,7 @@ pub struct AccountInfo {
 #[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ManageSettings {
-    /// 서명 키 등록 시 관리자 승인. 서버 0.13 부터 늘 켜져 있고 끌 수 없다(화면에 보이지 않는다).
+    /// 서명 키 등록 시 관리자 승인. 서버 0.13 부터 항상 켜져 있고 끌 수 없다(화면에 보이지 않는다).
     #[serde(deserialize_with = "nd")]
     pub signer_approval: bool,
     /// OTP 필수.
@@ -1061,7 +1061,7 @@ mod tests {
                 "stacks":[{"name":"shop","state":"paused","group":"prod","signers":["alice"],
                            "paused":{"by":"alice","at":"2026-12-21T02:10:04Z","reason":"DB 점검"},
                            "approval":{"required":true,"state":"approved","commit":"aa","by":"alice","approvers":null},
-                           "signature":{"status":"untrusted","principal":"bob","note":"이 스택에 허락되지 않은 서명자"},
+                           "signature":{"status":"untrusted","principal":"bob","note":"이 스택에 허용되지 않은 서명자"},
                            "rollback_to":null},
                           {"name":"old"}]}"#,
         )
@@ -1079,7 +1079,7 @@ mod tests {
         let old = &s.stacks[1];
         assert!(old.paused.is_none() && old.approval.is_none() && old.signers.is_none() && old.group.is_none());
 
-        // 예전 서버: 버전이 없거나 0.9 면 새 단추를 내놓지 않는다.
+        // 예전 서버: 버전이 없거나 0.9 면 새 버튼을 내놓지 않는다.
         for body in [r#"{"stacks":[]}"#, r#"{"server_version":{"version":"0.9.0"}}"#, r#"{"server_version":{"version":"?"}}"#] {
             assert!(!serde_json::from_str::<Status>(body).unwrap().has_controls());
         }

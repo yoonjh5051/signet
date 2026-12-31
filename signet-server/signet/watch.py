@@ -31,11 +31,11 @@ WHY = (("Permission denied", "배포 키가 거부됨"),
 # 큰 파일이 여럿 든 커밋을 묶을 때 메모리를 정해진 만큼만 쓰게 한다. 큰 파일은 차이를 계산하지 않고 그대로 담는다.
 # 정하지 않으면 유닛의 한도(MemoryMax)를 넘겨 감시 전체가 죽는다.
 LEAN = ["-c", "core.bigFileThreshold=8m", "-c", "pack.threads=1", "-c", "pack.windowMemory=64m", "-c", "pack.deltaCacheSize=32m"]
-STUCK = 600                             # 넘긴 커밋을 검증 부품이 이만큼 가져가지 않으면 실패로 본다
+STUCK = 600                             # 넘긴 커밋을 검증 프로세스가 이만큼 가져가지 않으면 실패로 본다
 
 
 def why(err):
-    """git 과 ssh 의 오류를 한 줄로. 흔한 것은 까닭을 앞에 적는다(이 글이 앱과 웹 화면에 보인다)."""
+    """git 과 ssh 의 오류를 한 줄로. 흔한 것은 이유를 앞에 적는다(이 텍스트가 앱과 웹 화면에 보인다)."""
     text = " ".join(w for w in err.split() if set(w) != {"@"})
     hit = next((ko for mark, ko in WHY if mark in text), None)
     return f"{hit} ({text[:120]})" if hit else text[:180]
@@ -46,7 +46,7 @@ def killed(rc):
 
 
 def check(name, st, cfg, fetched):
-    """스택 하나를 확인하고 새 커밋이 있으면 넘긴다. 반환: 실패한 까닭, 없으면 None."""
+    """스택 하나를 확인하고 새 커밋이 있으면 넘긴다. 반환: 실패한 이유, 없으면 None."""
     repo, branch = st["repo"], st["branch"]
     env = git_env(cfg, repo)
     url = c.git_url(st)
@@ -72,7 +72,7 @@ def check(name, st, cfg, fetched):
         return None
     try:                 # 앞의 것이 아직 처리되지 않았다
         waited = time.time() - os.stat(f"{c.PENDING}/{name}.json").st_mtime
-        return "앞서 넘긴 커밋을 검증 부품이 가져가지 않음" if waited > STUCK else None
+        return "앞서 넘긴 커밋을 검증 프로세스가 가져가지 않음" if waited > STUCK else None
     except FileNotFoundError:
         pass
 
@@ -123,9 +123,9 @@ def last_cut():
 def in_turn(names, cut=None):
     """볼 순서. 앞 실행이 어느 스택을 보다가 죽었으면(유닛의 시간 한도) 그 다음 스택부터 본다.
 
-    늘 처음부터 보면, 오래 걸리는 저장소 하나가 매번 시간을 다 써서 뒤의 스택은 끝내 확인되지 않는다.
+    항상 처음부터 보면, 오래 걸리는 저장소 하나가 매번 시간을 다 써서 뒤의 스택은 끝내 확인되지 않는다.
     끊긴 스택은 맨 뒤로 가는데, 같은 스택에서 두 번 잇달아 끊겼으면 다음 한 번은 그 스택을 맨 먼저 본다.
-    늘 맨 뒤에 두면, 그 스택이 멈춘 것이 아니라 앞의 스택들이 시간을 다 써서 끊긴 것일 때 끝내 확인되지 않는다.
+    항상 맨 뒤에 두면, 그 스택이 멈춘 것이 아니라 앞의 스택들이 시간을 다 써서 끊긴 것일 때 끝내 확인되지 않는다.
     """
     at, n = cut if cut is not None else last_cut()
     if at not in names:
@@ -138,9 +138,9 @@ def main():
     try:
         cfg = c.load_config()
     except Exception as e:
-        # 어느 스택도 볼 수 없다. "*" 로 적어 두면 수집 부품(root 라서 설정을 읽는다)이 모든 스택의 실패로 알린다
+        # 어느 스택도 볼 수 없다. "*" 로 적어 두면 수집 프로세스(root 라서 설정을 읽는다)이 모든 스택의 실패로 알린다
         text = f"{os.path.basename(str(e.filename or ''))}: {e.strerror}" if isinstance(e, OSError) else str(e)
-        c.note_failure(c.watch_failures(), "*", f"감시 부품이 설정을 읽지 못함: {text}",
+        c.note_failure(c.watch_failures(), "*", f"감시 프로세스가 설정을 읽지 못함: {text}",
                        c.read_json(c.watch_failures(), {}) or {})
         raise
     rc_all = 0
@@ -163,7 +163,7 @@ def main():
             rc_all = 1
             print(f"[{name}] {err}", file=sys.stderr)
     c.discard(c.watch_at())
-    try:                                # 끝까지 돌았다는 표시. 오래 없으면 수집 부품이 알린다
+    try:                                # 끝까지 돌았다는 표시. 오래 없으면 수집 프로세스가 알린다
         c.write_json(c.watch_done(), {"at": c.now()})
     except OSError as e:
         print(f"끝난 시각을 적지 못함: {e}", file=sys.stderr)

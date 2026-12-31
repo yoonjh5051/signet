@@ -135,7 +135,7 @@ fn local_key_detail(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     }
     match app.auth_issue() {
         Some(AuthIssue::Pending) => {
-            y = banner(ui, x, y, w, Tone::Warn, glyph::INFO, "이 키가 관리자 승인을 기다리고 있습니다. 승인되면 저절로 연결되니 다시 등록하지 않아도 됩니다.")
+            y = banner(ui, x, y, w, Tone::Warn, glyph::INFO, "이 키가 관리자 승인을 기다리고 있습니다. 승인되면 자동으로 연결되니 다시 등록하지 않아도 됩니다.")
         }
         Some(AuthIssue::Declined) => {
             y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, "이 키의 등록 요청이 거부되었습니다. 필요하면 다시 등록하세요.")

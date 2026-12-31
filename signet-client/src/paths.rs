@@ -35,7 +35,7 @@ fn create_private(dir: &std::path::Path) {
 }
 
 /// 설정과 기록을 두는 폴더: `%LOCALAPPDATA%\signet`, macOS 는 `~/Library/Application Support/signet`.
-/// 시험할 때는 환경 변수 `SIGNET_HOME` 으로 바꿀 수 있다.
+/// 테스트할 때는 환경 변수 `SIGNET_HOME` 으로 바꿀 수 있다.
 pub fn data_dir() -> PathBuf {
     let dir = match std::env::var_os("SIGNET_HOME") {
         Some(h) if !h.is_empty() => PathBuf::from(h),

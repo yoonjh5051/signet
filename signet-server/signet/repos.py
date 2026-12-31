@@ -1,6 +1,6 @@
-"""저장소 목록: gh-token 주인의 저장소와 브랜치를 조회해 기록 파일로 남긴다.
+"""저장소 목록: gh-token 소유자의 저장소와 브랜치를 조회해 기록 파일로 남긴다.
 
-root 로, 요청이 있을 때만 돈다(state/.repos-refresh 가 놓이면). 조회 창구가 이 파일을 내보내고,
+root 로, 요청이 있을 때만 돈다(state/.repos-refresh 가 놓이면). API 서버가 이 파일을 내보내고,
 앱은 여기서 저장소·브랜치를 골라 스택 추가를 요청한다.
 
 브랜치 목록은 토큰에 Contents 읽기 권한이 있는 저장소만 나온다. 없으면 branches 는 null 이고
@@ -21,8 +21,8 @@ def fetch():
         allowed = [o.lower() for o in c.owners(c.load_config())]
     except Exception:
         allowed = [o.lower() for o in [c.trusted_gh_owner()] if o]
-    # 토큰 주인 말고 다른 소유자(조직)를 허락한 서버는 조직의 것도 받아 와 허락된 소유자의 것만 남긴다.
-    # 주인을 믿는 소유자로 보지 않는 토큰이면 허락된 소유자가 조직 하나뿐일 수 있다.
+    # 토큰 소유자 말고 다른 소유자(조직)를 허용한 서버는 조직의 것도 받아 와 허용된 소유자의 것만 남긴다.
+    # 소유자를 믿는 소유자로 보지 않는 토큰이면 허용된 소유자가 조직 하나뿐일 수 있다.
     me = (c.gh_owner() or "").lower()
     aff = "owner,organization_member" if any(o != me for o in allowed) else "owner"
     repos, page = [], 1

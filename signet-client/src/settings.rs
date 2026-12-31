@@ -10,13 +10,13 @@ use crate::paths;
 // 서버마다 다른 값은 소스에 적지 않는다. 빌드할 때 저장소 최상위의 `.signet.env` 에서 읽어 넣는다 (`build.rs`).
 // 파일이나 키가 없으면 빈 문자열이고, 그때는 기본값이 없는 것으로 다룬다.
 
-/// 빌드에 넣은 값 그대로. 꼴이 틀렸을 수 있으니 직접 쓰지 않고 `default_server()` 로 읽는다.
+/// 빌드에 넣은 값 그대로. 형식이 틀렸을 수 있으니 직접 쓰지 않고 `default_server()` 로 읽는다.
 const BUILT_SERVER: &str = match option_env!("SIGNET_SERVER_URL") {
     Some(v) => v,
     None => "",
 };
 
-/// 빌드에 넣은 서버 주소. 없거나 꼴이 틀렸으면(`build.rs` 가 경고한다) 빈 문자열이고, 그때는 첫 실행 안내에서 주소를 묻는다.
+/// 빌드에 넣은 서버 주소. 없거나 형식이 틀렸으면(`build.rs` 가 경고한다) 빈 문자열이고, 그때는 첫 실행 안내에서 주소를 묻는다.
 pub fn default_server() -> &'static str {
     usable_server(BUILT_SERVER)
 }
@@ -30,7 +30,7 @@ fn usable_server(built: &'static str) -> &'static str {
 }
 
 /// 빌드에 올바른 서버 주소가 들어 있으면 앱은 그 주소로 고정된다: 주소를 묻지 않고, `settings.json` 의 값보다 먼저 쓴다.
-/// 시험용 폴더(`SIGNET_HOME`)를 쓸 때만 풀린다. 그때는 `settings.json` 에 가짜 서버 주소를 적어 시험한다.
+/// 테스트용 폴더(`SIGNET_HOME`)를 쓸 때만 풀린다. 그때는 `settings.json` 에 가짜 서버 주소를 적어 테스트한다.
 pub fn server_locked() -> bool {
     !default_server().is_empty() && std::env::var_os("SIGNET_HOME").is_none()
 }
@@ -47,7 +47,7 @@ pub fn valid_server_url(url: &str) -> bool {
         && path.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'.' | b'_' | b'-' | b'~'))
 }
 
-/// 목록에 보관하는 최근 사건 수.
+/// 목록에 보관하는 최근 이벤트 수.
 const KEEP_EVENTS: usize = 300;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -70,7 +70,7 @@ pub struct Settings {
     pub lock_on_sleep: bool,
     /// 키가 풀려 있어 창 없이 서명했을 때 Windows 알림을 띄울지. 내가 하지 않은 서명을 알아채게 한다.
     pub notify_silent_sign: bool,
-    /// info 사건도 Windows 알림으로 띄울지.
+    /// info 이벤트도 Windows 알림으로 띄울지.
     pub notify_info: bool,
     /// 주 창을 닫으면 끝내지 않고 트레이로 숨길지. 끄면 닫을 때 앱이 끝난다.
     pub close_to_tray: bool,
@@ -148,7 +148,7 @@ pub struct State {
     /// `/events` 를 이어 받을 위치.
     pub cursor: Option<String>,
     pub events: Vec<Event>,
-    /// 사용자가 본 마지막 사건 id.
+    /// 사용자가 본 마지막 이벤트 id.
     pub seen_event: Option<String>,
     /// 이미 알린 낯선 커밋 (`스택:해시`).
     pub unknown_notified: Vec<String>,
@@ -156,7 +156,7 @@ pub struct State {
 
 impl State {
     /// 이어 받을 위치를 적는다. 위치가 뒤로 갔으면 서버의 기록이 새로 시작된 것이다(`true`).
-    /// 전 기록의 번호는 새 번호와 견줄 수 없어 비운다. 두면 전에 읽은 알림이 도로 안 읽은 것이 된다.
+    /// 전 기록의 번호는 새 번호와 비교할 수 없어 비운다. 두면 전에 읽은 알림이 다시 안 읽은 것이 된다.
     pub fn set_cursor(&mut self, new: String) -> bool {
         let reset = self.cursor.as_ref().is_some_and(|old| event_after(old, &new));
         if reset {
@@ -191,7 +191,7 @@ impl Settings {
         load(&paths::settings_file())
     }
 
-    /// 고정된 서버 주소를 덮어쓴다. 저장된 값이 달랐으면 `true` (다른 서버의 사건 위치를 버려야 한다).
+    /// 고정된 서버 주소를 덮어쓴다. 저장된 값이 달랐으면 `true` (다른 서버의 이벤트 위치를 버려야 한다).
     pub fn apply_server_lock(&mut self) -> bool {
         self.lock_server(server_locked().then_some(default_server()))
     }
@@ -362,7 +362,7 @@ mod tests {
         let mut e = Settings { server_url: String::new(), ..Default::default() };
         assert!(e.lock_server(Some("https://new.example/ops/v1")));
         assert!(!e.lock_server(None) && e.server_url == "https://new.example/ops/v1");
-        // 빌드에 넣은 값의 꼴이 틀렸으면 기본값도 고정도 없는 것으로 다룬다. 첫 실행 때 주소를 묻는다.
+        // 빌드에 넣은 값의 형식이 틀렸으면 기본값도 고정도 없는 것으로 다룬다. 첫 실행 때 주소를 묻는다.
         assert_eq!(usable_server("https://example.com/ops/v1"), "https://example.com/ops/v1");
         assert_eq!(usable_server("https://example.com"), "");
         assert_eq!(usable_server("example.com/ops/v1"), "");

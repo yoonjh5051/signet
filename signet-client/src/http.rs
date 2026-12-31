@@ -1,4 +1,4 @@
-//! 서버 창구와의 HTTP. 운영체제에 맡긴다(TLS 포함) — 별도 네트워크 의존성을 두지 않는다.
+//! 서버 API와의 HTTP. 운영체제에 맡긴다(TLS 포함) — 별도 네트워크 의존성을 두지 않는다.
 //! Windows 는 WinHTTP, macOS 는 URLSession.
 
 #[cfg(target_os = "macos")]
@@ -75,7 +75,7 @@ fn parse_url(url: &str) -> Result<Url, String> {
     if host.is_empty() {
         return Err("주소에 호스트가 없습니다".into());
     }
-    // 토큰과 계정 정보가 지나가므로 평문 HTTP 는 이 PC 안(시험용)에서만 허용한다.
+    // 토큰과 계정 정보가 지나가므로 평문 HTTP 는 이 PC 안(테스트용)에서만 허용한다.
     if !secure && host != "127.0.0.1" && host != "localhost" {
         return Err("http 주소는 이 PC(localhost)에서만 쓸 수 있습니다".into());
     }
@@ -102,7 +102,7 @@ pub fn get_json<T: DeserializeOwned>(base: &str, path: &str, token: &str, receiv
     }
 }
 
-/// `401` 의 본문으로 까닭을 가른다. 상태 코드는 늘 `401` 이라 옛 서버와 섞여도 된다.
+/// `401` 의 본문으로 이유를 가른다. 상태 코드는 항상 `401` 이라 옛 서버와 섞여도 된다.
 fn unauthorized(body: &[u8]) -> ApiError {
     match error_code(body).as_deref() {
         Some("signer_pending") => ApiError::SignerPending,
@@ -113,7 +113,7 @@ fn unauthorized(body: &[u8]) -> ApiError {
 
 /// 관리 요청의 결과 (명세 6.14).
 pub enum ManageOutcome {
-    /// 200 이면 본문(OTP 켜기의 `begin`), 202 면 `None` (결과는 사건으로 온다).
+    /// 200 이면 본문(OTP 켜기의 `begin`), 202 면 `None` (결과는 이벤트로 온다).
     Accepted(Option<serde_json::Value>),
     /// 서버가 준 오류 코드 (`session_required`, `signature_required`, `weak_password` …).
     Rejected(u32, String),
@@ -158,7 +158,7 @@ pub fn post_signer(base: &str, body: &[u8]) -> Result<EnrollOutcome, ApiError> {
 /// 기기 이름 확인 요청의 결과.
 pub enum NameCheckOutcome {
     Checked(crate::api::NameCheck),
-    /// 서버가 준 오류 코드. 이 창구가 없는 옛 서버는 `404`(`not_found`)다.
+    /// 서버가 준 오류 코드. 이 API 서버가 없는 옛 서버는 `404`(`not_found`)다.
     Rejected(u32, String),
 }
 
@@ -203,7 +203,7 @@ pub fn post_session(base: &str, device_token: Option<&str>, body: &[u8]) -> Resu
 
 /// 스택 요청의 결과.
 pub enum StackOutcome {
-    /// 202: 접수됐다. 결과는 사건(`stack_added` 등)으로 온다.
+    /// 202: 접수됐다. 결과는 이벤트(`stack_added` 등)으로 온다.
     Accepted,
     /// 서버가 준 오류 코드 (`session_required`, `invalid_name` …).
     Rejected(u32, String),

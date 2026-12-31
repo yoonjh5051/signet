@@ -34,8 +34,8 @@ jobs:
       # 표준 라이브러리만 쓴다. 설치할 것이 없다.
       - name: 문법
         run: python -m py_compile run.py signet/*.py && bash -n install.sh
-      # 배포·등록 부품은 서버에서 root 로 돈다(파일 주인을 바꾼다). 시험도 root 로 돌린다.
-      - name: 시험
+      # 배포·등록 프로세스는 서버에서 root 로 돈다(파일 소유자를 바꾼다). 테스트도 root 로 돌린다.
+      - name: 테스트
         run: sudo env "PATH=$PATH" python -W ignore -I -m unittest discover -s tests
       - name: 웹 화면에 금지한 것이 없는지
         run: |
@@ -43,9 +43,9 @@ jobs:
           if grep -nE 'innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(' web/app.js; then exit 1; fi
           if grep -nE '(src|href)=["'"'"']https?://' web/index.html; then exit 1; fi
 
-  # 명령줄 도구(Python 파일 하나). 명세대로 답하는 가짜 창구에 붙여 돌린다.
+  # 명령줄 도구(Python 파일 하나). 명세대로 답하는 가짜 API 서버에 붙여 돌린다.
   cli:
-    # ubuntu-latest(26.04)에는 setup-python 의 3.9 가 없다. 지원하는 가장 낮은 판을 계속 시험하려고 고정한다
+    # ubuntu-latest(26.04)에는 setup-python 의 3.9 가 없다. 지원하는 가장 낮은 버전을 계속 테스트하려고 고정한다
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
@@ -62,10 +62,10 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python }}
-      - name: 시험
+      - name: 테스트
         run: python -W error -I -m unittest discover -s tests
 
-  # 문서. 상대 링크·앵커, 명세(docs/ops-api-spec.md)와 창구의 경로·오류 코드, 버전 표기가 서로 맞는지 본다.
+  # 문서. 상대 링크·앵커, 명세(docs/ops-api-spec.md)와 API 서버의 경로·오류 코드, 버전 표기가 서로 맞는지 본다.
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -79,7 +79,7 @@ jobs:
       - name: 검사
         run: python -I docs/check_docs.py
 
-  # 앱(Rust)의 Windows 판. 서버만 고친 커밋이 앱과의 약속(docs/examples)을 어겨도 여기서 걸린다.
+  # 앱(Rust)의 Windows 버전. 서버만 고친 커밋이 앱과의 약속(docs/examples)을 어겨도 여기서 걸린다.
   client:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -96,12 +96,12 @@ jobs:
           rustup component add clippy
           cargo --version
       # Cargo.lock 그대로 빌드한다(--locked). 의존성이 몰래 바뀌면 여기서 멈춘다.
-      - name: 시험
+      - name: 테스트
         run: cargo test --locked
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-  # 앱의 macOS 판. OS별 코드가 갈라져 있어서 한쪽만 고치면 다른 쪽이 깨질 수 있다.
+  # 앱의 macOS 버전. OS별 코드가 갈라져 있어서 한쪽만 고치면 다른 쪽이 깨질 수 있다.
   client-macos:
     runs-on: macos-latest
     timeout-minutes: 20
@@ -116,7 +116,7 @@ jobs:
         run: |
           rustup component add clippy
           cargo --version
-      - name: 시험
+      - name: 테스트
         run: cargo test --locked
       - name: clippy
         run: cargo clippy --locked --all-targets -- -D warnings

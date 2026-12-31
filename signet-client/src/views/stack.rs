@@ -1,4 +1,4 @@
-//! 스택 하나의 상세: 서명, 배포, 요청 단추, 최근 배포 기록.
+//! 스택 하나의 상세: 서명, 배포, 요청 버튼, 최근 배포 기록.
 
 use signet::api::{Deploy, DeployResult, Mode, SigKind, SigStatus, Stack, StackState};
 use signet::settings;
@@ -12,9 +12,9 @@ use super::{banner, ci_label, deploy_result_label, f, fmt_secs, group, header, m
 
 pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32, w: f32) -> f32 {
     let (mut sig_text, sig_tone) = sig_label(s.signature.status);
-    // 키는 등록돼 있지만 이 스택에 허락되지 않은 서명자다 (v0.10). "허용되지 않은 키"와는 다른 일이다.
+    // 키는 등록돼 있지만 이 스택에 허용되지 않은 서명자다 (v0.10). "허용되지 않은 키"와는 다른 일이다.
     if s.signature.status == SigStatus::Untrusted && s.signature.note.is_some() {
-        sig_text = "허락되지 않은 서명자";
+        sig_text = "허용되지 않은 서명자";
     }
     y = header(ui, x, y, w, glyph::PACKAGE, sig_tone, &s.name, &format!("{} · {}", s.repo_label(), s.branch.as_deref().unwrap_or("?")));
     let (st_text, st_tone) = if s.deploying {
@@ -39,7 +39,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
     }
     y = pills(ui, x, y, &tags);
     // 서버가 저장소를 읽으려면 사용자가 배포 키를 GitHub 에 등록해야 한다 (v0.5). 원격 추가 스택만 해당하고,
-    // 그런 스택은 늘 GitHub 저장소다(host 는 서버 설정에서만 정한다).
+    // 그런 스택은 항상 GitHub 저장소다(host 는 서버 설정에서만 정한다).
     if let Some(key) = s.deploy_key.as_deref().filter(|k| !k.trim().is_empty() && s.on_github()) {
         y = banner(ui, x, y, w, Tone::Warn, glyph::WARNING, "서버가 아직 이 저장소를 읽지 못했습니다. 아래 배포 키를 GitHub에 등록하세요. 'Allow write access'는 체크하지 않습니다.");
         y = group(ui, x, y, w, Some("배포 키 (읽기 전용)"), &[f("공개 키", key.to_string()).mono().copy()]);
@@ -79,7 +79,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
         let since = e.since.as_deref().map(|t| format!("{}부터 ", fmt_relative_str(t))).unwrap_or_default();
         y = banner(ui, x, y, w, Tone::Danger, glyph::ERROR, &format!("서버가 {since}새 커밋을 받지 못하고 있습니다. 그동안 올린 커밋은 배포되지 않습니다. {}", e.reason.as_deref().unwrap_or("")));
     }
-    // 이력을 다시 써서 거부된 끝 커밋 (v0.14). 서명한 승인으로 그 커밋을 새 기준으로 받는다.
+    // 이력을 다시 써서 거부된 마지막 커밋 (v0.14). 서명한 승인으로 그 커밋을 새 기준으로 받는다.
     if let Some(h) = &s.history_blocked {
         let deployed = short_hash(h.deployed.as_deref().unwrap_or(""));
         match h.accepted_by.as_deref().filter(|b| !b.is_empty()) {
@@ -93,7 +93,7 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
     }
     // 스택에 보내는 요청. 실패했거나 건너뛴 마지막 커밋은 한 번 더 시도하게 할 수 있다(서명 때문에 거부된 것은 아니다).
     // 일시정지·재개·되돌리기는 0.10 서버부터 받는다. 배포하는 스택(enforce)에만 뜻이 있다.
-    // 이력 이어 받기는 아직 승인하지 않은 동안만, 일시정지 단추와 같은 줄 맨 왼쪽에 둔다.
+    // 이력 이어 받기는 아직 승인하지 않은 동안만, 일시정지 버튼과 같은 줄 맨 왼쪽에 둔다.
     let mut bx = x;
     if s.history_blocked.as_ref().is_some_and(|h| h.accepted_by.as_deref().is_none_or(str::is_empty)) {
         bx += ui.button_auto(bx, y - 6.0, "이력 이어 받기…", Btn::Primary, open(StackOp::AcceptHistory), true) + 8.0;
@@ -170,12 +170,12 @@ pub(super) fn stack_detail(ui: &mut Ui, app: &App, s: &Stack, x: f32, mut y: f32
             SigKind::Unknown => "알 수 없음",
         }));
     }
-    // 서명은 유효하지만 이 스택에 허락되지 않은 서명자일 때 서버가 적어 주는 까닭 (v0.10).
+    // 서명은 유효하지만 이 스택에 허용되지 않은 서명자일 때 서버가 적어 주는 이유 (v0.10).
     if let Some(note) = &s.signature.note {
         sig.push(f("판정", note.clone()).wrap());
     }
     if let Some(list) = s.signers.as_deref().filter(|l| !l.is_empty()) {
-        sig.push(f("허락된 서명자", list.join(", ")).wrap());
+        sig.push(f("허용된 서명자", list.join(", ")).wrap());
     }
     y = group(ui, x, y, w, Some("서명"), &sig);
 

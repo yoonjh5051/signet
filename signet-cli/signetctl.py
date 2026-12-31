@@ -4,14 +4,14 @@
     signetctl enroll <https://example.com/ops/v1> --name <기기 이름> [--key <.pub>] [--user <아이디>]
         이 PC 의 서명 키(공개 키)를 서버에 등록하고 조회 토큰을 받는다. 계정의 비밀번호를 묻는다.
     signetctl status | deploys [--limit N] | deploy <id> | events [--follow] | signers
-        조회. 등록할 때 받은 토큰을 쓴다. --json 을 붙이면 서버의 응답을 그대로 낸다(events --follow 는 늘 글로 낸다).
+        조회. 등록할 때 받은 토큰을 쓴다. --json 을 붙이면 서버의 응답을 그대로 낸다(events --follow 는 항상 텍스트로 낸다).
     signetctl pause <스택> [--reason <이유>] | resume <스택> | redeploy <스택> | approve <스택> | reject <스택>
         배포 조작. 할 때마다 계정으로 로그인한다(비밀번호, 켰으면 OTP). 세션은 명령이 끝나면 닫는다.
     signetctl git-config
         git 이 그 키로 커밋에 서명하게 하는 설정 명령을 보여 준다(직접 바꾸지는 않는다).
 
 표준 라이브러리만 쓴다. 비밀번호와 OTP 는 물어서 받고 어디에도 적지 않는다. 명령줄 인자로는 받지 않는다.
-조회 토큰은 읽기만 되는 값이고, 주인만 읽는 설정 파일에 둔다. 요청 형식은 docs/ops-api-spec.md 를 따른다.
+조회 토큰은 읽기만 되는 값이고, 소유자만 읽는 설정 파일에 둔다. 요청 형식은 docs/ops-api-spec.md 를 따른다.
 """
 import argparse
 import base64
@@ -44,7 +44,7 @@ RESULT = {"succeeded": "성공", "failed": "실패", "rejected": "거부", "skip
 SIGNATURE = {"valid": "확인됨", "untrusted": "모르는 키", "none": "서명 없음"}
 CI = {"passed": "통과", "failed": "실패", "pending": "진행 중", "none": "-", "unknown": "확인 불가"}
 ERRORS = {
-    "unauthorized": "조회 토큰이 통하지 않습니다. signetctl enroll 로 다시 등록해 주세요.",
+    "unauthorized": "조회 토큰이 유효하지 않습니다. signetctl enroll 로 다시 등록해 주세요.",
     "signer_pending": "이 기기의 서명 키가 관리자의 승인을 기다리고 있습니다. 승인된 뒤에 조회됩니다.",
     "signer_declined": "이 기기의 서명 키 등록이 거부됐습니다.",
     "invalid_credentials": "아이디나 비밀번호가 맞지 않습니다.",
@@ -119,7 +119,7 @@ def load_config():
 
 
 def save_config(cfg):
-    """토큰이 든 파일이다. 처음부터 주인만 읽게 만들고, 다 쓴 뒤에 바꿔 놓는다."""
+    """토큰이 든 파일이다. 처음부터 소유자만 읽게 만들고, 다 쓴 뒤에 바꿔 놓는다."""
     path = os.path.abspath(config_path())       # 폴더 없이 이름만 적은 SIGNETCTL_CONFIG 도 받는다
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
@@ -143,16 +143,16 @@ def save_config(cfg):
 
 
 def check_base(url):
-    """기준 주소는 https://…/ops/v1 이다. 평문 http 는 이 PC 자신(시험용 가짜 창구)일 때만 받는다."""
+    """기준 주소는 https://…/ops/v1 이다. 평문 http 는 이 PC 자신(테스트용 가짜 API 서버)일 때만 받는다."""
     url = url.strip().rstrip("/")
     try:
         u = urlsplit(url)
         u.port                  # 포트가 숫자가 아니면 여기서 ValueError 다
         (u.hostname or "").encode("idna")       # 이름 사이가 빈 주소(a..com)는 보낼 때 가서야 틀린다. UnicodeError 도 ValueError 다
     except ValueError:
-        raise Fail("서버 주소를 읽을 수 없습니다. https://<도메인>/ops/v1 꼴로 적어 주세요.") from None
+        raise Fail("서버 주소를 읽을 수 없습니다. https://<도메인>/ops/v1 형식으로 적어 주세요.") from None
     if u.scheme not in ("https", "http") or not u.hostname or u.username or u.password or u.query or u.fragment:
-        raise Fail("서버 주소는 https://<도메인>/ops/v1 꼴입니다.")
+        raise Fail("서버 주소는 https://<도메인>/ops/v1 형식입니다.")
     if u.scheme == "http" and u.hostname not in LOOPBACK:
         raise Fail("https 주소만 됩니다. 토큰과 비밀번호를 평문으로 보내지 않습니다.")
     if not u.path.endswith("/ops/v1"):
@@ -183,7 +183,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPENER = urllib.request.build_opener(NoRedirect)
-# 이 PC 자신(시험용 가짜 창구)에게 보내는 것은 평문이다. http_proxy 가 있어도 프록시로 내보내지 않는다
+# 이 PC 자신(테스트용 가짜 API 서버)에게 보내는 것은 평문이다. http_proxy 가 있어도 프록시로 내보내지 않는다
 LOCAL_OPENER = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
 
 
@@ -230,7 +230,7 @@ def call(base, method, path, body=None, bearer=None, timeout=30):
 
 def view(path, timeout=30):
     base, token, cfg = settings()
-    # 토큰을 다시 받다가 확인하지 못하고 끝났으면(cmd_enroll) 새 토큰이 따로 적혀 있다. 쓰던 것이 통하지 않을 때 그것을 써 본다
+    # 토큰을 다시 받다가 확인하지 못하고 끝났으면(cmd_enroll) 새 토큰이 따로 적혀 있다. 쓰던 것이 유효하지 않을 때 그것을 써 본다
     new = cfg.get("next")
     if os.environ.get("SIGNET_TOKEN") or not isinstance(new, dict) or not TOKEN_RE.match(str(new.get("token"))):
         new = None
@@ -257,7 +257,7 @@ def view(path, timeout=30):
     except Api as e:
         if refused and e.status == 401 and e.error == "unauthorized":
             raise refused from None             # 둘 다 모르는 토큰이다
-        if e.status in (403, 404) and e.error:  # 토큰은 통했다(통하지 않으면 401 이 먼저다)
+        if e.status in (403, 404) and e.error:  # 토큰은 유효했다(유효하지 않으면 401 이 먼저다)
             promote(new)
         raise
     promote(new)
@@ -265,12 +265,12 @@ def view(path, timeout=30):
 
 
 def promote(new):
-    """따로 적어 둔 새 토큰이 통했다. 쓰던 설정을 그것으로 바꾼다."""
+    """따로 적어 둔 새 토큰이 유효했다. 쓰던 설정을 그것으로 바꾼다."""
     save_config({k: v for k, v in new.items() if k != "at"})
 
 
 def moved(new, path, timeout):
-    """다른 서버에서 다시 받은 토큰(확인하기 전에 끝난 것)을 써 본다. 통하면 그 서버로 바꾸고 답을, 아니면 None."""
+    """다른 서버에서 다시 받은 토큰(확인하기 전에 끝난 것)을 써 본다. 유효하면 그 서버로 바꾸고 답을, 아니면 None."""
     try:
         got = call(check_base(str(new.get("server"))), "GET", path, bearer=new["token"], timeout=min(timeout, 10))[1]
     except (Api, Fail):
@@ -313,7 +313,7 @@ def with_login(send, user=None):
 
 
 # ── 보여 주기 ────────────────────────────────────────────────────
-UNSAFE = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")       # 터미널을 움직이거나 보이는 글을 바꾸는 글자의 분류
+UNSAFE = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")       # 터미널을 움직이거나 보이는 텍스트를 바꾸는 글자의 분류
 
 
 def clean(text, keep_newlines=False):
@@ -368,7 +368,7 @@ def dump(obj):
         text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
     except UnicodeEncodeError:          # 파이프로 받는 옛 코드 페이지: 글자를 잃지 않게 \\u 표기로 낸다
         text = json.dumps(obj, indent=2)
-    # json 은 0x20 아래의 제어 문자만 \\u 로 적는다. 터미널을 움직이는 나머지(0x80–0x9f, 글 방향을 바꾸는 글자 등)도
+    # json 은 0x20 아래의 제어 문자만 \\u 로 적는다. 터미널을 움직이는 나머지(0x80–0x9f, 텍스트 방향을 바꾸는 글자 등)도
     # \\u 표기로 낸다. 이런 글자는 문자열 안에만 있으므로 읽는 쪽에는 같은 JSON 이다.
     print("".join(ch if ch == "\n" or unicodedata.category(ch) not in UNSAFE else _escaped(ch) for ch in text))
 
@@ -414,7 +414,7 @@ def cmd_status(a):
                      s.get("mode") or "-"])
     if rows:
         print()
-        table(["스택", "상태", "저장소", "끝 커밋", "배포본", "서명", "CI", "모드"], rows)
+        table(["스택", "상태", "저장소", "마지막 커밋", "배포본", "서명", "CI", "모드"], rows)
     else:
         print("스택이 없습니다.")
     notes = []
@@ -630,7 +630,7 @@ def cmd_enroll(a):
     print(f"등록 요청을 보냈습니다: {a.name} · {clean(got.get('fingerprint') or '')}")
     if renew:                                   # 확인하기 전에 끊겨도 잃지 않게 옆에 적어 둔다(view 가 본다)
         save_config(dict({"server": base}, **{**old, "next": dict(cfg, at=int(time.time()))}))
-    else:                                       # 토큰만 다시 받을 때는 통하는 것을 본 뒤에 바꾼다
+    else:                                       # 토큰만 다시 받을 때는 유효한 것을 본 뒤에 바꾼다
         keep()
     if got.get("approval") == "pending":
         print("이 키는 관리자의 승인을 기다립니다. 승인된 뒤에 조회와 서명 커밋의 배포가 됩니다.")
@@ -658,18 +658,18 @@ def cmd_enroll(a):
             if renew:
                 keep()
         elif renew and state != "refused":      # 서버가 늦게 반영할 수도 있다. 그러면 전의 토큰은 끊긴다
-            raise Fail(("서버에 닿지 못해" if state == "lost" else "서버가 아직 반영하지 않아") + " 새 조회 토큰이 통하는지 확인하지 못했습니다.\n"
-                       "전에 쓰던 토큰은 그대로 두었습니다. 새 토큰도 따로 적어 두었으니, 잠시 뒤  signetctl status  를 실행하면 통하는 쪽을 씁니다.\n"
+            raise Fail(("서버에 닿지 못해" if state == "lost" else "서버가 아직 반영하지 않아") + " 새 조회 토큰이 유효한지 확인하지 못했습니다.\n"
+                       "전에 쓰던 토큰은 그대로 두었습니다. 새 토큰도 따로 적어 두었으니, 잠시 뒤  signetctl status  를 실행하면 유효한 쪽을 씁니다.\n"
                        "계속 이러면 --name 이 이 키를 처음 등록한 이름인지, 이 PC 의 시계가 맞는지 확인해 주세요.")
         elif renew:
-            if old:                             # 통하지 않는 토큰은 남기지 않는다
+            if old:                             # 유효하지 않는 토큰은 남기지 않는다
                 save_config(old)
             else:
                 os.unlink(config_path())
             raise Fail("서버가 요청을 거부했습니다. 전에 쓰던 조회 토큰은 그대로 두었습니다.\n"
                        "--name 이 이 키를 처음 등록한 이름인지, 이 PC 의 시계가 맞는지 확인해 주세요.")
         elif state == "refused":
-            raise Fail("서버가 등록을 거부했습니다. 까닭은 관리자가 서버의 알림에서 볼 수 있습니다.")
+            raise Fail("서버가 등록을 거부했습니다. 이유는 관리자가 서버의 알림에서 볼 수 있습니다.")
         else:
             print("아직 반영되지 않았습니다. 잠시 뒤  signetctl signers  로 확인해 주세요.")
     print("\n커밋에 서명하게 하려면:  signetctl git-config")
@@ -758,7 +758,7 @@ def decide(a, action):
         print(f"      직접 서명해 올린 커밋이 아니라, 서명된 커밋 {short(head)} 을 GitHub 에서 합친 것입니다. 의도한 병합인지 확인해 주세요.")
     if not a.yes and ask(f"이 커밋의 배포를 {verb}할까요? [y/N] ").lower() != "y":
         raise Fail("그만두었습니다.")
-    # 본 커밋을 그대로 보낸다. 그 사이에 끝 커밋이 바뀌었으면 서버가 받지 않는다
+    # 본 커밋을 그대로 보낸다. 그 사이에 마지막 커밋이 바뀌었으면 서버가 받지 않는다
     operate("/deploys/approve", {"name": name, "commit": commit, "action": action}, a.user)
     accepted(f"{name} 배포 {verb}")
 
@@ -801,11 +801,11 @@ def parser():
     p = sub.add_parser("events", help="최근 알림. --follow 로 계속 받는다")
     p.add_argument("--limit", type=int, choices=range(1, 501), default=30, metavar="1..500")
     p.add_argument("--follow", "-f", action="store_true", help="새 알림을 계속 받는다(Ctrl+C 로 끝낸다)")
-    p.add_argument("--json", action="store_true", help="서버의 응답을 그대로 낸다(--follow 일 때는 늘 글로 낸다)")
+    p.add_argument("--json", action="store_true", help="서버의 응답을 그대로 낸다(--follow 일 때는 항상 텍스트로 낸다)")
     p.set_defaults(fn=cmd_events)
 
     for name, fn, text in (("pause", cmd_pause, "스택의 배포를 멈춘다"), ("resume", cmd_resume, "멈춘 스택을 다시 돌린다"),
-                           ("redeploy", cmd_redeploy, "실패했거나 건너뛴 끝 커밋을 다시 시도한다"),
+                           ("redeploy", cmd_redeploy, "실패했거나 건너뛴 마지막 커밋을 다시 시도한다"),
                            ("approve", cmd_approve, "승인을 기다리는 배포를 승인한다"),
                            ("reject", cmd_reject, "승인을 기다리는 배포를 거부한다")):
         p = sub.add_parser(name, help=text)
@@ -814,7 +814,7 @@ def parser():
         if name == "pause":
             p.add_argument("--reason", help="멈추는 이유(200자까지)")
         if name in ("approve", "reject"):
-            p.add_argument("--yes", "-y", action="store_true", help="되묻지 않는다")
+            p.add_argument("--yes", "-y", action="store_true", help="확인을 묻지 않는다")
         p.set_defaults(fn=fn)
 
     p = sub.add_parser("git-config", help="커밋 서명에 필요한 git 설정 명령을 보여 준다")

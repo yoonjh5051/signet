@@ -1,4 +1,4 @@
-"""수집 시험: 다른 부품과 같은 파일을 쓸 때, docker 가 답하지 못할 때."""
+"""수집 테스트: 다른 프로세스와 같은 파일을 쓸 때, docker 가 답하지 못할 때."""
 import json
 import os
 import subprocess
@@ -49,7 +49,7 @@ class CollectTest(unittest.TestCase):
                          {"day": ("stale", 26), "slow": ("ok", 50)})
 
     def test_ci_answer_does_not_overwrite_a_new_commit(self):
-        """GitHub 에 묻는 동안 검증 부품이 새 커밋을 적으면 그것을 남긴다. 되돌리면 새 커밋이 배포되지 않는다."""
+        """GitHub 에 묻는 동안 검증 프로세스가 새 커밋을 적으면 그것을 남긴다. 되돌리면 새 커밋이 배포되지 않는다."""
         p = f"{c.STATE}/stacks/web.json"
         cfg = {"mode": "enforce", "stacks": {"web": {"repo": "o/r", "branch": "main", "deploy_dir": f"{self.d}/web",
                                                      "ci_workflow": "ci.yml"}}}
@@ -70,7 +70,7 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(ask(new=True), (B, "unknown"))
 
     def test_stalled_watch_is_reported(self):
-        """저장소를 읽지 못하는 일이 이어지면 상태와 사건으로 알린다. 한두 번의 끊김은 알리지 않는다."""
+        """저장소를 읽지 못하는 일이 이어지면 상태와 이벤트로 알린다. 한두 번의 끊김은 알리지 않는다."""
         self.addCleanup(setattr, c, "MIRROR", c.MIRROR)
         c.MIRROR = self.d
         ago = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - s))    # noqa: E731

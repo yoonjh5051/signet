@@ -1,5 +1,5 @@
 [Unit]
-Description=signet 알림 — 사건을 앱 밖(Discord·Slack·ntfy 등)으로 보낸다
+Description=signet 알림 — 이벤트를 앱 밖(Discord·Slack·ntfy 등)으로 보낸다
 After=network-online.target
 Wants=network-online.target
 # 보낼 주소를 적어 둔 서버에서만 돈다
@@ -26,8 +26,8 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
-# 읽을 것만 보이게 한다: 사건 기록, 설정, 보낼 주소. signet-ops 그룹은 계정 파일(OTP 비밀 값, 비밀번호 해시),
-# 조회 토큰, 배포 기록, 저장소 목록도 읽을 수 있어서, 바깥으로 나가는 이 부품에는 두 폴더를 빈 것으로 덮고
+# 읽을 것만 보이게 한다: 이벤트 기록, 설정, 보낼 주소. signet-ops 그룹은 계정 파일(OTP 비밀 값, 비밀번호 해시),
+# 조회 토큰, 배포 기록, 저장소 목록도 읽을 수 있어서, 외부로 나가는 이 프로세스에는 두 폴더를 빈 것으로 덮고
 # 필요한 파일만 얹는다.
 TemporaryFileSystem=/etc/signet:ro /var/lib/signet:ro
 BindReadOnlyPaths=/etc/signet/projects.toml -/etc/signet/notify-url -/var/lib/signet/state/events.jsonl

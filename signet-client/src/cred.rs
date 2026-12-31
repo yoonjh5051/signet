@@ -12,7 +12,7 @@ use crate::settings::default_server;
 /// 빌드에 넣은 서버의 토큰을 두는 이름. 주소가 붙지 않아서, 빌드의 서버가 바뀌면 다른 서버의 토큰을 가리키게 된다.
 const PLAIN: &str = "signet:ops-token";
 
-/// 자격 증명 이름. 기본 서버가 아니면(시험용) 주소를 붙여 따로 둔다.
+/// 자격 증명 이름. 기본 서버가 아니면(테스트용) 주소를 붙여 따로 둔다.
 fn target(server_url: &str) -> String {
     if !default_server().is_empty() && server_url == default_server() {
         PLAIN.to_string()
@@ -21,7 +21,7 @@ fn target(server_url: &str) -> String {
     }
 }
 
-/// 자격 증명에 적어 둔 서버 주소(`note`)가 지금 서버와 맞는가. 예전 판이 저장한 것에는 주소가 없고, 그것은 받는다.
+/// 자격 증명에 적어 둔 서버 주소(`note`)가 지금 서버와 맞는가. 예전 버전이 저장한 것에는 주소가 없고, 그것은 받는다.
 fn bound_to(note: Option<&str>, server_url: &str) -> bool {
     note.is_none_or(|n| n.is_empty() || n == server_url)
 }
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn token_of_another_server_is_not_used() {
         let here = "https://a.example/ops/v1";
-        assert!(bound_to(None, here)); // 예전 판이 저장한 것
+        assert!(bound_to(None, here)); // 예전 버전이 저장한 것
         assert!(bound_to(Some(""), here));
         assert!(bound_to(Some(here), here));
         assert!(!bound_to(Some("https://b.example/ops/v1"), here));

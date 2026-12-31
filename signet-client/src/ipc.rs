@@ -58,7 +58,7 @@ const BUSY: &str = "서명 요청이 너무 많이 열려 있습니다. 잠시 �
 pub enum Request {
     /// git 이 넘긴 서명 요청.
     Sign { cwd: String, args: Vec<String> },
-    /// `ssh-keygen` 이 암호를 물을 때. 번호표가 맞아야 답한다.
+    /// `ssh-keygen` 이 암호를 물을 때. 일회용 토큰이 맞아야 답한다.
     Askpass { nonce: String },
     /// 창을 앞으로 가져온다 (앱을 한 번 더 실행했을 때).
     Show,
@@ -79,7 +79,7 @@ pub enum Response {
     Error { message: String },
 }
 
-/// 자료 폴더 경로에서 파이프·소켓 이름에 붙일 짧은 꼬리표를 만든다 (FNV-1a, 대소문자·슬래시 방향 무시).
+/// 데이터 폴더 경로에서 파이프·소켓 이름에 붙일 짧은 꼬리표를 만든다 (FNV-1a, 대소문자·슬래시 방향 무시).
 fn profile_tag(home: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in home.trim_end_matches(['\\', '/']).to_lowercase().replace('/', "\\").bytes() {

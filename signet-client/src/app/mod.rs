@@ -140,7 +140,7 @@ pub enum Action {
     OpenUrl(String),
     /// GitHub 의 배포 키 등록 화면을 연다 (`소유자/저장소`).
     OpenDeployKeys(String),
-    // 창 단추
+    // 창 버튼
     WinMinimize,
     WinMaximize,
     WinClose,
@@ -268,7 +268,7 @@ pub fn take_msg() -> Option<Msg> {
 pub enum Deferred {
     PickKey,
     Open(String),
-    /// 저장할 자리를 물어 글을 쓴다: 제안할 파일 이름, 내용.
+    /// 저장할 자리를 물어 텍스트를 쓴다: 제안할 파일 이름, 내용.
     SaveText(String, String),
     /// 관리자 권한으로 실행한다 (UAC 창이 뜬다): 실행 파일, 인자.
     #[cfg(windows)]
@@ -310,7 +310,7 @@ pub enum RegStatus {
 pub struct Prompt {
     /// 서명 요청 때문에 뜬 것이면 그 요청.
     pub job: Option<Box<SignJob>>,
-    /// 관리 요청에 붙일 승인에 서명하려고 뜬 것이면 그 요청. 이때는 잠금이 풀려 있어도 늘 암호를 묻는다.
+    /// 관리 요청에 붙일 승인에 서명하려고 뜬 것이면 그 요청. 이때는 잠금이 풀려 있어도 항상 암호를 묻는다.
     pub approve: Option<Box<ApproveJob>>,
     pub error: Option<String>,
     pub busy: bool,
@@ -392,15 +392,15 @@ pub enum StackPhase {
     /// 등록: 저장소·브랜치·이름을 고른다. 제외·재배포: 확인한다.
     Ready,
     Sending,
-    /// 접수됐고(202), 결과를 알리는 사건을 기다린다.
+    /// 접수됐고(202), 결과를 알리는 이벤트를 기다린다.
     Waiting,
     Added { title: String, deploy_key: Option<String> },
     Removed,
     /// 재배포 요청이 접수됐다. 뒤따르는 배포는 알림으로 온다.
     Requested,
-    /// 일시정지·재개·승인·거부·되돌리기가 반영됐다. 서버가 낸 사건의 제목을 그대로 보인다.
+    /// 일시정지·재개·승인·거부·되돌리기가 반영됐다. 서버가 낸 이벤트의 제목을 그대로 보인다.
     Done { title: String },
-    /// 접수는 됐는데 결과 사건이 오지 않았다.
+    /// 접수는 됐는데 결과 이벤트가 오지 않았다.
     NoResult,
 }
 
@@ -422,7 +422,7 @@ pub struct StackDialog {
     login_at: i64,
     sent_at: i64,
     pub repos: Vec<Repo>,
-    /// 목록이 오래됐거나 비어 있는 까닭.
+    /// 목록이 오래됐거나 비어 있는 이유.
     pub repos_note: Option<String>,
     pub selected: Option<usize>,
     /// 고른 브랜치 (서버가 브랜치 목록을 준 저장소). 목록이 없으면 입력 칸의 값을 쓴다.
@@ -440,7 +440,7 @@ pub struct StackDialog {
     approval: Option<serde_json::Value>,
     /// 서명 창에 맡긴 승인의 대상. 서명하는 사이에 고른 것이 바뀌었으면 그 승인을 쓰지 않는다.
     sign_target: Option<String>,
-    /// 추가·제외에 서명한 승인을 받는 서버인가 (0.16 부터). 아니면 승인 없이 보내고 치우는 선택도 없다.
+    /// 추가·제외에 서명한 승인을 받는 서버인가 (0.16 부터). 아니면 승인 없이 보내고 정리하는 선택도 없다.
     pub signed: bool,
     /// 제외하면서 컨테이너도 내린다 / 배포 폴더도 지운다.
     pub down: bool,
@@ -453,7 +453,7 @@ impl StackDialog {
         self.phase == StackPhase::Ready && self.sign_target.as_deref() == Some(target)
     }
 
-    /// 제외하면서 치울 것 (명세 6.4). 예전 서버에는 보내지 않는다.
+    /// 제외하면서 정리할 것 (명세 6.4). 예전 서버에는 보내지 않는다.
     pub fn cleanup(&self) -> &'static str {
         match (self.signed, self.wipe, self.down) {
             (false, _, _) => "none",
@@ -515,12 +515,12 @@ pub fn taken_by<'a>(repo: &'a Repo, branch: &str) -> Option<&'a str> {
     repo.stacks.iter().find(|s| s.branch.as_deref().unwrap_or("main") == branch).map(|s| s.name.as_str())
 }
 
-/// 접수된 스택 요청의 결과 사건을 이 시간 동안 기다린다 (보통 몇 초 안에 온다).
+/// 접수된 스택 요청의 결과 이벤트를 이 시간 동안 기다린다 (보통 몇 초 안에 온다).
 const STACK_RESULT_WAIT_SECS: i64 = 60;
-/// 되돌리기는 배포 부품이 다음 주기에 실행하므로 더 기다린다.
+/// 되돌리기는 배포 프로세스가 다음 주기에 실행하므로 더 기다린다.
 const ROLLBACK_RESULT_WAIT_SECS: i64 = 150;
 
-/// 요청이 반영됐을 때 서버가 내는 사건 (명세 6.10~6.12).
+/// 요청이 반영됐을 때 서버가 내는 이벤트 (명세 6.10~6.12).
 fn done_event(op: net::StackOp) -> Option<&'static str> {
     match op {
         net::StackOp::Pause => Some("stack_paused"),
@@ -541,10 +541,10 @@ pub struct Issue {
     pub nav: Option<Action>,
 }
 
-/// 조회가 401 인 까닭 (`Conn::Unauthorized`). 화면마다 같은 까닭을 말하도록 여기서 정한다.
+/// 조회가 401 인 이유 (`Conn::Unauthorized`). 화면마다 같은 이유를 말하도록 여기서 정한다.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AuthIssue {
-    /// 이 PC 의 키가 관리자의 승인을 기다린다. 승인되면 저절로 풀린다.
+    /// 이 PC 의 키가 관리자의 승인을 기다린다. 승인되면 자동으로 풀린다.
     Pending,
     /// 등록 요청이 거부됐다.
     Declined,
@@ -552,7 +552,7 @@ pub enum AuthIssue {
     Revoked,
 }
 
-/// 이 키(`fp`)의 요청이 거부됐다는 사건의 자리. 거부된 뒤에 같은 키가 등록됐으면 지난 일이다.
+/// 이 키(`fp`)의 요청이 거부됐다는 이벤트의 자리. 거부된 뒤에 같은 키가 등록됐으면 지난 일이다.
 fn declined_event(events: &[Event], fp: Option<&str>) -> Option<usize> {
     let fp = fp?;
     let last = events.iter().rposition(|e| matches!(e.kind.as_str(), "signer_declined" | "signer_added") && e.extra_str("fingerprint") == Some(fp))?;
@@ -605,7 +605,7 @@ pub struct App {
     pub key: Option<KeyInfo>,
     pub key_error: Option<String>,
     pub key_no_passphrase: bool,
-    /// 이 PC 의 키 등록 요청이 거부됐다는 사건(`signer_declined`)을 받았다. 다시 등록하면 지운다.
+    /// 이 PC 의 키 등록 요청이 거부됐다는 이벤트(`signer_declined`)을 받았다. 다시 등록하면 지운다.
     pub declined: bool,
     pub last_use: i64,
 
@@ -640,7 +640,7 @@ impl App {
     pub fn new(wins: [Option<Win>; 3], tray: Tray, theme: Theme) -> App {
         let mut settings = Settings::load();
         let mut state = State::load();
-        // 빌드에 넣은 서버 주소로 고정한다. 예전에 다른 주소를 썼으면 그 서버의 사건 위치와 목록은 버린다.
+        // 빌드에 넣은 서버 주소로 고정한다. 예전에 다른 주소를 썼으면 그 서버의 이벤트 위치와 목록은 버린다.
         // 그 서버의 조회 토큰도 지운다: 이 빌드로는 다시 쓸 수 없는데 자격 증명 관리자에 남는다.
         let old_server = settings.server_url.clone();
         if settings.apply_server_lock() {

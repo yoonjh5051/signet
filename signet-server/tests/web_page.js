@@ -1,5 +1,5 @@
-// web/app.js 를 가짜 DOM 과 가짜 창구로 돌려 알림 화면을 본다. test_web.py 가 부른다: node web_page.js <app.js>
-// 시험마다 {이름: 값} 을 JSON 한 줄로 낸다.
+// web/app.js 를 가짜 DOM 과 가짜 API 서버로 돌려 알림 화면을 본다. test_web.py 가 부른다: node web_page.js <app.js>
+// 테스트마다 {이름: 값} 을 JSON 한 줄로 낸다.
 "use strict";
 const fs = require("fs"), vm = require("vm");
 

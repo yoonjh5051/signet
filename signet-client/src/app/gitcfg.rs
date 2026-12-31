@@ -95,7 +95,7 @@ impl App {
                 self.toast("관리자 권한으로 OpenSSH 클라이언트를 켭니다");
             }
             deps::Dep::OpenSsh => {
-                // 옛 판(Windows 10 의 7.7)은 Windows 기능으로 올릴 수 없다. Win32-OpenSSH 를 받아 Program Files 에 깐다.
+                // 옛 버전(Windows 10 의 7.7)은 Windows 기능으로 올릴 수 없다. Win32-OpenSSH 를 받아 Program Files 에 깐다.
                 self.deferred.push(Deferred::Open(deps::OPENSSH_DOWNLOAD.into()));
                 self.toast("OpenSSH 내려받기 페이지를 엽니다 (OpenSSH-Win64.msi)");
             }

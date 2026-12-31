@@ -1,4 +1,4 @@
-//! 서버 창구 조회. 조회와 알림이 기본이고, 쓰는 요청은 좁게 둔다: 이 PC 의 키 등록, 스택 추가·제외·재배포,
+//! 서버 API 조회. 조회와 알림이 기본이고, 쓰는 요청은 좁게 둔다: 이 PC 의 키 등록, 스택 추가·제외·재배포,
 //! 일시정지·재개, 배포 승인·거부, 켜 둔 서버에서의 되돌리기 (명세 7절).
 //! 키 등록은 계정으로, 나머지는 로그인해서 받은 관리 세션(10분, 메모리에만)으로 보낸다. 조회 토큰으로는 아무것도 바꾸지 않는다.
 //!
@@ -59,7 +59,7 @@ impl Shared {
         self.token.lock().unwrap().is_some()
     }
     pub fn set_token(&self, token: Option<String>) {
-        // 세대는 토큰을 쥔 채로 올린다. 뒤늦게 읽은 옛 토큰이 그 틈에 덮어쓰지 못하게 한다.
+        // 세대는 토큰을 잡은 채로 올린다. 뒤늦게 읽은 옛 토큰이 그 틈에 덮어쓰지 못하게 한다.
         let mut held = self.token.lock().unwrap();
         *held = token;
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -114,7 +114,7 @@ pub fn start(shared: Arc<Shared>) {
 }
 
 fn status_loop(shared: Arc<Shared>) {
-    // 401 을 받은 때의 세대. 그 토큰이 통하기 시작하면 같이 쉬던 알림 쪽도 깨운다.
+    // 401 을 받은 때의 세대. 그 토큰이 유효해지기 시작하면 같이 쉬던 알림 쪽도 깨운다.
     let mut denied = None;
     loop {
         let (base, token, mut generation) = shared.target();
@@ -127,7 +127,7 @@ fn status_loop(shared: Arc<Shared>) {
         let unauthorized = matches!(status, Err(ApiError::Unauthorized | ApiError::SignerPending | ApiError::SignerDeclined));
         let declined = matches!(status, Err(ApiError::SignerDeclined));
         match status {
-            // 서버가 401 의 까닭을 알려 준다 (명세 v0.11 끝 항목). 앱을 다시 켜도 대기를 이어 가고, 거부되면 멈춘다.
+            // 서버가 401 의 이유를 알려 준다 (명세 v0.11 끝 항목). 앱을 다시 켜도 대기를 이어 가고, 거부되면 멈춘다.
             Err(ApiError::SignerPending) => shared.awaiting_approval.store(true, Ordering::SeqCst),
             Err(ApiError::SignerDeclined) => shared.awaiting_approval.store(false, Ordering::SeqCst),
             _ => {}
@@ -146,7 +146,7 @@ fn status_loop(shared: Arc<Shared>) {
                 post(Msg::Signers(s.signers));
                 post(Msg::PendingSigners(s.pending));
             }
-            // 서명 키 목록은 트레이의 경고(다른 기기의 키가 승인을 기다림)에도 쓰여 늘 받는다.
+            // 서명 키 목록은 트레이의 경고(다른 기기의 키가 승인을 기다림)에도 쓰여 항상 받는다.
             if shared.visible.load(Ordering::SeqCst) {
                 if let Ok(d) = http::get_json::<DeployList>(&base, "/deploys?limit=50", &token, 20_000) {
                     post(Msg::Deploys(d.deploys));
@@ -154,7 +154,7 @@ fn status_loop(shared: Arc<Shared>) {
             }
         }
         if unauthorized && !declined && shared.may_pass_soon() {
-            // 서버에서 승인하거나 등록을 반영하면 같은 토큰이 통하기 시작한다.
+            // 서버에서 승인하거나 등록을 반영하면 같은 토큰이 유효해지기 시작한다.
             nap(&shared, generation, Duration::from_secs(30), true);
         } else if unauthorized {
             // 토큰이 바뀌거나 사람이 새로 고칠 때까지 다시 묻지 않는다.
@@ -165,9 +165,9 @@ fn status_loop(shared: Arc<Shared>) {
     }
 }
 
-/// `/events` 가 401 이었을 때 다시 묻기까지. 승인이나 반영을 기다리는 중이면 같은 토큰이 곧 통하므로 30초마다 묻고,
+/// `/events` 가 401 이었을 때 다시 묻기까지. 승인이나 반영을 기다리는 중이면 같은 토큰이 곧 유효해지므로 30초마다 묻고,
 /// 아니면 토큰이 바뀔 때까지 묻지 않는다. `awaiting` 은 `/status` 쪽이 적어서 앱을 켠 직후에는 아직 꺼져 있을 수 있다.
-/// 서버가 이 응답에서 바로 알려 준 까닭을 먼저 본다.
+/// 서버가 이 응답에서 바로 알려 준 이유를 먼저 본다.
 fn denied_wait(e: &ApiError, awaiting: bool) -> Duration {
     let pending = match e {
         ApiError::SignerPending => true,
@@ -179,7 +179,7 @@ fn denied_wait(e: &ApiError, awaiting: bool) -> Duration {
 
 fn events_loop(shared: Arc<Shared>) {
     let mut backoff = 5u64;
-    // 앱을 켠 뒤 첫 응답은 꺼져 있던 동안의 사건일 수 있다.
+    // 앱을 켠 뒤 첫 응답은 꺼져 있던 동안의 이벤트일 수 있다.
     let mut first = true;
     loop {
         let (base, token, generation) = shared.target();
@@ -244,7 +244,7 @@ pub enum NameCheckResult {
     Renew { server_id: String, key_name: Option<String> },
     /// 같은 이름의 다른 기기가 있다. 등록하면 그 기기는 다시 등록해야 한다.
     InUse,
-    /// 이 창구가 없는 옛 서버(404). 묻지 않고 등록하고 응답의 `replaces` 를 본다.
+    /// 이 API 서버가 없는 옛 서버(404). 묻지 않고 등록하고 응답의 `replaces` 를 본다.
     OldServer,
     /// 서버가 준 오류 코드.
     Rejected(String),
@@ -497,7 +497,7 @@ pub enum StackOp {
     Approve,
     Reject,
     Rollback,
-    /// 이력을 다시 쓴 끝 커밋을 새 기준으로 받는다 (v0.14). 이 PC 의 서명 키로 승인한다.
+    /// 이력을 다시 쓴 마지막 커밋을 새 기준으로 받는다 (v0.14). 이 PC 의 서명 키로 승인한다.
     AcceptHistory,
 }
 
@@ -515,7 +515,7 @@ impl StackOp {
         }
     }
 
-    /// 이 역할로 보낼 수 있는 요청인가. 서버가 다시 확인하므로 여기서는 헛걸음만 줄인다.
+    /// 이 역할로 보낼 수 있는 요청인가. 서버가 다시 확인하므로 여기서는 쓸데없는 요청만 줄인다.
     /// 스택 추가·제외·되돌리기는 `admin`, 나머지는 `deployer` 이상이다 (명세 6절).
     pub fn allowed(self, can: Can) -> bool {
         match self {
@@ -524,7 +524,7 @@ impl StackOp {
         }
     }
 
-    /// 결과가 사건으로 오는 요청. 재배포는 접수로 끝난다.
+    /// 결과가 이벤트로 오는 요청. 재배포는 접수로 끝난다.
     pub fn has_result(self) -> bool {
         self != StackOp::Redeploy
     }
@@ -541,12 +541,12 @@ pub struct StackArgs {
     pub commit: Option<String>,
     /// 서명한 승인 `{payload, signature}` (이력 이어 받기, 서버 0.16 부터는 추가·제외도).
     pub approval: Option<serde_json::Value>,
-    /// 제외하면서 치울 것 (서버 0.16).
+    /// 제외하면서 정리할 것 (서버 0.16).
     pub cleanup: Option<&'static str>,
 }
 
 pub enum StackResult {
-    /// 접수됐다(202). 결과는 사건으로 온다.
+    /// 접수됐다(202). 결과는 이벤트로 온다.
     Accepted,
     /// 서버가 준 오류 코드.
     Rejected(String),
@@ -637,7 +637,7 @@ pub fn manage_get(shared: Arc<Shared>, session: Secret, login: u64, what: Manage
 }
 
 pub enum ManagePost {
-    /// 202 면 `None` (결과는 사건으로 온다), 200 이면 본문.
+    /// 202 면 `None` (결과는 이벤트로 온다), 200 이면 본문.
     Accepted(Option<serde_json::Value>),
     /// 서버가 준 오류 코드.
     Rejected(String),
@@ -750,7 +750,7 @@ mod tests {
         assert_eq!(secs(ApiError::SignerPending, false), 30);
         assert_eq!(secs(ApiError::SignerPending, true), 30);
         assert_eq!(secs(ApiError::SignerDeclined, true), 86400);
-        // 까닭을 알려 주지 않는 옛 서버
+        // 이유를 알려 주지 않는 옛 서버
         assert_eq!(secs(ApiError::Unauthorized, true), 30);
         assert_eq!(secs(ApiError::Unauthorized, false), 86400);
     }

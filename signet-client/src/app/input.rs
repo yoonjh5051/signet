@@ -1,4 +1,4 @@
-//! 밖에서 알려 오는 일: 키 입력, 닫기 단추, 주기, 화면 잠금·절전, 스레드가 보낸 소식(`Msg`).
+//! 밖에서 알려 오는 일: 키 입력, 닫기 버튼, 주기, 화면 잠금·절전, 스레드가 보낸 소식(`Msg`).
 
 use signet::http::ApiError;
 use signet::sshkey;
@@ -73,7 +73,7 @@ impl App {
         }
     }
 
-    /// 창의 닫기 단추.
+    /// 창의 닫기 버튼.
     pub fn close_requested(&mut self, k: WinKind) {
         match k {
             WinKind::Main => {
@@ -147,7 +147,7 @@ impl App {
         self.invalidate(WinKind::Main);
     }
 
-    /// 저장 대화 상자의 결과: 쓴 자리(그만뒀으면 없음)나 쓰지 못한 까닭.
+    /// 저장 대화 상자의 결과: 쓴 자리(그만뒀으면 없음)나 쓰지 못한 이유.
     pub fn saved_text(&mut self, r: Result<Option<String>, String>) {
         match r {
             Ok(Some(p)) => {
@@ -178,7 +178,7 @@ impl App {
                             self.update_tray();
                             self.pump_jobs();
                         } else {
-                            // 확인하는 사이에 화면이 잠기거나 절전에 들어갔다. 말없이 닫으면 풀린 줄 안다.
+                            // 확인하는 사이에 화면이 잠기거나 절전에 들어갔다. 아무 말 없이 닫으면 풀린 줄 안다.
                             p.error = Some("확인하는 사이에 잠겼습니다. 암호를 다시 입력하세요.".into());
                             self.focus_edit(WinKind::Prompt, EditId::PromptPass);
                         }

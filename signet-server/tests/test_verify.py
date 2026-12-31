@@ -1,4 +1,4 @@
-"""검증 시험(실제 git 으로): 감시가 넘긴 묶음을 받는 부분. 넘겨받은 파일은 믿지 않는다."""
+"""검증 테스트(실제 git 으로): 감시가 넘긴 묶음을 받는 부분. 넘겨받은 파일은 믿지 않는다."""
 import contextlib
 import io
 import os
@@ -45,7 +45,7 @@ class VerifyTest(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
             rc = verify.main()
-        self.assertEqual(os.listdir(c.PENDING), [])                   # 성공이든 실패든 넘겨받은 것은 치운다
+        self.assertEqual(os.listdir(c.PENDING), [])                   # 성공이든 실패든 넘겨받은 것은 정리한다
         self.assertFalse(os.path.exists(f"{c.INTAKE}/.incoming-web.bundle"))
         return rc, err.getvalue()
 
@@ -53,7 +53,7 @@ class VerifyTest(unittest.TestCase):
         return (c.read_json(f"{c.STATE}/stacks/web.json", {}) or {}).get("tip")
 
     def test_leftovers_do_not_wake_the_part_forever(self):
-        """받는 사이에 제외한 스택의 표시도 치운다. 남으면 systemd 가 이 부품을 끝없이 깨우다 모든 스택의 검증을 멈춘다."""
+        """받는 사이에 제외한 스택의 표시도 정리한다. 남으면 systemd 가 이 프로세스를 끝없이 깨우다 모든 스택의 검증을 멈춘다."""
         a = self.commit()
         self.hand()
         c.write_json(f"{c.PENDING}/gone.json", {"stack": "gone", "tip": a})
@@ -87,7 +87,7 @@ class VerifyTest(unittest.TestCase):
         self.assertFalse(os.path.exists(verify.running_path()))
 
     def test_full_disk_does_not_leave_the_marker(self):
-        """보는 스택을 적지 못해도 검증하고 표시를 치운다. 남으면 systemd 가 쉬지 않고 다시 깨운다."""
+        """보는 스택을 적지 못해도 검증하고 표시를 정리한다. 남으면 systemd 가 쉬지 않고 다시 깨운다."""
         a = self.commit()
         self.hand()
         orig = c.write_json
@@ -113,7 +113,7 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(slept, [10])
 
     def test_tip_comes_from_git(self):
-        """끝 커밋은 넘겨받은 json 이 아니라 묶음에서 git 이 읽은 값이다."""
+        """마지막 커밋은 넘겨받은 json 이 아니라 묶음에서 git 이 읽은 값이다."""
         a = self.commit()
         self.hand()
         self.assertEqual(self.run_verify(), (0, ""))

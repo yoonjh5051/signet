@@ -1,4 +1,4 @@
-"""서버 준비·스택 관리 명령 시험: 설정 고치기, 스택별 파일, add-stack/remove-stack, 허락 목록 제안."""
+"""서버 준비·스택 관리 명령 테스트: 설정 고치기, 스택별 파일, add-stack/remove-stack, 허용 목록 제안."""
 import json
 import os
 import pwd
@@ -42,17 +42,17 @@ class SetupTest(unittest.TestCase):
         self.assertIs(tomllib.loads(t4)["accounts"]["web_requests"], True)
 
     def test_set_key_over_many_lines(self):
-        """여러 줄에 걸친 값도 통째로 바꾼다. 배열 안의 줄을 표 머리글로 보지 않는다."""
-        t = ('[ops]  # 창구\nnets = [\n  ["a"],   # 하나\n]\ntrusted_proxies = [\n  "172.20.0.5",   # 프록시\n  "172.20.0.6",\n]\n'
+        """여러 줄에 걸친 값도 통째로 바꾼다. 배열 안의 줄을 표 헤더로 보지 않는다."""
+        t = ('[ops]  # API 서버\nnets = [\n  ["a"],   # 하나\n]\ntrusted_proxies = [\n  "172.20.0.5",   # 프록시\n  "172.20.0.6",\n]\n'
              'listen = "a:1"\n\n[host]\ndisks = ["/"]\n')
         out = setup.set_key(t, "ops", "trusted_proxies", '["1.2.3.4"]')
         self.assertEqual(tomllib.loads(out), {"ops": {"nets": [["a"]], "trusted_proxies": ["1.2.3.4"], "listen": "a:1"},
                                               "host": {"disks": ["/"]}})
-        self.assertIn("# 창구", out)
+        self.assertIn("# API 서버", out)
         self.assertEqual(tomllib.loads(setup.set_key(t, "ops", "listen", '"b:2"'))["ops"]["listen"], "b:2")
 
     def test_listen_is_ipv4_only(self):
-        """창구는 IPv4 로만 듣는다. IPv6 주소를 적으면 서비스가 뜨지 못하므로 받지 않는다."""
+        """API 서버는 IPv4 로만 듣는다. IPv6 주소를 적으면 서비스가 뜨지 못하므로 받지 않는다."""
         for ok in ("127.0.0.1:3300", "172.20.0.1:65535"):
             self.assertTrue(setup.valid_listen(ok), ok)
         for bad in ("[::1]:3300", "::1:3300", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536", "1.2.3:80", ":3300", "127.0.0.1:"):
@@ -69,13 +69,13 @@ class SetupTest(unittest.TestCase):
             f.write('repo = "me/blog"\ndeploy_dir = "/srv/blog"\nrollback = true\n[allow]\nbinds = ["/srv/data"]\n')
         st = c.load_config()["stacks"]["blog"]
         self.assertEqual((st["branch"], st["rollback"], st["allow"]), ("main", True, {"binds": ["/srv/data"]}))
-        self.assertNotIn("managed", st)                      # 서버에서 적은 것: 허락 목록과 옵션이 살아 있다
+        self.assertNotIn("managed", st)                      # 서버에서 적은 것: 허용 목록과 옵션이 살아 있다
         with open(f"{c.STACKS_D}/blog.toml", "a") as f:
             f.write('mode = "enforce"\n')                    # [allow] 아래에 적힌 스택 항목
         with self.assertRaises(ValueError):
             c.load_config()
         with open(f"{c.STACKS_D}/blog.toml", "w") as f:
-            f.write('[stacks.blog]\nrepo = "me/blog"\n')     # projects.toml 의 머리글을 그대로 옮긴 경우
+            f.write('[stacks.blog]\nrepo = "me/blog"\n')     # projects.toml 의 헤더를 그대로 옮긴 경우
         with self.assertRaises(ValueError) as e:
             c.load_config()
         self.assertIn("[stacks]", str(e.exception))
@@ -123,7 +123,7 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(c.git_url(st), "git@github.com:me/app.git")
 
     def test_proxy_help_lists_every_post_path(self):
-        """프록시에서 경로를 골라 넘기는 사람이 이 안내만 보고 적는다. 창구가 받는 POST 경로가 빠지면 그 기능이 막힌다."""
+        """프록시에서 경로를 골라 넘기는 사람이 이 안내만 보고 적는다. API 서버가 받는 POST 경로가 빠지면 그 기능이 막힌다."""
         text = setup.proxy_help("127.0.0.1:3300", None)
         for p in c.OPS_POST:
             want = "/ops/v1/manage/*" if p.startswith("/manage/") else "/ops/v1" + p
@@ -156,7 +156,7 @@ class SetupTest(unittest.TestCase):
                          ("me/blog", "main", dd, "observe", "compose", [".env"], "https://blog.example.com", "ci.yml"))
         self.assertEqual(os.stat(f"{dd}/.env").st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(dd).st_mode & 0o777, 0o755)
-        if os.name != "nt":                                  # umask 가 077 이어도 감시 부품(signet 계정)이 읽을 수 있어야 한다
+        if os.name != "nt":                                  # umask 가 077 이어도 감시 프로세스(signet 계정)이 읽을 수 있어야 한다
             old = os.umask(0o077)
             try:
                 setup.add_stack(["tight", "me/tight"])
@@ -183,7 +183,7 @@ class SetupTest(unittest.TestCase):
             setup.remove_stack(["old"])                      # projects.toml 의 것은 그 파일에서 지운다
 
     def test_remove_stack_can_clean_up(self):
-        """서버 명령으로 뺄 때도 컨테이너를 내리거나 폴더까지 지우게 맡길 수 있다. 이미 뺀 스택은 정리만 마저 맡긴다."""
+        """서버 명령으로 뺄 때도 컨테이너를 내리거나 폴더까지 지우게 맡길 수 있다. 이미 뺀 스택은 정리만 따로 맡긴다."""
         from signet import stacks
         for bad in (["blog", "--force"], ["blog", "--down", "--purge"], ["--down"], []):
             with self.assertRaises(setup.Fail):
@@ -224,7 +224,7 @@ class SetupTest(unittest.TestCase):
         self.assertFalse(os.path.exists(f"{self.d}/root/blog"))
 
     def test_check_tells_what_is_missing_from_dotenv(self):
-        """견본에서 # 으로 꺼 둔 이름도 보이고, compose 가 쓰는데 없는 이름은 문제로 센다."""
+        """예시에서 # 으로 꺼 둔 이름도 보이고, compose 가 쓰는데 없는 이름은 문제로 센다."""
         setup.add_stack(["blog", "me/blog"])
         dd = f"{self.d}/root/blog"
         for o, k in ((deploy, "compose_config"), (deploy, "held_writes")):
@@ -254,7 +254,7 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(bad, base + 1)
         self.assertRegex(got[0], r"^문제 .*없는 이름: DB_PASSWORD\. ")
         self.assertRegex(got[1], r"^참고 .*\$bc .*작은따옴표")
-        self.assertRegex(got[2], r"^참고 .*없는 이름: HOST$")  # 문제로 센 이름은 되풀이하지 않는다
+        self.assertRegex(got[2], r"^참고 .*없는 이름: HOST$")  # 문제로 센 이름은 반복하지 않는다
         self.assertRegex(got[3], r"^참고 .*비어 있는 이름: PORT$")
         self.assertEqual(len(got), 4)
         unset.clear()
@@ -267,12 +267,13 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(setup.env_names("A=1\n# B=2\nexport C = 3\n D=\nnot a var\n"), {"A", "C", "D"})
         self.assertEqual(setup.env_off("# 값을 적는다: a=1\n# B=2\n  #C =\n#export D=1\nE=1\n# E=2\n# lower=1\n"), {"B", "C", "D"})
         self.assertEqual(setup.env_blank("A=\nB=1\nC=''\nD=\"\" # 설명\nE= # 설명\nF=#1\n# G=\nH=\nH=2\nI=2\nI=\n"), {"A", "C", "D", "E", "I"})
-        found = ["web: cap_add NET_BIND_SERVICE — 허락하려면 allow.cap_add",
-                 "db: 호스트 경로 /srv/x (→ /data) — 허락하려면 allow.binds",
+        found = ["web: cap_add NET_BIND_SERVICE — 허용하려면 allow.cap_add",
+                 "db: 호스트 경로 /srv/x (→ /data) — 허용하려면 allow.binds",
                  "web: 빌드 context 가 배포 폴더 밖 (/x)"]
         need = policy.suggest(found, {"binds": ["/srv/old"], "cap_add": []})
         self.assertEqual(need, {"binds": ["/srv/old", "/srv/x"], "cap_add": ["NET_BIND_SERVICE"]})
-        self.assertEqual(tomllib.loads(setup.toml_allow(need))["allow"], need)
+        self.assertEqual(set(policy.ALLOW), c.ALLOW_KEYS)
+        self.assertEqual(set(setup.ALLOW_HELP) | set(setup.ALLOW_FORM), c.ALLOW_KEYS)
         # 실제 검사 결과에서 뽑은 제안을 넣으면 통과한다
         conf = {"services": {"web": {"cap_add": ["NET_ADMIN"], "privileged": True, "network_mode": "host",
                                      "volumes": [{"type": "bind", "source": "/srv/y", "target": "/d"}]}}}
@@ -280,6 +281,90 @@ class SetupTest(unittest.TestCase):
         got = policy.violations(conf, "/srv/app", empty)
         self.assertEqual(len(got), 4)
         self.assertEqual(policy.violations(conf, "/srv/app", policy.read_allow({"allow": policy.suggest(got)})), [])
+
+    def test_check_shows_the_fix_and_the_command(self):
+        self.addCleanup(setattr, setup, "used_ports", setup.used_ports)
+        setup.used_ports = lambda project: {8080}
+        conf = {"name": "shop", "services": {
+            "web": {"ports": [{"target": 80, "published": "8080"}], "volumes": [{"type": "bind", "source": "/srv/y", "target": "/d"}]},
+            "etc": {"ports": [{"target": 1, "published": "3001", "host_ip": "127.0.0.1"}]}}}
+        allow = policy.read_allow({"allow": {"binds": ["/srv/old"]}})
+        out = setup.check_policy("shop", conf, policy.violations(conf, "/srv/shop", allow), allow)
+        self.assertEqual(out[0].strip(), "web: 모든 주소에 여는 포트 8080")
+        self.assertIn('"127.0.0.1:3002:80"', out[1])          # 8080 은 다른 것이, 3001 은 이 compose 가 쓴다
+        self.assertEqual([ln.strip() for ln in out[-2:]], ["sudo signet allow shop binds /srv/y", "sudo signet allow shop ports 8080"])
+
+    def test_used_ports(self):
+        self.addCleanup(setattr, c, "run", c.run)
+        c.run = lambda *a, **k: (0, "shop\t0.0.0.0:8080->80/tcp, [::]:8080->80/tcp\nother\t127.0.0.1:7001-7003->1-3/tcp, 9/tcp\n", "")
+        got = setup.used_ports("shop")
+        self.assertTrue({7001, 7002, 7003} <= got)
+        self.assertNotIn(8080, got)
+
+    def test_allow_command(self):
+        """허용 목록을 명령으로 고친다: 스택 파일, projects.toml, 앱에서 추가한 스택."""
+        def allowed(name):
+            return {k: v for k, v in policy.read_allow(c.load_config()["stacks"][name]).items() if v}
+        setup.add_stack(["blog", "me/blog"])
+        self.assertIn("없습니다", setup.allow_cmd(["blog"]))
+        self.assertIn("signet check blog", setup.allow_cmd(["blog", "networks", "proxy"]))
+        setup.allow_cmd(["blog", "networks", "proxy", "edge"])
+        setup.allow_cmd(["blog", "ports", "80", "443"])
+        self.assertEqual(allowed("blog"), {"networks": ["proxy", "edge"], "ports": ["80", "443"]})
+        self.assertIn("바뀐 것이 없습니다", setup.allow_cmd(["blog", "networks", "edge"]))
+        self.assertIn("목록에 없던 값: x", setup.allow_cmd(["blog", "networks", "proxy", "x", "--remove"]))
+        self.assertEqual(allowed("blog")["networks"], ["edge"])
+        self.assertIn("networks: edge", setup.allow_cmd(["blog"]))
+        self.assertIn("주의", setup.allow_cmd(["blog", "privileged", "web"]))
+        with open(f"{c.STACKS_D}/blog.toml", encoding="utf-8") as f:
+            self.assertIn("# rollback = true", f.read())       # 주석은 남는다
+        # projects.toml 의 스택: 다른 스택과 표는 그대로다
+        before = c.load_config()
+        setup.allow_cmd(["old", "binds", "/srv/old data"])
+        after = c.load_config()
+        self.assertEqual(after["stacks"]["old"].pop("allow"), {"binds": ["/srv/old data"]})
+        self.assertEqual(after, before)
+        for bad in (["blog", "networks"], ["nope", "networks", "x"], ["blog", "nets", "x"], ["blog", "ports", "0"], ["blog", "ports", "70000"],
+                    ["blog", "binds", "data"], ["blog", "binds", "/srv/../etc"], ["blog", "devices", "/etc"], ["blog", "networks", "a b"],
+                    ["blog", "networks", 'x"]\n[ops'], ["blog", "--remove"], [], ["blog", "--x", "a", "b"]):
+            with self.assertRaises(setup.Fail, msg=bad):
+                setup.allow_cmd(bad)
+        # 줄 단위로 고칠 수 없는 모양이면 파일을 건드리지 않는다
+        with open(f"{c.STACKS_D}/one.toml", "w") as f:
+            f.write('repo = "me/one"\nallow = {networks = ["a"]}\n')
+        with self.assertRaisesRegex(setup.Fail, "직접 고쳐"):
+            setup.allow_cmd(["one", "networks", "b"])
+        self.assertEqual(allowed("one"), {"networks": ["a"]})
+
+    def test_allow_for_a_stack_added_in_the_app(self):
+        """앱이 만든 정의에 든 allow 는 읽지 않는다. 서버에서 허용한 것만, 그 저장소에만 쓴다."""
+        os.makedirs(c.STACKS_D)
+        path = f"{c.STACKS_D}/app.json"
+
+        def put(repo):
+            with open(path, "w") as f:
+                json.dump({"repo": repo, "branch": "main", "deploy_dir": "/srv/app", "allow": {"host": ["web"]}}, f)
+        put("me/app")
+        self.assertNotIn("allow", c.load_config()["stacks"]["app"])
+        self.assertIn("app.allow", setup.allow_cmd(["app", "networks", "proxy"]))
+        setup.allow_cmd(["app", "gpus", "ai"])
+        self.assertEqual(c.load_config()["stacks"]["app"]["allow"], {"networks": ["proxy"], "gpus": ["ai"]})
+        put("me/other")
+        self.assertNotIn("allow", c.load_config()["stacks"]["app"])
+        setup.allow_cmd(["app", "ports", "80"])
+        self.assertEqual(c.load_config()["stacks"]["app"]["allow"], {"ports": ["80"]})
+
+    def test_add_stack_with_a_proxy_network(self):
+        with self.assertRaises(setup.Fail):
+            setup.add_stack(["blog", "me/blog", "--proxy-network", "/x"])
+        self.assertFalse(os.path.exists(f"{self.d}/root/blog"))
+        self.addCleanup(setattr, c, "run", c.run)
+        real, found = c.run, [1]
+        c.run = lambda cmd, **k: (found[0], "", "") if cmd[0] == "docker" else real(cmd, **k)
+        self.assertIn("찾지 못했습니다", setup.add_stack(["blog", "me/blog", "--proxy-network", "edge-net"]))
+        self.assertEqual(c.load_config()["stacks"]["blog"]["allow"], {"networks": ["edge-net"]})
+        found[0] = 0
+        self.assertNotIn("찾지 못했습니다", setup.add_stack(["b2", "me/b2", "--proxy-network", "edge-net"]))
 
     def test_waking_units_are_not_rate_limited(self):
         """.path 가 깨우는 서비스가 systemd 의 시작 한도(10초에 5번)에 걸리면 .path 까지 멈춰 요청이 쌓이기만 한다."""
@@ -292,7 +377,7 @@ class SetupTest(unittest.TestCase):
             self.assertIn("\nStartLimitIntervalSec=0\n", head, u)
 
     def test_units_only_name_paths_that_exist(self):
-        """유닛이 반드시 있어야 하는 경로(앞에 - 없음)로 없앤 폴더를 적어 두면 부품이 뜨지 못한다."""
+        """유닛이 반드시 있어야 하는 경로(앞에 - 없음)로 없앤 폴더를 적어 두면 프로세스가 뜨지 못한다."""
         root = os.path.join(os.path.dirname(__file__), "..")
         installer = "\n".join(ln for ln in open(os.path.join(root, "install.sh"), encoding="utf-8").read().splitlines()
                               if "install -d" in ln or "mkdir" in ln)       # 폴더를 만드는 줄만 본다

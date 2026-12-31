@@ -1,7 +1,7 @@
 //! 화면 그리기. 운영체제의 2D 그리기(Windows 는 Direct2D·DirectWrite, macOS 는 Quartz·CoreText) 위에 얹은 작은 도구 모음이다.
 //!
 //! 매 프레임 화면 전체를 다시 그리면서, 누를 수 있는 영역(`Hit`)과 입력 칸의 자리를 함께 모은다.
-//! 도형과 글자는 `backend` 의 `Canvas` 가 그리고, 단추 같은 부품은 여기의 `Ui` 가 그것으로 만든다.
+//! 도형과 글자는 `backend` 의 `Canvas` 가 그리고, 버튼 같은 프로세스는 여기의 `Ui` 가 그것으로 만든다.
 
 #[cfg(windows)]
 #[path = "gfx/d2d.rs"]
@@ -441,7 +441,7 @@ impl<'a> Ui<'a> {
     }
 
     /// 입력 칸을 이 자리에 둔다 (실제 컨트롤은 프레임이 끝난 뒤 옮긴다).
-    /// 실제 컨트롤은 그리기 영역에 잘리지 않으므로, 굴리다가 다 보이지 않게 된 칸은 숨긴다.
+    /// 실제 컨트롤은 그리기 영역에 잘리지 않으므로, 스크롤하다가 다 보이지 않게 된 칸은 숨긴다.
     pub fn edit(&mut self, id: EditId, r: Rect) {
         let v = self.visible(r);
         if v.w + 0.5 < r.w || v.h + 0.5 < r.h {
@@ -476,7 +476,7 @@ impl<'a> Ui<'a> {
         self.scrolls.push(area);
     }
 
-    // ── 부품 ──
+    // ── 프로세스 ──
 
     pub fn tone(&self, tone: Tone) -> (Color, Color) {
         let t = &self.t;
@@ -516,7 +516,7 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// 글자 길이에 맞춘 단추. 차지한 너비를 돌려준다.
+    /// 글자 길이에 맞춘 버튼. 차지한 너비를 돌려준다.
     pub fn button_auto(&mut self, x: f32, y: f32, label: &str, kind: Btn, action: Action, enabled: bool) -> f32 {
         let w = self.measure(label, font(13.0).semibold()) + 28.0;
         self.button(Rect::new(x, y, w, 32.0), label, kind, action, enabled);
@@ -534,7 +534,7 @@ impl<'a> Ui<'a> {
         self.hit(r, action);
     }
 
-    /// 창 오른쪽 위의 단추 (최소화·최대화·닫기). 닫기는 올려놓으면 빨갛게 된다.
+    /// 창 오른쪽 위의 버튼 (최소화·최대화·닫기). 닫기는 올려놓으면 빨갛게 된다.
     pub fn caption_button(&mut self, r: Rect, g: char, action: Action, close: bool) {
         let hover = self.hover(r);
         let mut fg = self.t.text2;

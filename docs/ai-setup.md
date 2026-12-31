@@ -17,7 +17,7 @@ https://raw.githubusercontent.com/yoonjh5051/signet/main/docs/ai-setup.md 를 �
 
 signet은 등록된 키로 서명한 커밋만 서버에 배포합니다. 서버가 1분마다 GitHub를 읽으러 나가고, 저장소의 compose 파일을 빌드해 올립니다. 저장소의 브랜치 하나와 서버의 배포 폴더 하나를 묶어 **스택**이라고 부릅니다.
 
-예시의 `myapp`, `octocat`, `example.com`, `/srv/myapp`은 자리 표시입니다. 사용자의 값으로 바꿔 쓰세요. 이 문서의 상대 링크는 signet 저장소 안의 파일입니다.
+예시의 `myapp`, `octocat`, `example.com`, `/srv/myapp`은 예시 값입니다. 사용자의 값으로 바꿔 쓰세요. 이 문서의 상대 링크는 signet 저장소 안의 파일입니다.
 
 ### 지킬 것
 
@@ -61,9 +61,9 @@ sudo docker compose ls; sudo ss -ltnp | grep -E ':(80|443) '
 **그다음 모르는 것만 한 번에 묻습니다.**
 
 - 서버에 접속하는 방법(직접 실행할지, 명령을 줄지)
-- 앱을 열 주소와, signet 조회 창구에 쓸 주소(예: `myapp.example.com`, `signet.example.com`)
-- 이 프로젝트가 지금 다른 방법으로 돌고 있는지, 지켜야 할 자료가 있는지
-- 커밋하는 컴퓨터가 Windows, Mac, Linux 가운데 무엇인지
+- 앱을 열 주소와, signet API 서버에 쓸 주소(예: `myapp.example.com`, `signet.example.com`)
+- 이 프로젝트가 지금 다른 방법으로 돌고 있는지, 지켜야 할 데이터가 있는지
+- 커밋하는 컴퓨터가 Windows, Mac, Linux 중 무엇인지
 
 | 상황 | 할 일 |
 |---|---|
@@ -75,7 +75,7 @@ sudo docker compose ls; sudo ss -ltnp | grep -E ':(80|443) '
 
 ## 2. 프로젝트 저장소 준비
 
-저장소 최상위에 아래를 갖춥니다. 완성된 견본은 [docs/examples/shop](examples/shop/README.md)에 있습니다.
+저장소 최상위에 아래를 갖춥니다. 완성된 예시는 [docs/examples/shop](examples/shop/README.md)에 있습니다.
 
 | 파일 | 꼭 필요한가 |
 |---|---|
@@ -88,7 +88,7 @@ sudo docker compose ls; sudo ss -ltnp | grep -E ':(80|443) '
 
 ### compose 파일
 
-프록시가 서버에 직접 설치돼 있을 때의 기본 모양입니다. **프록시가 아직 없다면 이쪽을 고릅니다.** 서버에서 따로 허락할 것이 없습니다.
+프록시가 서버에 직접 설치돼 있을 때의 기본 모양입니다. **프록시가 아직 없다면 이쪽을 고릅니다.** 서버에서 따로 허용할 것이 없습니다.
 
 ```yaml
 services:
@@ -134,13 +134,13 @@ volumes:
 |---|---|
 | `ports: "8080:8080"` | `"127.0.0.1:3001:8080"`. 모든 주소에 여는 포트는 막힙니다 |
 | 헬스체크 없음 | 더합니다. 없으면 뜨기만 해도 배포가 성공한 것으로 봅니다. 이미지 안에 있는 명령을 씁니다(slim이나 distroless 이미지에는 `wget`과 `curl`이 없을 수 있습니다) |
-| 배포 폴더 밖의 경로(`/data:/data`) | 이름 붙은 볼륨. 이미 자료가 있으면 바꾸지 말고 `[allow] binds`로 허락합니다 |
-| `docker.sock`, `privileged`, `network_mode: host`, `cap_add` | 없이 되는 방법을 먼저 찾습니다. 꼭 필요하면 까닭과 위험을 설명하고 사용자가 정합니다 |
+| 배포 폴더 밖의 경로(`/data:/data`) | 이름 붙은 볼륨. 이미 데이터가 있으면 바꾸지 말고 `[allow] binds`로 허용합니다 |
+| `docker.sock`, `privileged`, `network_mode: host`, `cap_add` | 없이 되는 방법을 먼저 찾습니다. 꼭 필요하면 이유와 위험을 설명하고 사용자가 정합니다 |
 | `${이름}` | 서버의 `.env`에 없으면 배포가 멈춥니다. 비워도 되면 `${이름:-}`, 기본값이 있으면 `${이름:-값}` |
 | 한 번 돌고 끝나는 서비스 | `signet.config.toml`의 `optional`에 적습니다 |
 | 서브모듈, Git LFS 파일 | 서버가 받지 않아 배포가 `체크아웃`에서 멈춥니다. 필요하면 저장소에 직접 넣고, 필요 없으면 `.gitattributes`에 `경로 export-ignore`를 적습니다. `git submodule status`와 `git lfs ls-files`로 찾습니다 |
 | CI가 만들어 레지스트리에 올린 이미지(`image: ghcr.io/…`) | `pull_policy: always`를 적고, 스택에 `--ci <워크플로 파일>`을 줍니다. 비공개 이미지면 서버에서 로그인도 해 둡니다([이미지를 CI에서 만들 때](../signet-server/README.md#이미지를-ci에서-만들-때)) |
-| 소스 폴더를 물린 개발용 설정(`.:/app`) | 뺍니다. 개발용은 다른 이름의 파일(`compose.dev.yaml`)로 나눕니다. `compose.override.yaml`은 서버 전용 파일의 이름이라 저장소에 두지 않습니다 |
+| 소스 폴더를 마운트한 개발용 설정(`.:/app`) | 뺍니다. 개발용은 다른 이름의 파일(`compose.dev.yaml`)로 나눕니다. `compose.override.yaml`은 서버 전용 파일의 이름이라 저장소에 두지 않습니다 |
 
 전체 목록은 [compose 정책 검사](../signet-server/README.md#compose-정책-검사)에 있습니다.
 
@@ -160,7 +160,7 @@ wait_timeout = 180          # 준비를 기다리는 한도(초, 30~900)
 
 ### 확인
 
-docker가 있는 컴퓨터라면 문법을 봅니다. `.env`가 없어서 실패하면 시험용 값으로 만들어 쓰고, 이미 있는 `.env`는 덮어쓰지 않습니다.
+docker가 있는 컴퓨터라면 문법을 봅니다. `.env`가 없어서 실패하면 테스트용 값으로 만들어 쓰고, 이미 있는 `.env`는 덮어쓰지 않습니다.
 
 ```bash
 docker compose config -q && docker compose build
@@ -187,7 +187,7 @@ sudo signet init --proxy host --domain signet.example.com
 
 프록시가 컨테이너면 `--proxy container --proxy-ip <프록시의 고정 주소>`입니다. 명령이 마지막에 프록시 설정과 방화벽 규칙을 보여 줍니다. 비밀번호를 뺀 그 부분을 받아 다음 단계에 씁니다.
 
-**확인:** `sudo signet doctor`에 유닛과 창구 문제가 없습니다. 스택, 서명 키, OTP가 없다는 말은 아직 괜찮습니다.
+**확인:** `sudo signet doctor`에 유닛과 API 서버 문제가 없습니다. 스택, 서명 키, OTP가 없다는 말은 아직 괜찮습니다.
 
 ## 4. 주소와 HTTPS
 
@@ -231,7 +231,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://signet.example.com/ops/v1/statu
 ### 앱으로 (Windows, Mac)
 
 1. git과 OpenSSH의 버전을 [앱 README의 "필요한 것"](../signet-client/README.md#필요한-것)과 견줍니다.
-2. [릴리스](https://github.com/yoonjh5051/signet/releases)에서 받습니다. 확인하는 법과 OS의 경고를 넘기는 법은 [앱 README의 "받기"](../signet-client/README.md#받기)에 있습니다. 경고를 넘기는 단추는 사용자가 누릅니다.
+2. [릴리스](https://github.com/yoonjh5051/signet/releases)에서 받습니다. 확인하는 법과 OS의 경고를 넘기는 법은 [앱 README의 "받기"](../signet-client/README.md#받기)에 있습니다. 경고를 넘기는 버튼은 사용자가 누릅니다.
 3. 맞는 릴리스가 없으면 빌드합니다. Rust를 <https://rustup.rs>에서 설치하고 signet 저장소를 받아 `signet-client` 폴더에서 Windows는 `cargo build --release`, Mac은 `./macos/build.sh --install`을 실행합니다.
 4. 여기부터는 사용자가 앱에서 합니다. **순서가 중요합니다.** 서버 주소를 물으면 `https://signet.example.com/ops/v1`입니다.
    1. 앱을 켜고 서명 키를 만들거나 고릅니다. 암호는 사용자가 정합니다. 서버 등록은 "나중에"를 누릅니다.
@@ -266,7 +266,7 @@ sudo signet add-signer alice-pc "ssh-ed25519 AAAA…"
 **그냥 진행하면 데이터베이스가 빈 채로 뜰 수 있습니다.** 이름 붙은 볼륨은 compose 프로젝트 이름으로 묶이는데, 이름은 보통 폴더 이름을 따릅니다. 폴더가 바뀌면 새 볼륨이 생깁니다.
 
 1. `sudo docker compose ls`와 `sudo docker volume ls`로 지금의 프로젝트 이름과 볼륨을 봅니다.
-2. 자료를 백업하고, 백업이 열리는지 확인합니다.
+2. 데이터를 백업하고, 백업이 열리는지 확인합니다.
 3. 새 스택의 `.env`에 `COMPOSE_PROJECT_NAME=<지금 이름>`을 적고, 데이터베이스 비밀번호도 지금 쓰는 값을 그대로 둡니다.
 4. signet은 다른 폴더에서 올린 컨테이너가 같은 이름을 쓰고 있으면 배포를 막습니다. 배포를 켜기 직전에 옛 폴더에서 `docker compose down`(`-v` 없이)으로 내립니다. 그동안 서비스가 멈추니 시각을 사용자와 정합니다.
 5. 전에 쓰던 자동 배포(GitHub Actions 등)를 끕니다.
@@ -276,7 +276,8 @@ sudo signet add-signer alice-pc "ssh-ed25519 AAAA…"
 | 이 프로젝트에 필요한 것 | 방법 |
 |---|---|
 | 배포하기 전에 미리 점검하고 싶음, 처음 해 봄 | **서버 명령** (권장) |
-| `[allow]` 허락, CI 통과 기다리기, 컨테이너 되돌리기 | **서버 명령**. 앱에서는 정할 수 없습니다 |
+| CI 통과 기다리기, 컨테이너 되돌리기 | **서버 명령**. 앱에서는 정할 수 없습니다 |
+| 프록시의 네트워크 같은 `[allow]` 허용 | **서버 명령**. 앱에서 추가했어도 서버에서 `sudo signet allow`로 허용할 수 있습니다 |
 | 위의 것이 필요 없고, 앱의 스택 추가를 켜 둔 서버 | 앱 |
 
 ### 방법 1: 서버 명령
@@ -290,7 +291,7 @@ sudo signet add-stack myapp octocat/myapp --branch main --url https://myapp.exam
 1. 출력된 **공개 키**를 사용자가 GitHub 저장소의 Settings → Deploy keys → Add deploy key에 넣습니다. **Allow write access는 체크하지 않습니다.**
 2. [`.env`를 채웁니다](#env-채우기).
 3. 준비한 파일을 서명해서 커밋하고 푸시합니다. 2분쯤 기다립니다.
-4. `sudo signet check myapp`을 봅니다. "문제"를 모두 없앱니다. 정책에 걸리면 붙여 넣을 허락 목록이 나옵니다. **그대로 넣지 말고**, 2단계의 표로 compose 파일을 고쳐서 없앨 수 있는지 먼저 봅니다.
+4. `sudo signet check myapp`을 봅니다. "문제"를 모두 없앱니다. 정책에 걸리면 줄마다 "바꾸기"와, 맨 아래에 허용하는 명령(`sudo signet allow …`)이 나옵니다. **compose 파일을 먼저 고칩니다.** 고칠 수 없는 것만 사용자에게 설명하고 허락받아 명령을 실행합니다.
 5. 사용자에게 이제 실제로 배포된다고 알리고, 허락을 받아 켭니다.
 
 ```bash
@@ -300,7 +301,7 @@ sudo signet check myapp              # 첫 줄 끝이 enforce 인지 봅니다
 
 ### 방법 2: 앱
 
-등록하고 배포 키를 넣으면 **곧바로 배포가 시작됩니다.** 미리 점검할 틈이 없으므로 `.env`부터 만듭니다.
+등록하고 배포 키를 넣으면 **곧바로 배포가 시작됩니다.** 미리 점검할 시간이 없으므로 `.env`부터 만듭니다.
 
 1. 서버에 폴더와 `.env`를 만듭니다. 폴더 이름이 앱에서 적을 스택 이름과 같아야 합니다.
 
@@ -368,7 +369,7 @@ sudo journalctl -u signet-watch -u signet-verify -u signet-deploy --since "15 mi
 | `rejected` · `이력` | 배포 폴더에 이미 파일이 있거나 강제 푸시를 했습니다. [손으로 한 번 배포](../signet-server/README.md#3-손으로-한-번-배포)는 확인을 건너뛰므로 사용자가 정합니다 |
 | 배포는 됐는데 주소가 `502` | 프록시가 넘기는 포트와 compose의 포트가 같은지 봅니다 |
 
-고친 뒤에는 새 커밋을 올립니다. **실패한 커밋은 저절로 다시 시도하지 않습니다.** `.env`처럼 서버 쪽만 고쳤다면 앱에서 "재배포…"를 누르거나 빈 커밋을 올립니다(`git commit --allow-empty`).
+고친 뒤에는 새 커밋을 올립니다. **실패한 커밋은 자동으로 다시 시도하지 않습니다.** `.env`처럼 서버 쪽만 고쳤다면 앱에서 "재배포…"를 누르거나 빈 커밋을 올립니다(`git commit --allow-empty`).
 
 ## 8. 마치면서 알려 줄 것
 

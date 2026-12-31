@@ -1,8 +1,8 @@
-"""정책 검사: compose 가 호스트에 손을 뻗는 설정을 배포 전에 걸러 낸다. 배포 부품이 부른다(root).
+"""정책 검사: compose 가 호스트에 접근하는 설정을 배포 전에 걸러 낸다. 배포 프로세스가 부른다(root).
 
 정해진 절차는 저장소의 compose 파일을 root 의 docker 로 올린다. compose 파일은 컨테이너에
-호스트 전체를 내줄 수 있다(privileged, 호스트 경로 마운트, docker.sock …). 그러니 서명한
-커밋이라도 아래 항목은 서버가 허락한 것만 통과시킨다.
+호스트 전체를 넘겨줄 수 있다(privileged, 호스트 경로 마운트, docker.sock …). 그러니 서명한
+커밋이라도 아래 항목은 서버가 허용한 것만 통과시킨다.
 
 검사 대상은 `docker compose --profile "*" config --format json` 의 결과다. 저장소의 파일과
 서버에만 있는 override·.env 를 모두 합친, docker 가 실제로 쓰는 값이다. 프로필로 꺼 둔 서비스도
@@ -12,33 +12,36 @@
 아는 항목만 받는다. 이 파일에 적힌 이름이 아닌 항목은 값이 비어 있지 않으면 막는다. compose 에 새
 항목이 생겨도 그것을 검사하기 전에는 통과하지 못한다(빠뜨린 것이 조용히 통과하지 않게).
 
-기본으로 막는 것                          허락하는 곳 ([stacks.<이름>.allow])
+기본으로 막는 것                          허용하는 곳 ([stacks.<이름>.allow])
   배포 폴더 밖의 호스트 경로               binds = ["/srv/data", …]   (그 경로와 그 아래)
     (마운트, secrets·configs 의 file,
      env_file·label_file, build.ssh 의 키 파일,
      build.cache_from·cache_to 의 type=local)
   cap_add                                   cap_add = ["NET_ADMIN", …]
   devices                                   devices = ["/dev/dri", …]   (그 아래도. 경로에 .. 이 있으면 안 됨)
-  바깥 네트워크 (external,                  networks = ["proxy", …]
+  외부 네트워크 (external,                  networks = ["proxy", …]
     network_mode 에 적은 이름)
   security_opt (no-new-privileges 말고 전부) security_opt = ["seccomp:unconfined", …]
+  gpus·deploy 의 devices 중 GPU             gpus = ["서비스", …]
   privileged, use_api_socket,               privileged = ["서비스", …]
     훅(post_start·pre_stop)의 privileged,
     build.privileged·entitlements,
     device_cgroup_rules, cgroup_parent,
-    runtime(runc 말고), gpus·deploy 의 devices
+    runtime(runc 말고), GPU 가 아닌 deploy 의 devices
   호스트의 network·pid·ipc·userns·cgroup,   host = ["서비스", …]
     이름이 host 인 네트워크, 남의 컨테이너에 붙기,
     external_links, build.network = host
-  배포 폴더 밖의 빌드 컨텍스트·Dockerfile   (허락하지 않는다)
-  경로처럼 적은 볼륨·네트워크 이름           (허락하지 않는다. docker 가 호스트 경로로 읽는다)
-  사설 대역이 아닌 네트워크 대역(ipam)       (허락하지 않는다. 호스트가 그 주소로 보내는 것이 컨테이너로 간다)
-  호스트 포트를 적지 않고 모든 주소에 여는 포트  ports = ["*"]   (docker 가 고른 포트라 번호로 허락할 수 없다)
-  provider 서비스(호스트에서 프로그램 실행) (허락하지 않는다)
-  모르는 항목, 모르는 볼륨·네트워크 드라이버  (허락하지 않는다. signet 이 검사할 줄 알게 된 뒤에 쓴다)
+  배포 폴더 밖의 빌드 컨텍스트·Dockerfile   (허용하지 않는다)
+  경로처럼 적은 볼륨·네트워크 이름           (허용하지 않는다. docker 가 호스트 경로로 읽는다)
+  사설 대역이 아닌 네트워크 대역(ipam)       (허용하지 않는다. 호스트가 그 주소로 보내는 것이 컨테이너로 간다)
+  호스트 포트를 적지 않고 모든 주소에 여는 포트  ports = ["*"]   (docker 가 고른 포트라 번호로 허용할 수 없다)
+  provider 서비스(호스트에서 프로그램 실행) (허용하지 않는다)
+  모르는 항목, 모르는 볼륨·네트워크 드라이버  (허용하지 않는다. signet 이 검사할 줄 알게 된 뒤에 쓴다)
 
 compose 가 설정을 합치면서 읽어 버리는 파일(include·extends 의 파일, include 의 env_file, label_file)은 결과에
-경로가 남지 않는다. 그래서 합치기 전에 compose 파일을 따로 읽어 배포 폴더 밖의 것을 막는다(outside_reads, binds 로 허락).
+경로가 남지 않는다. 그래서 합치기 전에 compose 파일을 따로 읽어 배포 폴더 밖의 것을 막는다(outside_reads, binds 로 허용).
+
+시간대 파일(TIME_FILES)은 읽기 전용이면 허용 목록에 없어도 된다.
 
 Dockerfile 의 RUN 은 빌드 샌드박스 안에서 돌므로 검사하지 않는다.
 
@@ -50,10 +53,16 @@ import os
 import re
 import stat
 
+# 허용 목록의 항목([stacks.<이름>.allow]). common.ALLOW_KEYS 와 같아야 한다
+ALLOW = ("binds", "cap_add", "devices", "security_opt", "gpus", "privileged", "host", "ports", "networks")
+TIME_FILES = ("/etc/localtime", "/etc/timezone")        # 시간대를 맞추려고 흔히 마운트하는 파일. 읽기 전용이면 통과한다
+DB_PORTS = {1433, 3306, 5432, 6379, 9200, 11211, 27017}       # 보통 같은 compose 안에서만 쓰는 데이터베이스·캐시의 포트
+DEFAULT_CAPS = {"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE",
+                "NET_RAW", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"}        # docker 가 항상 주는 권한
 HOST_KEYS = ("network_mode", "pid", "ipc", "userns_mode", "cgroup", "uts")
 
 # ── 아는 항목 ──
-# 그냥 통과하는 항목: 컨테이너 안의 일이거나, 호스트에 닿더라도 docker 가 정한 테두리 안의 값이다.
+# 그냥 통과하는 항목: 컨테이너 안의 일이거나, 호스트에 닿더라도 docker 가 정한 범위 안의 값이다.
 SERVICE_PLAIN = frozenset((
     "annotations", "attach", "blkio_config", "cap_drop", "command", "configs", "container_name",
     "cpu_count", "cpu_percent", "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime", "cpu_shares",
@@ -97,7 +106,7 @@ DOCKER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 READS = ("include", "extends", "label_file")            # compose 가 합치면서 읽고 결과에는 경로를 남기지 않는 항목
 MAX_FILES = 64                                          # 따라가며 읽는 compose 파일 수
 REMOTE_FILE = re.compile(r"://|^(git@|github\.com/|oci:)")
-# 빌드 경로에 쓸 수 있는 "xx:" 꼴. 모르는 "xx://" 는 받지 않는다(bake 는 cwd:///etc 를 호스트의 /etc 로 읽는다)
+# 빌드 경로에 쓸 수 있는 "xx:" 형식. 모르는 "xx://" 는 받지 않는다(bake 는 cwd:///etc 를 호스트의 /etc 로 읽는다)
 REMOTE_CONTEXT = ("docker-image://", "service:", "target:", "http://", "https://", "git://", "ssh://", "git@")
 
 
@@ -170,7 +179,7 @@ def _private_ip(v):
 
 
 def _list(v):
-    """허락 목록의 값들(문자열). 포트처럼 숫자로 적은 것도 문자열로 읽는다."""
+    """허용 목록의 값들(문자열). 포트처럼 숫자로 적은 것도 문자열로 읽는다."""
     if not isinstance(v, list):
         return []
     return [str(x) if isinstance(x, int) and not isinstance(x, bool) else x for x in v
@@ -195,20 +204,37 @@ def _unknown(where, d, known):
 
 def read_allow(st):
     a = st.get("allow") if isinstance(st.get("allow"), dict) else {}
-    return {k: _list(a.get(k)) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks")}
+    return {k: _list(a.get(k)) for k in ALLOW}
+
+
+def _gpu_only(reqs, need_cap):
+    """장치 요청이 GPU 뿐인가. need_cap: capabilities 에 gpu 가 있어야 한다(deploy). gpus 항목은 compose 가 채운다."""
+    if reqs == "all":
+        return True
+    return isinstance(reqs, list) and all(
+        isinstance(r, dict) and r.get("driver") in (None, "", "nvidia")
+        and ("gpu" in (r.get("capabilities") or []) if need_cap else r.get("capabilities") in (None, []) or "gpu" in r["capabilities"])
+        for r in reqs)
+
+
+def _time_file(vol):
+    """시간대 파일을 읽기 전용으로 마운트한 것인가. 서버에 그 파일이 없으면 docker 가 같은 이름의 폴더를 만드므로 받지 않는다."""
+    b = vol.get("bind") if isinstance(vol.get("bind"), dict) else {}
+    return vol.get("source") in TIME_FILES and vol.get("read_only") is True and not b.get("selinux") \
+        and os.path.isfile(vol["source"])
 
 
 def suggest(found, allow=None):
-    """violations 의 결과에서, 허락 목록에 무엇을 더하면 통과하는지 뽑는다. 반환: {항목: [값, …]}
+    """violations 의 결과에서, 허용 목록에 무엇을 더하면 통과하는지 뽑는다. 반환: {항목: [값, …]}
 
-    허락할 수 없는 것(빌드 컨텍스트 등)은 들어가지 않는다. allow 를 주면 이미 허락한 것에 더한 전체를 돌려준다.
+    허용할 수 없는 것(빌드 컨텍스트 등)은 들어가지 않는다. allow 를 주면 이미 허용한 것에 더한 전체를 돌려준다.
     """
-    need = {k: list((allow or {}).get(k) or []) for k in ("binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks")}
+    need = {k: list((allow or {}).get(k) or []) for k in ALLOW}
     pats = (("binds", r"^.*?: 호스트 경로 (\S+) \("), ("cap_add", r"^.*?: cap_add (\S+) — "),
             ("devices", r"^.*?: device (\S+) — "), ("security_opt", r"^.*?: security_opt (\S+) — "),
-            ("privileged", r"^([^:]+): .* allow\.privileged$"), ("host", r"^([^:]+): .* allow\.host$"),
-            ("ports", r"^.*?: 포트 (\S+) 를 모든 주소에 연다"),
-            ("networks", r"^.*?: 바깥 네트워크 (\S+) — "))
+            ("gpus", r"^([^:]+): .* allow\.gpus$"), ("privileged", r"^([^:]+): .* allow\.privileged$"), ("host", r"^([^:]+): .* allow\.host$"),
+            ("ports", r"^.*?: 모든 주소에 여는 포트 (\S+) — "),
+            ("networks", r"^.*?: 외부 네트워크 (\S+) — "))
     for line in found:
         for key, pat in pats:
             m = re.match(pat, line)
@@ -217,6 +243,65 @@ def suggest(found, allow=None):
                     need[key].append(m.group(1))
                 break
     return {k: v for k, v in need.items() if v}
+
+
+def _free_port(want, taken):
+    """이 서버에서 비어 있는 포트. want 를 쓸 수 있으면 그대로, 아니면 3001 부터 찾는다. 고른 것은 taken 에 더한다."""
+    port = want if want and want >= 1024 and want not in taken else next(p for p in range(3001, 65536) if p not in taken)
+    taken.add(port)
+    return port
+
+
+def _port_advice(name, pub, cfg, taken):
+    svc = cfg["services"].get(name) or {}
+    if pub in ("80", "443") and {"80", "443"} <= {str(p.get("published")) for p in svc.get("ports") or [] if isinstance(p, dict)}:
+        return ["도메인과 HTTPS 를 맡는 프록시라면 허용합니다. 서버에 이미 프록시가 있으면 이 서비스를 빼고, 웹 서비스의 포트를 127.0.0.1 에 엽니다"]
+    for p in svc.get("ports") or []:
+        now = str(p.get("published") or "0") if isinstance(p, dict) else ""
+        if not isinstance(p, dict) or _private_ip(p.get("host_ip")) or now != ("0" if pub == "*" else pub):
+            continue
+        target = p.get("target")
+        tail = f"{target}" + ("/udp" if p.get("protocol") == "udp" else "")
+        ip = p.get("host_ip") or ""
+        was = (f"[{ip}]:" if ":" in ip else f"{ip}:" if ip else "") + (f"{pub}:" if pub != "*" else "") + tail
+        free = _free_port(int(pub) if pub.isdigit() else None, taken)
+        if target in DB_PORTS:
+            return [f"바꾸기: 이 ports 줄을 지웁니다. 같은 compose 의 다른 서비스는 지금처럼 {name}:{target} 주소로 접속합니다",
+                    f'서버 안에서도 접속해야 하면 "{was}" → "127.0.0.1:{free}:{tail}"']
+        out = [f'바꾸기: "{was}" → "127.0.0.1:{free}:{tail}"',
+               f"프록시가 연결할 주소: 127.0.0.1:{free} (프록시도 컨테이너면 ports 를 지우고 프록시의 네트워크에 붙입니다)"]
+        if pub in ("80", "443"):
+            out.append("이 서비스가 도메인과 HTTPS 를 맡는 프록시라면 바꾸지 말고 허용합니다")
+        return out
+    return []
+
+
+def advice(line, cfg, taken):
+    """violations 의 한 줄에 대해 compose 파일을 어떻게 고치면 되는지. 반환: 안내 줄들(없으면 빈 목록).
+
+    taken: 이 서버에서 이미 쓰는 포트 번호의 집합. 제안한 포트를 여기에 더해, 여러 줄에 같은 포트를 제안하지 않는다.
+    """
+    m = re.match(r"^(.*?): 모든 주소에 여는 포트 (\S+) — ", line)
+    if m:
+        return _port_advice(m.group(1), m.group(2), cfg, taken)
+    m = re.match(r"^.*?: 호스트 경로 (\S+) \((→ )?", line)
+    if m:
+        path = m.group(1)
+        if os.path.basename(path) == "docker.sock":
+            return ["docker.sock 을 쓰는 컨테이너는 서버 전체를 다룰 수 있습니다. 컨테이너를 자동으로 업데이트하려는 것이면 "
+                    "signet 이 하는 일이니 이 서비스를 뺍니다"]
+        if path in TIME_FILES:
+            return ["바꾸기: 끝에 :ro 를 붙입니다. 서버에 이 파일이 없으면 이 줄을 지우고 environment 에 TZ 를 적습니다"]
+        return ["바꾸기: 이름 붙은 볼륨이나 배포 폴더 안의 경로(./data)를 씁니다. 이미 쓰던 데이터가 있으면 바꾸지 말고 허용합니다"] \
+            if m.group(2) else []
+    if re.match(r"^.*?: 외부 네트워크 ", line):
+        return ["프록시와 함께 쓰는 네트워크가 맞으면 허용합니다"]
+    if re.match(r"^.*?: network_mode = host — ", line):
+        return ['바꾸기: network_mode 를 지우고 ports 에 "127.0.0.1:<포트>:<컨테이너 포트>" 를 적습니다']
+    m = re.match(r"^.*?: cap_add (\S+) — ", line)
+    if m and m.group(1).upper().removeprefix("CAP_") in DEFAULT_CAPS:
+        return ["docker 가 기본으로 주는 권한입니다. cap_drop 을 쓰지 않는 서비스면 지워도 됩니다"]
+    return []
 
 
 def _local_path(v, base):
@@ -247,7 +332,7 @@ def _cache_attrs(entry):
 def wrap_yaml(text):
     """compose 파일 하나를, compose 가 뜻을 풀지 않고 그대로 돌려주는 확장 항목(x-f0, x-f1 …)에 담는다. 못 담으면 None.
 
-    표준 라이브러리에는 YAML 을 읽는 것이 없고, 따로 만들면 compose 와 다르게 읽는 틈이 생긴다. 그래서 compose 에게
+    표준 라이브러리에는 YAML 을 읽는 것이 없고, 따로 만들면 compose 와 다르게 읽는 경우가 생긴다. 그래서 compose 에게
     읽힌다. 줄마다 두 칸을 들여 쓰므로 문서 구분(---)은 미리 나누고, YAML 이 줄바꿈으로 치는 드문 글자는 받지 않는다.
     """
     text = text.removeprefix("\ufeff").replace("\r\n", "\n")
@@ -263,15 +348,15 @@ def wrap_yaml(text):
 
 
 def _may_read(text):
-    """READS 의 항목이 있을 수 있는 파일인가. 낱말이 없어도 이스케이프나 태그(!!binary)로 적을 수 있으면 참."""
+    """READS 의 항목이 있을 수 있는 파일인가. 단어가 없어도 이스케이프나 태그(!!binary)로 적을 수 있으면 참."""
     return any(w in text for w in READS + ("\\", "!")) or re.search(r"(?m)^\ufeff?%", text) is not None
 
 
 def _read_plain(path, limit):
     """보통 파일만 limit 바이트까지 읽는다. FIFO·장치 파일은 열다가 멈추지 않고 OSError 로 알린다.
 
-    배포 폴더를 쓰기로 물린 컨테이너가 compose 파일 자리에 FIFO 를 만들어 둘 수 있다. 그냥 열면 쓰는 쪽이
-    붙을 때까지 기다리는데, 이 검사는 배포 잠금을 쥐고 돌아서 모든 스택의 배포가 같이 멈춘다.
+    배포 폴더를 쓰기로 마운트한 컨테이너가 compose 파일 자리에 FIFO 를 만들어 둘 수 있다. 그냥 열면 쓰는 쪽이
+    붙을 때까지 기다리는데, 이 검사는 배포 잠금을 잡고 돌아서 모든 스택의 배포가 같이 멈춘다.
     """
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
@@ -293,11 +378,11 @@ def _plain(path):
 
 
 def outside_reads(deploy_dir, files, binds, parse):
-    """compose 가 설정을 합치면서 읽을 파일 가운데 배포 폴더 밖의 것. 반환: 막을 것의 문구들.
+    """compose 가 설정을 합치면서 읽을 파일 중 배포 폴더 밖의 것. 반환: 막을 것의 문구들.
 
     files: compose 가 여는 파일의 절대 경로들. 서버에만 있는 파일(override, .env 의 COMPOSE_FILE 이 가리키는 것)도
-    똑같이 본다. 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있어 관리자가 쓴 것인지 알 수 없다.
-    parse(글): wrap_yaml 로 담은 것을 compose 로 읽어 (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: files 는 모두
+    똑같이 본다. 배포 폴더를 쓰기로 마운트한 컨테이너가 만들 수 있어 관리자가 쓴 것인지 알 수 없다.
+    parse(텍스트): wrap_yaml 로 담은 것을 compose 로 읽어 (dict, 오류)를 돌려준다. 경로의 기준은 compose 와 같다: files 는 모두
     맨 처음 파일의 폴더(배포 폴더가 아닐 수 있다), include 는 project_directory(없으면 첫 파일의 폴더), extends 는 그 파일의 폴더.
     """
     dd = deploy_dir.rstrip("/")
@@ -315,7 +400,7 @@ def outside_reads(deploy_dir, files, binds, parse):
             out.append(f"{shown}: compose 파일이 너무 많음")
             break
         if not _inside(path, roots):
-            out.append(f"{shown}: 배포 폴더 밖의 파일을 가리킴 — 허락하려면 allow.binds")
+            out.append(f"{shown}: 배포 폴더 밖의 파일을 가리킴 — 허용하려면 allow.binds")
             continue
         try:
             raw = _read_plain(path, (1 << 20) + 1)
@@ -352,7 +437,7 @@ def outside_reads(deploy_dir, files, binds, parse):
                         return norm
                     why = f"{p} 는 보통 파일이 아님 (FIFO·장치 파일은 읽다가 멈춘다)"
                 else:
-                    why = f"배포 폴더 밖의 파일 {p} 를 읽음 — 허락하려면 allow.binds"
+                    why = f"배포 폴더 밖의 파일 {p} 를 읽음 — 허용하려면 allow.binds"
             out.append(f"{shown}: {what} — {why}")
             return None
 
@@ -389,9 +474,9 @@ def outside_reads(deploy_dir, files, binds, parse):
 
 
 def violations(cfg, deploy_dir, allow, held=()):
-    """compose config(JSON 을 읽은 dict)에서 허락하지 않은 것의 목록. 비어 있으면 통과.
+    """compose config(JSON 을 읽은 dict)에서 허용하지 않은 것의 목록. 비어 있으면 통과.
 
-    held: 이 스택의 컨테이너가 지금 쓰기로 물고 있는 호스트 폴더 [(누가, 경로)]. 앞 배포의 컨테이너는 검사와
+    held: 이 스택의 컨테이너가 지금 쓰기로 마운트한 호스트 폴더 [(누가, 경로)]. 앞 배포의 컨테이너는 검사와
     교체 사이에도 돌고 있어서, 새 설정에서 뺀 서비스라도 경로를 링크로 바꿔 놓을 수 있다.
     """
     out = []
@@ -402,7 +487,7 @@ def violations(cfg, deploy_dir, allow, held=()):
     caps = {x.upper().removeprefix("CAP_") for x in allow["cap_add"]}
 
     used = []        # 배포 폴더 안에서 docker·compose 가 올릴 때 다시 읽는 경로: (누가, 무엇, 경로)
-    rw = list(held)  # 쓰기로 물리는 바인드의 원본: (누가, 경로)
+    rw = list(held)  # 쓰기로 마운트하는 바인드의 원본: (누가, 경로)
 
     def host_path(svc, what, src):
         if isinstance(src, str) and src.startswith("/"):
@@ -410,12 +495,12 @@ def violations(cfg, deploy_dir, allow, held=()):
         if not isinstance(src, str) or not src.startswith("/"):
             out.append(f"{svc}: {what} 의 경로를 알 수 없음")
         elif not _inside(src, [dd]) and not _inside(src, binds_ok):
-            out.append(f"{svc}: 호스트 경로 {src} ({what}) — 허락하려면 allow.binds")
+            out.append(f"{svc}: 호스트 경로 {src} ({what}) — 허용하려면 allow.binds")
 
     out += _unknown("compose", cfg, TOP_KEYS)
     named = cfg.get("volumes") if isinstance(cfg.get("volumes"), dict) else {}
     nets = cfg.get("networks") if isinstance(cfg.get("networks"), dict) else {}
-    # 이름이 host 인 바깥 네트워크에 붙이면 network_mode: host 와 같다
+    # 이름이 host 인 외부 네트워크에 붙이면 network_mode: host 와 같다
     host_nets = {k for k, n in nets.items()
                  if isinstance(n, dict) and (n.get("name") == "host" or n.get("driver") == "host")}
     for name, svc in cfg["services"].items():
@@ -426,9 +511,9 @@ def violations(cfg, deploy_dir, allow, held=()):
         if svc.get("provider") is not None:          # compose 가 호스트에서 그 이름의 프로그램을 실행한다
             out.append(f"{name}: provider 서비스는 쓸 수 없음 (호스트에서 프로그램을 실행한다)")
         if svc.get("privileged") and name not in allow["privileged"]:
-            out.append(f"{name}: privileged — 허락하려면 allow.privileged")
+            out.append(f"{name}: privileged — 허용하려면 allow.privileged")
         # 모든 주소에 여는 포트: docker 가 방화벽(ufw 등)보다 앞에서 연다. 주소를 정해 열거나(127.0.0.1:8080:80)
-        # 서버 설정에서 그 포트를 허락한다. 주소를 정한 포트는 전처럼 받는다.
+        # 서버 설정에서 그 포트를 허용한다. 주소를 정한 포트는 전처럼 받는다.
         for p in svc.get("ports") or []:
             if not isinstance(p, dict):
                 out.append(f"{name}: ports 형식 오류")
@@ -436,16 +521,16 @@ def violations(cfg, deploy_dir, allow, held=()):
             if not _private_ip(p.get("host_ip")):
                 pub = "?" if _empty(p.get("published")) or str(p["published"]) == "0" else str(p["published"])     # 0 도 "아무 포트"다
                 if pub == "?":
-                    # 호스트 포트를 적지 않으면 docker 가 빈 포트를 골라 연다. 허락한 번호(allow.ports)와 견줄 것이 없다
+                    # 호스트 포트를 적지 않으면 docker 가 빈 포트를 골라 연다. 허용한 번호(allow.ports)와 비교할 것이 없다
                     if "*" not in allow["ports"]:
-                        out.append(f"{name}: 포트 * 를 모든 주소에 연다 — 호스트 포트를 적지 않은 {p.get('target')} 은 docker 가 고른 "
-                                   f"포트로 열린다. 포트와 주소를 정하거나(127.0.0.1:8080:{p.get('target')}) 허락하려면 allow.ports 에 \"*\"")
+                        out.append(f"{name}: 모든 주소에 여는 포트 * — 호스트 포트를 적지 않은 {p.get('target')} 은 docker 가 고른 "
+                                   f"포트로 열린다. 포트와 주소를 정하거나(127.0.0.1:8080:{p.get('target')}) 허용하려면 allow.ports 에 \"*\"")
                 elif pub not in allow["ports"] and "*" not in allow["ports"]:
-                    out.append(f"{name}: 포트 {pub} 를 모든 주소에 연다 — 주소를 정하거나(127.0.0.1:{pub}:…) 허락하려면 allow.ports")
+                    out.append(f"{name}: 모든 주소에 여는 포트 {pub} — 주소를 정하거나(127.0.0.1:{pub}:{p.get('target')}) 허용하려면 allow.ports")
         # 호스트가 메모리에 몰릴 때 호스트 프로세스(sshd 등)보다 오래 살아남게 하는 설정
         if (isinstance(svc.get("oom_score_adj"), int) and svc["oom_score_adj"] < 0 or svc.get("oom_kill_disable")) \
                 and name not in allow["privileged"]:
-            out.append(f"{name}: oom_score_adj 음수·oom_kill_disable — 허락하려면 allow.privileged")
+            out.append(f"{name}: oom_score_adj 음수·oom_kill_disable — 허용하려면 allow.privileged")
         reps = [svc.get("scale"), (svc.get("deploy") or {}).get("replicas") if isinstance(svc.get("deploy"), dict) else None]
         if any(isinstance(r, int) and r > MAX_REPLICAS for r in reps):
             out.append(f"{name}: 컨테이너 수가 {MAX_REPLICAS} 개를 넘는다 (scale·deploy.replicas)")
@@ -454,19 +539,21 @@ def violations(cfg, deploy_dir, allow, held=()):
         opts = lg.get("options") if isinstance(lg.get("options"), dict) else (svc.get("log_opt") or {})
         if drv not in LOG_DRIVERS or (isinstance(opts, dict) and any(k in opts for k in LOG_ADDRESS_OPTS)):
             if name not in allow["host"]:
-                out.append(f"{name}: 로그 드라이버 {drv} (docker 가 호스트에서 다른 곳으로 보낸다) — 허락하려면 allow.host")
+                out.append(f"{name}: 로그 드라이버 {drv} (docker 가 호스트에서 다른 곳으로 보낸다) — 허용하려면 allow.host")
         if svc.get("use_api_socket") and name not in allow["privileged"]:
-            out.append(f"{name}: use_api_socket (docker 소켓을 내준다) — 허락하려면 allow.privileged")
+            out.append(f"{name}: use_api_socket (docker 소켓을 넘겨준다) — 허용하려면 allow.privileged")
         for hook in ("post_start", "pre_stop"):
             if any(isinstance(h, dict) and h.get("privileged") for h in svc.get(hook) or []) \
                     and name not in allow["privileged"]:
-                out.append(f"{name}: {hook} 의 privileged — 허락하려면 allow.privileged")
+                out.append(f"{name}: {hook} 의 privileged — 허용하려면 allow.privileged")
         if not _empty(svc.get("cgroup_parent")) and name not in allow["privileged"]:
-            out.append(f"{name}: cgroup_parent (호스트의 다른 cgroup 아래에 둔다) — 허락하려면 allow.privileged")
+            out.append(f"{name}: cgroup_parent (호스트의 다른 cgroup 아래에 둔다) — 허용하려면 allow.privileged")
         if svc.get("runtime") not in (None, "", "runc") and name not in allow["privileged"]:
-            out.append(f"{name}: runtime {svc.get('runtime')} — 허락하려면 allow.privileged")
+            out.append(f"{name}: runtime {svc.get('runtime')} — 허용하려면 allow.privileged")
         if not _empty(svc.get("gpus")) and name not in allow["privileged"]:
-            out.append(f"{name}: gpus (호스트의 장치를 내준다) — 허락하려면 allow.privileged")
+            gpu = _gpu_only(svc["gpus"], False)
+            if not (gpu and name in allow["gpus"]):
+                out.append(f"{name}: gpus (호스트의 장치를 넘겨준다) — 허용하려면 allow.{'gpus' if gpu else 'privileged'}")
         dep = svc.get("deploy")
         if not _empty(dep):
             if not isinstance(dep, dict):
@@ -474,11 +561,12 @@ def violations(cfg, deploy_dir, allow, held=()):
             else:
                 out += _unknown(f"{name}: deploy", dep, DEPLOY_KEYS)
                 res = dep.get("resources") if isinstance(dep.get("resources"), dict) else {}
-                if any(isinstance(r, dict) and not _empty(r.get("devices")) for r in res.values()) \
-                        and name not in allow["privileged"]:
-                    out.append(f"{name}: deploy.resources 의 devices (gpu 등 호스트 장치) — 허락하려면 allow.privileged")
+                devs = [r["devices"] for r in res.values() if isinstance(r, dict) and not _empty(r.get("devices"))]
+                gpu = all(_gpu_only(d, True) for d in devs)
+                if devs and name not in allow["privileged"] and not (gpu and name in allow["gpus"]):
+                    out.append(f"{name}: deploy.resources 의 devices (GPU 등 호스트 장치) — 허용하려면 allow.{'gpus' if gpu else 'privileged'}")
         sn = svc.get("networks")
-        # 서버에서 만든 바깥 네트워크에 붙는 것은 허락한 것만. 그 네트워크의 다른 컨테이너(docker 소켓 프록시,
+        # 서버에서 만든 외부 네트워크에 붙는 것은 허용한 것만. 그 네트워크의 다른 컨테이너(docker 소켓 프록시,
         # 다른 스택의 DB 등)에 닿기 때문이다.
         for n in sorted(set(sn) if isinstance(sn, (dict, list)) else {"default"}):
             net = nets.get(n) if isinstance(nets.get(n), dict) else {}
@@ -486,43 +574,44 @@ def violations(cfg, deploy_dir, allow, held=()):
             # external 을 적지 않아도 이름이 이 프로젝트의 것이 아니면, compose 는 그 이름의 남의 네트워크에 붙인다
             own = ext == f"{cfg.get('name')}_{n}" or (n not in nets and n == "default")
             if (net.get("external") or not own) and n not in host_nets and ext not in allow["networks"]:
-                out.append(f"{name}: 바깥 네트워크 {ext} — 허락하려면 allow.networks")
+                out.append(f"{name}: 외부 네트워크 {ext} — 허용하려면 allow.networks")
         for n in sorted((set(sn) if isinstance(sn, (dict, list)) else {"default"}) & host_nets):
             if name not in allow["host"]:
-                out.append(f"{name}: 네트워크 {n} 은 호스트의 네트워크 — 허락하려면 allow.host")
+                out.append(f"{name}: 네트워크 {n} 은 호스트의 네트워크 — 허용하려면 allow.host")
         nm = svc.get("network_mode")            # 이름을 적으면 서버에 있는 그 네트워크에 붙는다(external 과 같다)
         if not _empty(nm) and nm not in ("none", "bridge", "default", "host") \
                 and not str(nm).startswith(("service:", "container:")) and nm not in allow["networks"]:
-            out.append(f"{name}: 바깥 네트워크 {nm} — 허락하려면 allow.networks")
+            out.append(f"{name}: 외부 네트워크 {nm} — 허용하려면 allow.networks")
         for k in HOST_KEYS:
             v = svc.get(k)
             if isinstance(v, str) and (v == "host" or v.startswith("container:")) and name not in allow["host"]:
-                out.append(f"{name}: {k} = {v} — 허락하려면 allow.host")
+                out.append(f"{name}: {k} = {v} — 허용하려면 allow.host")
         if not _empty(svc.get("external_links")) and name not in allow["host"]:
-            out.append(f"{name}: external_links (이 프로젝트 밖의 컨테이너에 붙는다) — 허락하려면 allow.host")
+            out.append(f"{name}: external_links (이 프로젝트 밖의 컨테이너에 붙는다) — 허용하려면 allow.host")
         for cap in _list(svc.get("cap_add")):
             if cap.upper().removeprefix("CAP_") not in caps:
-                out.append(f"{name}: cap_add {cap} — 허락하려면 allow.cap_add")
+                out.append(f"{name}: cap_add {cap} — 허용하려면 allow.cap_add")
         for dev in svc.get("devices") or []:
             src = dev.get("source") if isinstance(dev, dict) else str(dev).split(":")[0]
-            up = ".." in str(src).split("/")        # /dev/dri/../sda 처럼 허락한 폴더를 벗어나는 표기
+            up = ".." in str(src).split("/")        # /dev/dri/../sda 처럼 허용한 폴더를 벗어나는 표기
             if not any(src == d or not up and str(src).startswith(d.rstrip("/") + "/") for d in allow["devices"]):
-                out.append(f"{name}: device {src} — 허락하려면 allow.devices")
+                out.append(f"{name}: device {src} — 허용하려면 allow.devices")
         if svc.get("device_cgroup_rules") and name not in allow["privileged"]:
-            out.append(f"{name}: device_cgroup_rules — 허락하려면 allow.privileged")
+            out.append(f"{name}: device_cgroup_rules — 허용하려면 allow.privileged")
         for opt in _list(svc.get("security_opt")):
             o = opt.replace("=", ":").lower()
             # 조이는 쪽(no-new-privileges)만 그냥 통과한다. 직접 만든 seccomp·apparmor 프로필도 푸는 쪽일 수 있다
             if o not in ("no-new-privileges", "no-new-privileges:true") and opt not in allow["security_opt"]:
-                out.append(f"{name}: security_opt {opt} — 허락하려면 allow.security_opt")
+                out.append(f"{name}: security_opt {opt} — 허용하려면 allow.security_opt")
         for vf in _list(svc.get("volumes_from")):
             if vf.startswith("container:") and name not in allow["host"]:
-                out.append(f"{name}: volumes_from {vf} — 허락하려면 allow.host")
+                out.append(f"{name}: volumes_from {vf} — 허용하려면 allow.host")
         for vol in svc.get("volumes") or []:
             if not isinstance(vol, dict):
                 out.append(f"{name}: volumes 형식 오류")
             elif vol.get("type") == "bind":
-                host_path(name, f"→ {vol.get('target')}", vol.get("source"))
+                if not _time_file(vol):
+                    host_path(name, f"→ {vol.get('target')}", vol.get("source"))
                 if not vol.get("read_only") and isinstance(vol.get("source"), str):
                     rw.append((name, vol["source"]))
             elif vol.get("type") not in MOUNT_TYPES:
@@ -572,13 +661,13 @@ def violations(cfg, deploy_dir, allow, held=()):
                     elif at["type"] not in CACHE_TYPES:
                         out.append(f"{name}: build.{key} type={at['type']} — signet 이 검사하지 않는 캐시 종류라 받지 않음")
             if b.get("privileged") and name not in allow["privileged"]:
-                out.append(f"{name}: build.privileged — 허락하려면 allow.privileged")
+                out.append(f"{name}: build.privileged — 허용하려면 allow.privileged")
             if b.get("entitlements") and name not in allow["privileged"]:
-                out.append(f"{name}: build.entitlements — 허락하려면 allow.privileged")
+                out.append(f"{name}: build.entitlements — 허용하려면 allow.privileged")
             for key in _ssh_paths(b.get("ssh")):     # 호스트의 키 파일을 빌드에 빌려준다(다른 저장소의 배포 키 등)
                 host_path(name, "build.ssh", key)
             if b.get("network") == "host" and name not in allow["host"]:
-                out.append(f"{name}: build.network = host — 허락하려면 allow.host")
+                out.append(f"{name}: build.network = host — 허용하려면 allow.host")
         elif not _empty(b):
             out.append(f"{name}: build 형식 오류")
     # file: 로 호스트 파일을 컨테이너나 빌드에 넣는다. 서비스가 가리키든 build.secrets 가 가리키든 전부 본다
@@ -590,7 +679,7 @@ def violations(cfg, deploy_dir, allow, held=()):
                 host_path(f"{kind}.{key}", "file", item["file"])
     for nname, net in nets.items():
         if not isinstance(net, dict) or net.get("external"):
-            continue                                 # 바깥 네트워크는 서버에서 만든 것이다(host 는 위에서 봤다)
+            continue                                 # 외부 네트워크는 서버에서 만든 것이다(host 는 위에서 봤다)
         if not _docker_name(net.get("name") or nname):      # "container:이름" 이면 남의 컨테이너에 붙는다
             out.append(f"networks.{nname}: 이름 {net.get('name') or nname} 을 쓸 수 없음 (영문·숫자·_.- 만)")
         out += _unknown(f"networks.{nname}", net, NETWORK_KEYS)
@@ -622,15 +711,15 @@ def violations(cfg, deploy_dir, allow, held=()):
                     rw.append((f"volumes.{vname}", dev))
             else:
                 out.append(f"volumes.{vname}: driver_opts ({typ}) — 서버에서 직접 만든 볼륨을 external 로 쓸 것")
-    # 쓰기로 물린 폴더 아래의 경로: 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면, 다음에 docker 가 그 경로를
+    # 쓰기로 마운트한 폴더 아래의 경로: 그 컨테이너가 경로 중간을 심볼릭 링크로 바꿔 두면, 다음에 docker 가 그 경로를
     # 읽을 때(재시작, 다음 배포의 빌드) 호스트의 다른 곳을 읽는다. 검사는 지금의 경로만 보므로 미리 막는다.
     # 지금 이미 링크인 자리도 마찬가지다: 가리키는 곳이 그 폴더 밖이어도 링크 자체를 바꿀 수 있다.
-    # 서버가 허락한 바깥 폴더(allow.binds)도 똑같이 본다.
+    # 서버가 허용한 외부 폴더(allow.binds)도 똑같이 본다.
     for who, src in rw:
         top = os.path.realpath(src).rstrip("/") + "/"
         for svc, what, p in used:
             if _passes(p, top):
-                out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 물고 있는 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
+                out.append(f"{svc}: {what} {p} 가 {who} 이 쓰기로 마운트한 {src} 안에 있음 — 따로 두거나 그쪽을 읽기 전용(:ro)으로")
     return out
 
 
@@ -668,7 +757,7 @@ def _ipam(nname, ipam):
 
 
 def _ssh_paths(v):
-    """build.ssh 에서 키 파일 경로만 뽑는다. 경로 없이 적은 것(ssh-agent)은 내줄 것이 없다."""
+    """build.ssh 에서 키 파일 경로만 뽑는다. 경로 없이 적은 것(ssh-agent)은 넘겨줄 것이 없다."""
     items = list(v.items()) if isinstance(v, dict) else [(None, x) for x in v] if isinstance(v, list) else []
     for key, x in items:
         if isinstance(x, dict):

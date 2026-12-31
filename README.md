@@ -1,13 +1,13 @@
 # signet
 
-**서명한 커밋만 내 서버에 배포되게 하는** 도구입니다. 서버에서 도는 프로그램 하나와 내 컴퓨터에서 도는 앱 하나가 짝을 이룹니다.
+**서명한 커밋만 내 서버에 배포되게 하는** 도구입니다. 서버에서 도는 프로그램 하나와 내 컴퓨터에서 도는 앱 하나로 이루어져 있습니다.
 
 - **signet-server**는 GitHub에 올라온 커밋의 서명을 확인하고, 등록해 둔 키로 서명된 커밋만 배포합니다.
 - **signet-client**는 Windows와 Mac에서 도는 앱입니다(화면에는 Signet이라고 나옵니다). 서명 키를 암호로 잠가 두고, `git commit`을 할 때 서명을 처리하고, 배포 상태와 경보를 보여 줍니다.
 
 <img src="docs/images/overview.png" alt="Signet 개요 화면: 키 잠금 상태, 스택별 서명·배포 상태, 서버 디스크 사용량" width="820">
 
-화면 사진에 나오는 서버, 저장소, 커밋, 계정은 모두 지어낸 값입니다.
+스크린샷에 나오는 서버, 저장소, 커밋, 계정은 모두 예시 값입니다.
 
 이 문서는 signet이 무엇이고 어떻게 도는지를 소개합니다. 바로 설치하려면 [서버 설치](signet-server/README.md#설치-따라-하기)와 [앱 받기](signet-client/README.md#받기)로 가세요. [AI에게 맡길](#ai에게-맡기기) 수도 있습니다.
 
@@ -17,7 +17,7 @@
 
 ## 왜 만들었나
 
-자동 배포는 보통 "저장소에 올라오면 배포한다"에서 끝납니다. 편하지만 GitHub 계정이나 저장소, CI 가운데 하나만 뚫려도 공격자가 올린 코드가 그대로 서버에서 돌아갑니다.
+자동 배포는 보통 "저장소에 올라오면 배포한다"에서 끝납니다. 편하지만 GitHub 계정이나 저장소, CI 중 하나만 뚫려도 공격자가 올린 코드가 그대로 서버에서 돌아갑니다.
 
 그래서 믿는 대상을 GitHub에서 **서명 키**로 옮겼습니다. 키는 내 컴퓨터에만 있고 암호로 잠겨 있습니다. GitHub 계정이 남에게 넘어가더라도, 그 사람이 쓴 코드에는 내 서명이 없으니 서버가 받지 않습니다.
 
@@ -34,16 +34,16 @@
 │   └▶ signet-sign         │   서명한 커밋  │ 저장소 │◀─────│ 검증  서명 판정              │
 │        └▶ Signet 앱      │ ──── push ───▶ │        │      │ 배포  조건이 맞으면 직접 배포 │
 │             └▶ ssh-keygen│                └────────┘      │ 수집  서버 상태 기록          │
-│                          │                                │ 창구 (HTTP)                   │
-│ Signet 창: 상태·알림     │◀──────── 배포 상태·사건 ───────│                              │
+│                          │                                │ API 서버 (HTTP)               │
+│ Signet 창: 상태·알림     │◀──────── 배포 상태·이벤트 ─────│                              │
 └──────────────────────────┘                                └──────────────────────────────┘
 ```
 
-1. 커밋하면 git이 Signet에 서명을 부탁합니다. 키가 잠겨 있으면 암호 창이 뜨고, 풀려 있으면 바로 서명됩니다.
+1. 커밋하면 git이 Signet에 서명을 요청합니다. 키가 잠겨 있으면 암호 창이 뜨고, 풀려 있으면 바로 서명됩니다.
 2. 평소처럼 GitHub에 올립니다.
 3. 서버가 1분마다 GitHub를 보러 가서 새 커밋을 가져오고 서명을 판정합니다.
 4. 아래 세 가지가 모두 맞으면 배포합니다.
-   - 브랜치의 마지막 커밋이 허용된 키로 서명돼 있습니다. GitHub의 병합 단추로 만든 커밋은 서버가 병합을 직접 다시 계산해서 확인합니다.
+   - 브랜치의 마지막 커밋이 허용된 키로 서명돼 있습니다. GitHub의 병합 버튼으로 만든 커밋은 서버가 병합을 직접 다시 계산해서 확인합니다.
    - 그 커밋이 지금 배포본에서 이어지는 커밋입니다.
    - CI 워크플로를 적어 두었다면 그 워크플로가 통과했습니다.
 5. 이미지를 빌드하고, 컨테이너를 바꾸고, 헬스체크가 통과할 때까지 기다립니다. 실패하면 파일을 이전 배포본으로 되돌립니다.
@@ -55,9 +55,9 @@
 
 | | 흔한 방식 (CI 러너, 웹훅, CI에서 SSH로 접속) | signet |
 |---|---|---|
-| 배포를 허락하는 것 | 저장소에 올라왔다는 사실 | 등록된 키로 한 서명 |
+| 배포를 허용하는 것 | 저장소에 올라왔다는 사실 | 등록된 키로 한 서명 |
 | GitHub에 맡기는 비밀 | 서버 접속 키나 배포 토큰 | 없습니다. 저장소에는 읽기 전용 배포 키의 공개 쪽만 등록합니다 |
-| GitHub에서 서버로 들어오는 길 | 웹훅 주소, SSH, 작업을 받아 실행하는 러너 | 없습니다. 서버가 읽으러 나갑니다 |
+| GitHub에서 서버로 들어오는 경로 | 웹훅 주소, SSH, 작업을 받아 실행하는 러너 | 없습니다. 서버가 읽으러 나갑니다 |
 | 배포 절차가 있는 곳 | 저장소의 워크플로 파일 | 서버. 저장소는 자기 컨테이너 안에서 돌 단계만 적습니다 |
 | CI의 역할 | 빌드하고 배포까지 합니다 | 통과했는지만 봅니다. 배포 권한이 없습니다 |
 
@@ -68,13 +68,13 @@
 | 이런 일이 생기면 | 이렇게 됩니다 |
 |---|---|
 | 남이 내 GitHub 계정으로 코드를 올림 | 허용된 키의 서명이 없어 배포되지 않고, 긴급 알림이 옵니다 |
-| CI 워크플로가 변조됨 | CI는 배포를 허락하지 못하고, 서버에 닿는 비밀도 CI에 없습니다 |
+| CI 워크플로가 변조됨 | CI는 배포를 허용하지 못하고, 서버에 닿는 비밀도 CI에 없습니다 |
 | 강제 푸시로 옛 버전을 되돌려 놓음 | 지금 배포본에서 이어지지 않아 거부됩니다 |
-| compose 파일이 호스트를 건드림 (특권, `docker.sock` 등) | 서버 주인이 허락해 둔 것만 통과합니다. 나머지는 빌드하기 전에 멈춥니다 |
+| compose 파일이 호스트를 건드림 (특권, `docker.sock` 등) | 서버 관리자가 허용해 둔 것만 통과합니다. 나머지는 빌드하기 전에 멈춥니다 |
 | 앱의 조회 토큰이 새어 나감 | 읽을 수만 있는 값이라 아무것도 바꾸지 못합니다 |
-| 관리 계정의 비밀번호와 OTP가 새어 나감 | 새 서명 키를 허락하거나 계정을 만드는 일에는 서명 키로 한 승인이 따로 있어야 합니다 |
+| 관리 계정의 비밀번호와 OTP가 새어 나감 | 새 서명 키를 허용하거나 계정을 만드는 일에는 서명 키로 한 승인이 따로 있어야 합니다 |
 
-설계 원칙은 [서버의 보안 설계](signet-server/README.md#보안-설계)에, 무엇을 얻으려고 무엇을 감수했는지는 인수인계 문서([서버](signet-server/HANDOVER.md), [앱](signet-client/HANDOVER.md))에 있습니다.
+설계 원칙은 [서버의 보안 설계](signet-server/README.md#보안-설계)에, 각 결정의 장단점은 인수인계 문서([서버](signet-server/HANDOVER.md), [앱](signet-client/HANDOVER.md))에 있습니다.
 
 ## 들어 있는 기능
 
@@ -93,13 +93,13 @@
 - **웹 화면.** 브라우저에서 스택 상태와 배포 기록을 봅니다. 보기 전용입니다.
 - **앱 밖 알림.** 컴퓨터가 꺼져 있어도 Discord, Slack, ntfy로 중요한 일을 받습니다.
 
-<img src="docs/images/web-overview.png" alt="웹 화면의 개요: 스택별 상태(끝 커밋, 서명, CI, 배포본)와 서버 상태" width="820">
+<img src="docs/images/web-overview.png" alt="웹 화면의 개요: 스택별 상태(마지막 커밋, 서명, CI, 배포본)와 서버 상태" width="820">
 
 Python 표준 라이브러리만 써서 따로 설치할 패키지가 없습니다.
 
 ### 앱
 
-- **서명 키 잠금.** 암호는 앱을 켠 뒤 처음 쓸 때 한 번만 묻고 메모리에만 둡니다. 시간, 화면 잠금, 절전에 맞춰 저절로 잠기게 할 수 있습니다.
+- **서명 키 잠금.** 암호는 앱을 켠 뒤 처음 쓸 때 한 번만 묻고 메모리에만 둡니다. 시간, 화면 잠금, 절전에 맞춰 자동으로 잠기게 할 수 있습니다.
 - **배포 상태와 알림.** 스택마다 마지막 커밋, 서명, 단계별 시간과 로그를 보여 줍니다. 긴급한 일은 닫을 때까지 남는 창으로 알립니다.
 - **낯선 커밋 경고.** 서버가 본 마지막 커밋이 이 컴퓨터에서 서명한 것이 아니면 알려 줍니다.
 - **스택 관리.** 저장소를 골라 스택을 등록하고 빼고, 재배포, 일시정지, 승인, 되돌리기를 요청합니다.
@@ -126,7 +126,7 @@ https://raw.githubusercontent.com/yoonjh5051/signet/main/docs/ai-setup.md 를 �
 
 | 어디 | 무엇 |
 |---|---|
-| 서버 | systemd가 있는 Linux, Python 3.11 이상, git 2.34 이상(GitHub의 병합 단추를 쓰려면 2.38 이상), OpenSSH, rsync, docker와 compose 플러그인 |
+| 서버 | systemd가 있는 Linux, Python 3.11 이상, git 2.34 이상(GitHub의 병합 버튼을 쓰려면 2.38 이상), OpenSSH, rsync, docker와 compose 플러그인 |
 | Windows | Windows 10이나 11, git 2.34 이상, OpenSSH 8.1 이상 |
 | Mac | macOS 12 이상, Xcode 명령줄 도구(git이 들어 있습니다) |
 | 프로젝트 | GitHub 저장소와 그 최상위의 compose 파일. 서브모듈과 Git LFS는 받지 않습니다 |
@@ -164,32 +164,32 @@ Ubuntu 22.04와 RHEL 9은 기본 Python이 3.11보다 낮아 설치되지 않습
 
 ```
 signet/
-├─ .signet.env.example     서버마다 다른 값의 견본
+├─ .signet.env.example     서버마다 다른 값의 예시
 ├─ LICENSE                 MIT
 ├─ CHANGELOG.md            버전마다 달라진 것
-├─ .github/workflows/      시험(ci), 빈 서버 시험(fresh-server), 앱 릴리스(release)
+├─ .github/workflows/      테스트(ci), 빈 서버 테스트(fresh-server), 앱 릴리스(release)
 ├─ docs/
-│  ├─ ai-setup.md          AI에게 설치를 맡길 때 읽히는 안내
+│  ├─ ai-setup.md          AI에게 설치를 맡길 때 읽게 할 안내
 │  ├─ ops-api-spec.md      서버와 앱이 주고받는 형식
 │  ├─ check_docs.py        문서의 링크와 버전이 맞는지 보는 스크립트
-│  ├─ examples/            응답 예시, 가짜 창구(mock-ops.py), 프로젝트 틀(shop/)
-│  └─ images/              화면 사진
+│  ├─ examples/            응답 예시, 가짜 API 서버(mock-ops.py), 프로젝트 틀(shop/)
+│  └─ images/              스크린샷
 ├─ signet-server/          서버 (Python)
 │  ├─ install.sh, token.sh, run.py, VERSION
-│  ├─ signet/              감시, 검증, 배포, 수집, 창구, 계정, 알림
+│  ├─ signet/              감시, 검증, 배포, 수집, API 서버, 계정, 알림
 │  ├─ web/                 웹 화면
-│  ├─ systemd/, templates/, etc/    유닛, 배포 절차, 설정 견본
+│  ├─ systemd/, templates/, etc/    유닛, 배포 절차, 설정 예시
 │  └─ tests/
 ├─ signet-client/          Windows와 Mac 앱 (Rust)
 │  ├─ src/
 │  ├─ assets/              아이콘
 │  └─ macos/               Signet.app을 만드는 스크립트
-└─ signet-cli/             명령줄 도구 (Python 파일 하나와 시험)
+└─ signet-cli/             명령줄 도구 (Python 파일 하나와 테스트)
 ```
 
 ## 서버마다 다른 값
 
-특정 서버의 주소나 계정은 저장소에 넣지 않습니다. 문서에 나오는 `example.com`, `octocat`, `alice`는 자리 표시입니다.
+특정 서버의 주소나 계정은 저장소에 넣지 않습니다. 문서에 나오는 `example.com`, `octocat`, `alice`는 예시 값입니다.
 
 | 어디 | 무엇 |
 |---|---|
@@ -199,9 +199,9 @@ signet/
 
 앞의 둘은 `.gitignore`에 들어 있어 올라가지 않습니다. `.signet.env`의 값은 두 가지입니다.
 
-| 키 | 쓰임 |
+| 키 | 용도 |
 |---|---|
-| `SIGNET_SERVER_URL` | 조회 창구의 주소(`https://…/ops/v1`). 앱은 이 서버로 고정됩니다. 바꿨으면 다시 빌드합니다 |
+| `SIGNET_SERVER_URL` | API 서버의 주소(`https://…/ops/v1`). 앱은 이 서버로 고정됩니다. 바꿨으면 다시 빌드합니다 |
 | `SIGNET_SITE_DIR` | 서버 설정 사본을 둘 폴더 (선택) |
 
 ## 문서
@@ -211,12 +211,12 @@ signet/
 | [signet-server/README.md](signet-server/README.md) | 서버 설치와 운영 |
 | [signet-client/README.md](signet-client/README.md) | 앱 빌드와 사용법, 문제 해결 |
 | [signet-cli/README.md](signet-cli/README.md) | 명령줄 도구 |
-| [docs/ai-setup.md](docs/ai-setup.md) | AI에게 설치와 첫 배포를 맡길 때 읽히는 안내 |
+| [docs/ai-setup.md](docs/ai-setup.md) | AI에게 설치와 첫 배포를 맡길 때 읽게 할 안내 |
 | [docs/ops-api-spec.md](docs/ops-api-spec.md) | 요청과 응답의 형식, `signet.config.toml`의 규칙 |
 | [docs/examples/](docs/examples/) | 응답 예시와 [프로젝트 틀](docs/examples/shop/README.md) |
 | [CHANGELOG.md](CHANGELOG.md), [UPGRADING.md](signet-server/UPGRADING.md) | 버전마다 달라진 것, 올릴 때 할 일 |
-| HANDOVER ([서버](signet-server/HANDOVER.md), [앱](signet-client/HANDOVER.md)) | 정해 둔 것과 그 까닭, 얻는 점과 잃는 점, 남은 일 |
+| HANDOVER ([서버](signet-server/HANDOVER.md), [앱](signet-client/HANDOVER.md)) | 정해 둔 것과 그 이유, 장점과 단점, 남은 일 |
 
 ## 라이선스
 
-[MIT](LICENSE)입니다. 자유롭게 쓰고 고치고 나눠 줄 수 있습니다. 저작권 표시와 라이선스 글을 남겨 두면 되고, 보증은 하지 않습니다.
+[MIT](LICENSE)입니다. 자유롭게 쓰고 고치고 나눠 줄 수 있습니다. 저작권 표시와 라이선스 전문을 남겨 두면 되고, 보증은 하지 않습니다.

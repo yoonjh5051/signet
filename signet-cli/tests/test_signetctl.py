@@ -1,4 +1,4 @@
-"""signetctl 을 명세(docs/ops-api-spec.md)대로 답하는 가짜 창구에 붙여 돌려 본다. 표준 라이브러리만 쓴다."""
+"""signetctl 을 명세(docs/ops-api-spec.md)대로 답하는 가짜 API 서버에 붙여 돌려 본다. 표준 라이브러리만 쓴다."""
 import contextlib
 import io
 import json
@@ -92,7 +92,7 @@ class Fake(BaseHTTPRequestHandler):
         """4절: since 없이 처음 오면 지금 위치만, tail=1 이면 마지막 limit 건도, since 가 있으면 그 뒤의 것만.
 
         state["follow"] 에 이어 받기 요청마다 낼 것을 차례로 넣어 둘 수 있다:
-        상태 코드(오류), "drop"(답 없이 연결을 끊는다), 사건 dict(새로 생긴 사건).
+        상태 코드(오류), "drop"(답 없이 연결을 끊는다), 이벤트 dict(새로 생긴 이벤트).
         """
         s = self.state
         script = s.get("follow")
@@ -169,7 +169,7 @@ class Fake(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "invalid_key"})
             if s.get("revoked"):
                 return self.reply(400, {"error": "key_revoked"})
-            if s.get("refuse"):                     # 받았다고 답하지만 root 부품이 거부하는 요청(이름이나 승인의 기한이 틀렸다)
+            if s.get("refuse"):                     # 받았다고 답하지만 root 프로세스가 거부하는 요청(이름이나 승인의 기한이 틀렸다)
                 return self.reply(202, {"status": "accepted", "principal": b["name"], "fingerprint": "SHA256:abc", "token": "sgt_" + "n" * 43})
             s["signers"] = {"signers": [{"principal": b["name"], "key_type": "ssh-ed25519", "fingerprint": "SHA256:abc", "comment": ""}]}
             res = {"status": "accepted", "principal": b["name"], "fingerprint": "SHA256:abc", "token": TOKEN}
@@ -302,17 +302,17 @@ class CliTest(unittest.TestCase):
         self.assertIn("할 수 없는 일", err)                          # 403 은 다시 받지 않는다
         self.assertIn(example("events.json")["events"][0]["title"], out)
         self.assertIn("shop: 배포 실패", out)
-        self.assertEqual(self.slept, [5, 10, 20, 5])                   # 새 사건을 받은 뒤 간격이 처음으로
+        self.assertEqual(self.slept, [5, 10, 20, 5])                   # 새 이벤트를 받은 뒤 간격이 처음으로
         follows = [x["path"] for x in self.state["seen"] if "since=" in x["path"]]
         self.assertEqual(follows[0], "/ops/v1/events?wait=25&since=000004")
         self.assertEqual(follows[-1], "/ops/v1/events?wait=25&since=000005")
-        self.assertEqual(out.count("shop: 배포 실패"), 1)             # 같은 사건을 두 번 내지 않는다
-        # 새 사건이 없으면 빈 답과 같은 cursor 가 온다. Ctrl+C 로 끝낸다
+        self.assertEqual(out.count("shop: 배포 실패"), 1)             # 같은 이벤트를 두 번 내지 않는다
+        # 새 이벤트가 없으면 빈 답과 같은 cursor 가 온다. Ctrl+C 로 끝낸다
         self.slept, self.sleep_limit = [], 2
         self.state["new_events"] = []
         code, out, _ = self.run_cli("events", "--follow", "--json")
         self.assertEqual(code, 130)
-        self.assertIn(example("events.json")["events"][0]["title"], out)  # --follow 는 --json 이어도 글로 낸다
+        self.assertIn(example("events.json")["events"][0]["title"], out)  # --follow 는 --json 이어도 텍스트로 낸다
         self.assertEqual(self.slept, [1, 1])                           # 바로 빈 답이 오면 1초 쉬고 다시
         follows = [x["path"] for x in self.state["seen"] if "since=" in x["path"]]
         self.assertEqual(follows[-2:], ["/ops/v1/events?wait=25&since=000004"] * 2)
@@ -324,16 +324,16 @@ class CliTest(unittest.TestCase):
         self.assertIn("배포 기록이 없습니다", err)
 
     def test_new_token_answers_are_shown_as_they_are(self):
-        """새 토큰이 통했는데 다른 까닭으로 실패했으면 그 까닭을 보인다. 옛 토큰의 401 로 다시 등록하라고 하지 않는다."""
+        """새 토큰이 유효했는데 다른 이유로 실패했으면 그 이유를 보인다. 옛 토큰의 401 로 다시 등록하라고 하지 않는다."""
         new = {"server": self.base, "token": TOKEN, "name": "dev-pc"}
         saved = {"server": self.base, "token": "sgt_" + "o" * 43, "next": dict(new, at=1)}
         cli.save_config(saved)
         code, _, err = self.run_cli("deploy", "1797682463-nope")
         self.assertEqual(code, 1)
         self.assertIn("배포 기록이 없습니다", err)
-        self.assertEqual(json.loads(read(self.cfg)), new)              # 통한 토큰이다
+        self.assertEqual(json.loads(read(self.cfg)), new)              # 유효한 토큰이다
         cli.save_config(dict(saved, next=dict(new, token="sgt_" + "n" * 43)))
-        self.assertIn("통하지 않습니다", self.run_cli("status")[2])      # 둘 다 모르는 토큰
+        self.assertIn("유효하지 않습니다", self.run_cli("status")[2])      # 둘 다 모르는 토큰
         self.state["token_error"] = "signer_pending"
         self.assertIn("승인을 기다리고", self.run_cli("status")[2])
         self.state.pop("token_error")
@@ -355,7 +355,7 @@ class CliTest(unittest.TestCase):
         new = {"server": other, "token": TOKEN, "name": "dev-pc"}
         saved = {"server": self.base, "token": TOKEN, "name": "old", "next": dict(new, token="sgt_" + "n" * 43, at=int(cli.time.time()))}
         cli.save_config(saved)
-        self.assertEqual(self.run_cli("status")[0], 0)                  # 아직 통하지 않는다
+        self.assertEqual(self.run_cli("status")[0], 0)                  # 아직 유효하지 않는다
         self.assertEqual(json.loads(read(self.cfg)), saved)
         saved["next"]["token"] = TOKEN
         cli.save_config(saved)
@@ -389,7 +389,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("502", err)
 
     def test_this_pc_is_not_reached_through_a_proxy(self):
-        """http_proxy 가 있어도 이 PC 의 평문 창구로 가는 토큰을 프록시에 내주지 않는다."""
+        """http_proxy 가 있어도 이 PC 의 평문 API 서버로 가는 토큰을 프록시에 넘기지 않는다."""
         import subprocess
         self.enrolled()
         env = {k: v for k, v in os.environ.items() if k.lower() not in ("http_proxy", "no_proxy")}
@@ -435,7 +435,7 @@ class CliTest(unittest.TestCase):
             self.assertNotIn("\x1b", out, argv)
 
     def test_json_output_keeps_the_terminal_safe(self):
-        """--json 은 서버의 응답을 그대로 내되, 터미널을 움직이거나 보이는 글을 바꾸는 글자는 \\u 표기로 낸다. 읽으면 같은 값이다."""
+        """--json 은 서버의 응답을 그대로 내되, 터미널을 움직이거나 보이는 텍스트를 바꾸는 글자는 \\u 표기로 낸다. 읽으면 같은 값이다."""
         self.enrolled()
         name = "a\x9b31mb\u202ec\x7fd\U000e0041e 가\n나"
         self.state["status"]["server_name"] = name
@@ -583,7 +583,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual((code, json.loads(read(self.cfg))), (1, json.loads(before)))
         self.assertIn("거부했습니다", err)
         self.state.pop("token_error")
-        # 받아 놓고 확인하기 전에 끊기면 새 토큰을 따로 적어 두고, 쓰던 것이 통하지 않을 때 그것으로 바꾼다
+        # 받아 놓고 확인하기 전에 끊기면 새 토큰을 따로 적어 두고, 쓰던 것이 유효하지 않을 때 그것으로 바꾼다
         self.state.update(refuse=False, down=True)
         cli.save_config(dict(json.loads(before), token="sgt_" + "o" * 43))
         self.secrets = [PW]
@@ -619,7 +619,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("비밀번호", err)
         before = read(self.cfg)
-        self.state["revoked"], self.secrets = True, [PW]                 # 폐기한 키: 통하지 않을 토큰을 적지 않는다
+        self.state["revoked"], self.secrets = True, [PW]                 # 폐기한 키: 유효하지 않을 토큰을 적지 않는다
         code, _, err = self.run_cli("enroll", self.base, "--name", "dev-pc", "--key", self.pub, "--user", "alice")
         self.assertEqual((code, read(self.cfg)), (1, before))
         self.assertIn("폐기한 키", err)

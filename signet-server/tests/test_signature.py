@@ -1,4 +1,4 @@
-"""서명 판정 시험. 실행: python3 -I -m unittest discover -s tests  (signet-server 폴더에서)"""
+"""서명 판정 테스트. 실행: python3 -I -m unittest discover -s tests  (signet-server 폴더에서)"""
 import os
 import subprocess
 import sys
@@ -126,7 +126,7 @@ class MergeSignatureTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def merge(self, branch):
-        """GitHub 의 병합 단추처럼 서명 없는 병합 커밋을 만든다."""
+        """GitHub 의 병합 버튼처럼 서명 없는 병합 커밋을 만든다."""
         self.git("merge", "-q", "--no-ff", "--no-edit", branch)
         return self.git("rev-parse", "HEAD")
 
@@ -233,7 +233,7 @@ class MergeSignatureTest(unittest.TestCase):
         self.assertEqual(self.sig(sha)["status"], "valid")
         s = self.sig(sha, st={"accept_merges": True, "signers": ["me"]})
         self.assertNotEqual(s["status"], "valid")
-        self.assertIn("허락되지 않은 서명자", s["note"])
+        self.assertIn("허용되지 않은 서명자", s["note"])
 
     def test_depth_limit(self):
         """병합이 이어진 이력은 MERGE_DEPTH 까지만 거슬러 본다. 넘으면 서명 없는 부모로 본다."""
@@ -286,7 +286,7 @@ class MergeSignatureTest(unittest.TestCase):
     def test_rollback_does_not_take_a_parent_signed_with_a_dropped_key(self):
         """되돌리기: 병합이 합친 커밋을 서명한 키를 그 뒤에 뺐으면 그 병합으로 되돌리지 못한다.
 
-        되돌릴 배포본은 지금 배포본의 조상이라, 평소의 "이미 배포된 내용" 규칙을 그대로 쓰면 늘 통과한다.
+        되돌릴 배포본은 지금 배포본의 조상이라, 평소의 "이미 배포된 내용" 규칙을 그대로 쓰면 항상 통과한다.
         """
         self.two_branches(feat_key="you")
         m = self.merge("feat")

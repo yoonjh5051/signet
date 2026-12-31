@@ -1,7 +1,7 @@
 [Unit]
 Description=signet 등록 — 서명 키와 조회 토큰 등록
 # 요청이 몰려 10초에 5번 넘게 시작하면 systemd 가 이 서비스와 함께 지켜보는 .path 유닛까지 멈춘다. 그러면 누가
-# 다시 켤 때까지 아무 요청도 처리되지 않는다. 그래서 시작 횟수를 세지 않는다(부품이 제 할 일을 늘 치우고 끝난다)
+# 다시 켤 때까지 아무 요청도 처리되지 않는다. 그래서 시작 횟수를 세지 않는다(프로세스가 제 할 일을 항상 정리하고 끝난다)
 StartLimitIntervalSec=0
 
 [Service]
@@ -19,7 +19,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ReadWritePaths=/var/lib/signet/state /var/lib/signet/enroll /etc/signet
-# 자기 비밀번호·OTP 를 바꾸는 요청에 창구가 붙인 현재 비밀번호의 쪽지(메모리의 폴더). 읽고 지운다
+# 자기 비밀번호·OTP 를 바꾸는 요청에 API 서버가 붙인 현재 비밀번호를 담은 임시 파일(메모리의 폴더). 읽고 지운다
 ReadWritePaths=-/run/signet-ops
 # root 로 돌지만 파일을 다루는 권한만 남긴다(네트워크·프로세스·커널을 다루는 권한은 뺀다)
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER

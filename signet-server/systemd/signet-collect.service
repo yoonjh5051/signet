@@ -11,9 +11,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes
 ReadWritePaths=/var/lib/signet/state
-# gh-token 주인의 계정 이름을 저장해 두는 파일 하나만 쓴다
+# gh-token 소유자의 계정 이름을 저장해 두는 파일 하나만 쓴다
 ReadWritePaths=-/etc/signet/gh-owner
-# GitHub 응답과 알림 부품이 쓴 파일을 읽는 root 부품이다. 다른 root 유닛처럼 파일을 다루는 권한만 남긴다
+# GitHub 응답과 알림 프로세스가 쓴 파일을 읽는 root 프로세스다. 다른 root 유닛처럼 파일을 다루는 권한만 남긴다
 # (docker·fail2ban 소켓은 root 소유라 그대로 닿는다).
 PrivateDevices=yes
 ProtectHome=read-only

@@ -1,4 +1,4 @@
-"""배포: 서명이 확인된 끝 커밋을 배포 폴더에 반영하고 스택의 배포 절차를 돌린다.
+"""배포: 서명이 확인된 마지막 커밋을 배포 폴더에 반영하고 스택의 배포 절차를 돌린다.
 
 root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인다.
 
@@ -7,16 +7,16 @@ root 로 돈다(30초마다). 스택의 mode 가 "enforce" 일 때만 움직인�
 어느 쪽이든 한 스택은 한 번에 하나만 돈다(스택마다 잠금 .deploy-<이름>.lock).
 
 배포 조건(모두 만족해야 한다):
-  1. 끝 커밋의 서명이 /etc/signet/allowed_signers 의 키로 확인된다 (지금 다시 확인한다)
-  2. 끝 커밋이 지금 배포본의 후손이다 (과거로 되돌리거나 갈라진 이력은 거절).
-     예외: 그 끝 커밋을 새 기준으로 받는다는 서명한 승인(.history, 명세 6.15)이 있을 때
+  1. 마지막 커밋의 서명이 /etc/signet/allowed_signers 의 키로 확인된다 (지금 다시 확인한다)
+  2. 마지막 커밋이 지금 배포본의 후손이다 (과거로 되돌리거나 갈라진 이력은 거절).
+     예외: 그 마지막 커밋을 새 기준으로 받는다는 서명한 승인(.history, 명세 6.15)이 있을 때
   3. ci_workflow 를 적은 스택은 그 워크플로가 이 커밋에서 통과했다
 
 파일 반영:
   - root 소유 보관소(intake)에서 커밋을 꺼내 임시 폴더에 풀고, 배포 폴더에는
-    그 폴더 주인의 권한으로 덮어쓴다(root 로 쓰지 않는다). 배포 폴더에서 git 을 실행하지 않는다.
+    그 폴더 소유자의 권한으로 덮어쓴다(root 로 쓰지 않는다). 배포 폴더에서 git 을 실행하지 않는다.
   - 지우는 것은 "이전 배포본에는 있었고 새 커밋에는 없는 파일"뿐이다.
-    배포 폴더에만 있는 자료(.env, 미디어, 백업)는 건드리지 않는다.
+    배포 폴더에만 있는 데이터(.env, 미디어, 백업)는 건드리지 않는다.
 
 배포 절차는 /etc/signet/deploy/<스택>.sh (root 소유). `::step:: 이름` 줄로 단계를 알린다.
 
@@ -50,7 +50,7 @@ PROTECT = (".env",) + project.OVERRIDES     # 서버에만 있는 파일. 저장
 CI_WAIT_MIN = 60        # CI 가 끝나기를 기다리는 한도
 CI_NONE_MIN = 15        # CI 가 아예 돌지 않는 커밋(예: 모바일만 바뀜)으로 보는 시점
 SCRIPT_TIMEOUT = 40 * 60
-PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로그(root 만 읽는다). 창구로 나가지 않는다
+PRIVATE = f"{c.VAR}/deploy-private"     # 실패한 배포의 컨테이너 로그(root 만 읽는다). API 서버로 나가지 않는다
 ROLLBACK_WAIT = 180
 # 서버 설정에서 읽어 두는 값. main()·manual() 이 채운다.
 OPTS = {"expose_container_logs": False, "deploy_logs_days": 90, "deploys_keep": 1000, "parallel": 1,
@@ -83,7 +83,7 @@ def current_deployed(st, d):
 
 
 def dir_owner(st):
-    """파일을 쓸 계정: deploy_user 를 적었으면 그것, 아니면 배포 폴더의 주인."""
+    """파일을 쓸 계정: deploy_user 를 적었으면 그것, 아니면 배포 폴더의 소유자."""
     if st.get("deploy_user"):
         return st["deploy_user"]
     import pwd
@@ -91,8 +91,8 @@ def dir_owner(st):
     try:
         return pwd.getpwuid(uid).pw_name
     except KeyError:
-        raise LookupError(f"배포 폴더의 주인(uid {uid})이 이 서버에 없는 계정임. "
-                          "폴더 주인을 바꾸거나 스택에 deploy_user 를 적어야 함") from None
+        raise LookupError(f"배포 폴더의 소유자(uid {uid})이 이 서버에 없는 계정임. "
+                          "폴더 소유자를 바꾸거나 스택에 deploy_user 를 적어야 함") from None
 
 
 def user_gid(user):
@@ -105,7 +105,7 @@ def user_gid(user):
 
 
 def as_user(user):
-    """배포 폴더에 쓰는 일은 폴더 주인 권한으로만 한다(docker 그룹도 떼고)."""
+    """배포 폴더에 쓰는 일은 폴더 소유자 권한으로만 한다(docker 그룹도 떼고)."""
     if not user or user == "root":
         return []
     return ["setpriv", f"--reuid={user}", f"--regid={user_gid(user)}", "--clear-groups", "--"]
@@ -163,7 +163,7 @@ def finish(name, st, d, s, tip, result, step, why, *, did=None, started=None, st
 def interrupted(name, st, d, s, run):
     """배포 도중 꺼졌다(재부팅 등). 그 배포를 실패로 적는다.
 
-    같은 커밋을 저절로 다시 돌리지는 않는다. 실패로 남아 있어야 앱의 재배포 요청이 통하고,
+    같은 커밋을 자동으로 다시 돌리지는 않는다. 실패로 남아 있어야 앱의 재배포 요청이 받아들여지고,
     상태도 '대기'가 아니라 '실패'로 보인다.
     """
     run = run if isinstance(run, dict) else {}
@@ -243,11 +243,11 @@ def set_paused(name, by, reason):
 
 
 def rollback(name, st, cfg, d, s, path):
-    """되돌리기 요청(요청 처리 부품이 권한을 확인하고 내려놓은 것)을 실행한다.
+    """되돌리기 요청(요청 처리 프로세스가 권한을 확인하고 내려놓은 것)을 실행한다.
 
     서명한 승인 없이 이력 확인을 건너뛰는 유일한 원격 기능이므로 조건을 여기서 다시 본다: 켜 둔 서버인가, 이 스택에서 성공한 적이
     있는 최근 배포본인가, 그 커밋의 서명이 지금도 유효한가. 되돌린 스택은 같이 일시정지한다
-    (그러지 않으면 다음 주기에 끝 커밋이 다시 올라간다).
+    (그러지 않으면 다음 주기에 마지막 커밋이 다시 올라간다).
     """
     req = c.read_json(path, {}) or {}
     try:
@@ -375,9 +375,9 @@ LFS_HEAD = b"version https://git-lfs.github.com/spec/v1\n"
 
 
 def unfetched(repo_dir, tip, stage):
-    """풀어 놓은 파일 가운데 내용이 빠진 것: (서브모듈의 경로들, Git LFS 파일의 경로들). 목록을 못 읽으면 None.
+    """풀어 놓은 파일 중 내용이 빠진 것: (서브모듈의 경로들, Git LFS 파일의 경로들). 목록을 못 읽으면 None.
 
-    저장소만 받으므로 서브모듈은 빈 폴더가 되고, LFS 파일은 어디서 받을지 적은 짧은 글이 된다. 그대로 빌드하면
+    저장소만 받으므로 서브모듈은 빈 폴더가 되고, LFS 파일은 어디서 받을지 적은 짧은 텍스트가 된다. 그대로 빌드하면
     오류 없이 틀린 것이 올라간다. .gitattributes 에 export-ignore 를 적은 경로는 git archive 가 풀지 않으므로
     여기에도 나오지 않는다. 배포에 필요 없는 서브모듈은 그렇게 뺀다.
     """
@@ -403,7 +403,7 @@ def unfetched(repo_dir, tip, stage):
 
 
 def unfetched_words(subs, lfs):
-    """unfetched 의 결과를 사람이 읽을 까닭으로. 빠진 것이 없으면 빈 글자."""
+    """unfetched 의 결과를 사람이 읽을 수 있는 이유로. 빠진 것이 없으면 빈 글자."""
     def some(paths):
         return ", ".join(paths[:3]) + (f" 등 {len(paths)}개" if len(paths) > 3 else "")
     return " · ".join(([f"서브모듈은 받아 오지 않아 비어 있음: {some(subs)}"] if subs else [])
@@ -418,7 +418,7 @@ RM_DIRS = _LINKED + 'for p; do linked "$p" || [ ! -d "$p" ] || [ -L "$p" ] || rm
 
 
 def blocking_dirs(stage, gone):
-    """지운 파일이 있던 폴더 가운데 새 커밋에서 파일(또는 링크)이 된 것과 그 아래 폴더. 깊은 것부터.
+    """지운 파일이 있던 폴더 중 새 커밋에서 파일(또는 링크)이 된 것과 그 아래 폴더. 깊은 것부터.
 
     rsync 는 비어 있지 않은 폴더를 파일로 바꾸지 못한다. --force 는 폴더에 남은 것을 모두 지우므로 쓰지 않는다.
     """
@@ -537,7 +537,7 @@ def last_line(err):
 def read_dotenv(dd):
     """배포 폴더의 .env 원문(bytes). 없으면 빈 것. 링크이거나 보통 파일이 아니거나 너무 크면 ValueError.
 
-    배포 폴더를 쓰기로 물린 컨테이너가 .env 를 다른 스택의 .env 로 가는 링크로 바꿀 수 있다. 따라가지 않는다.
+    배포 폴더를 쓰기로 마운트한 컨테이너가 .env 를 다른 스택의 .env 로 가는 링크로 바꿀 수 있다. 따라가지 않는다.
     """
     try:
         fd = os.open(f"{dd}/.env", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -591,7 +591,7 @@ def named_files(dd):
 
 
 def compose_parse(text):
-    """policy.wrap_yaml 로 담은 글을 compose 로 읽는다. 반환: (파일 안의 문서들, 오류)"""
+    """policy.wrap_yaml 로 담은 텍스트를 compose 로 읽는다. 반환: (파일 안의 문서들, 오류)"""
     rc, out, err = c.run(["docker", "compose", "-p", "x", "--env-file", "/dev/null", "-f", "-", "config",
                           "--format", "json", "--no-interpolate"], env=compose_env(), timeout=60, cwd="/", input=text)
     if rc != 0:
@@ -644,7 +644,7 @@ def compose_config(name, st):
     검사할 dict 는 docker 가 실제로 쓸 값이고(as_loaded), RAW 는 출력 그대로다.
 
     .env 도 한 번만 읽어 root 만 쓰는 폴더의 사본으로 넘긴다(ENV_RAW). override 와 .env 도 다른 파일과 똑같이
-    검사한다: 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있어서, 관리자가 쓴 것인지 알 수 없다.
+    검사한다: 배포 폴더를 쓰기로 마운트한 컨테이너가 만들 수 있어서, 관리자가 쓴 것인지 알 수 없다.
     """
     dd = st["deploy_dir"].rstrip("/")
     try:
@@ -703,7 +703,7 @@ def _compose_config(st, dotenv, files):
 
 
 def held_writes(name, st):
-    """이 스택의 컨테이너(멈춘 것 포함)가 지금 쓰기로 물고 있는 호스트 폴더: [(누가, 경로)]. 알 수 없으면 None."""
+    """이 스택의 컨테이너(멈춘 것 포함)가 지금 쓰기로 마운트한 호스트 폴더: [(누가, 경로)]. 알 수 없으면 None."""
     def ask(*args):
         rc, out, _ = c.run(["docker", *args], env=compose_env(), timeout=60)
         return out if rc == 0 else None
@@ -744,7 +744,7 @@ def held_writes(name, st):
 
 
 def evict(name, st, cfg, held, log):
-    """되돌릴 때, 옛 설정이 쓰는 경로를 쓰기로 물고 있는 컨테이너를 지운다. 반환: 다시 본 held_writes.
+    """되돌릴 때, 옛 설정이 쓰는 경로를 쓰기로 마운트한 컨테이너를 지운다. 반환: 다시 본 held_writes.
 
     그 컨테이너는 되돌리려는 배포의 것이라 어차피 새로 만들어진다. 그대로 두면 정책 검사에 걸려 되돌리지 못한다.
     지운 뒤에 경로를 다시 보므로, 그 전에 링크로 바꿔 두었어도 검사가 본다.
@@ -758,16 +758,16 @@ def evict(name, st, cfg, held, log):
     for w in who:
         cid = w.removeprefix(HELD)
         rc, _, err = c.run(["docker", "rm", "-f", cid], env=compose_env(), timeout=120)
-        log.w(f"  되돌릴 설정의 경로를 물고 있는 컨테이너 지움: {cid}" if rc == 0 else f"  컨테이너 {cid} 를 지우지 못함: {last_line(err)}")
+        log.w(f"  되돌릴 설정의 경로를 마운트한 컨테이너 지움: {cid}" if rc == 0 else f"  컨테이너 {cid} 를 지우지 못함: {last_line(err)}")
     return held_writes(name, st) if who else held
 
 
 def policy_check(name, st, log, dp=None, back=False, hold=None):
-    """정해진 절차로 올리는 compose 가 호스트에 손을 뻗는지 본다. 반환: 오류 문구 또는 None
+    """정해진 절차로 올리는 compose 가 호스트에 접근하는지 본다. 반환: 오류 문구 또는 None
 
     dp: 저장소의 [deploy]. 거기 적은 서비스는 검사한 설정 안에 있는 것이어야 한다.
     back: 이전 배포본으로 되돌리는 중인가(evict). 그때는 .env 에 없는 이름이 있어도 막지 않는다(한 번 돌던 배포본이다).
-    hold(프로젝트): 컨테이너를 지우기 직전에 불러 지금 것을 붙잡아 둔다. 붙잡지 못하면(거짓) 지우지 않는다.
+    hold(프로젝트): 컨테이너를 지우기 직전에 불러 지금 것을 보관해 둔다. 보관하지 못하면(거짓) 지우지 않는다.
     """
     drop_checked(name)                  # 검사하지 않은 설정이 남아 쓰이지 않게, 통과했을 때만 새로 둔다
     cfg, err = compose_config(name, st)
@@ -789,15 +789,15 @@ def policy_check(name, st, log, dp=None, back=False, hold=None):
         held = evict(name, st, cfg, held, log)
     bad = policy.violations(cfg, st["deploy_dir"], allow, held or ())
     if held is None:
-        bad.append("지금 있는 컨테이너가 무엇을 물고 있는지 확인하지 못함 (docker 가 답하지 않음)")
+        bad.append("지금 있는 컨테이너가 무엇을 마운트했는지 확인하지 못함 (docker 가 답하지 않음)")
     if why:
         bad.append(why)
     bad += extra
     for b in bad[:40]:
-        log.w("  허락되지 않음: " + b)
+        log.w("  허용되지 않음: " + b)
     if bad:
-        log.w(f"  서버의 projects.toml [stacks.{name}.allow] 에 적은 것만 통과한다")
-        return f"허락되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
+        log.w(f"  고칠 줄과 허용하는 방법은 서버에서 봅니다: sudo signet check {name}")
+        return f"허용되지 않은 compose 설정 {len(bad)}건 · {bad[0]}"[:200]
     if eaten:
         log.w(f"  참고: .env 의 값에 든 ${', $'.join(eaten)} 을 compose 가 변수로 읽어 지움. 글자 그대로 쓰려면 그 값을 작은따옴표로 감싼다")
     if missing:
@@ -856,7 +856,7 @@ def write_private(path, data):
 
 def keep_checked(name, text, dotenv=b""):
     """검사한 설정을 그대로 적어 둔다. 배포 폴더의 compose 파일과 .env 는 검사 뒤에도 바뀔 수 있다
-    (배포 폴더를 물고 있는 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
+    (배포 폴더를 마운트한 컨테이너, 빌드 도중). 올릴 때는 그 파일들을 다시 읽지 않고 이것만 쓴다.
     .env 의 값은 이미 풀려 있고 경로는 절대 경로다. env_file 은 경로째 남아 올릴 때 compose 가 읽는다.
 
     .env 도 그때의 사본을 둔다. 설정만 남기면 compose 가 올릴 때 배포 폴더의 .env 를 또 읽어, 거기 적힌
@@ -896,13 +896,13 @@ def docker(name, st, *args, timeout=120):
 
 
 def snapshot_containers(name, st, log, project):
-    """되돌릴 수 있게, 이 프로젝트의 지금 컨테이너들의 이미지를 붙잡아 둔다(rollback = true 이거나 컨테이너를 지우기 전).
+    """되돌릴 수 있게, 이 프로젝트의 지금 컨테이너들의 이미지를 보관해 둔다(rollback = true 이거나 컨테이너를 지우기 전).
 
-    새로 빌드하면 같은 이름표가 새 이미지로 넘어가고 옛 이미지는 이름 없이 남아 정리 대상이 된다.
-    이름표를 하나 더 붙여 두면 지워지지 않는다. 반환: [(원래 이름, 이미지 id, 붙잡은 이름표)]
+    새로 빌드하면 같은 태그가 새 이미지로 넘어가고 옛 이미지는 이름 없이 남아 정리 대상이 된다.
+    태그를 하나 더 붙여 두면 지워지지 않는다. 반환: [(원래 이름, 이미지 id, 보관용 태그)]
     """
     snaps = []
-    # compose ps 는 검사한 설정이 있어야 돈다. 정책 검사에서 막힌 뒤에는 그 파일이 없으므로 이름표로 찾는다
+    # compose ps 는 검사한 설정이 있어야 돈다. 정책 검사에서 막힌 뒤에는 그 파일이 없으므로 라벨로 찾는다
     rc, out, _ = docker(name, st, "ps", "-aq", "--filter", f"label={PRUNE_LABEL}={project}") if project else (1, "", "")
     for i, cid in enumerate(out.split() if rc == 0 else []):
         rc, o, _ = docker(name, st, "inspect", "-f", "{{.Config.Image}}\t{{.Image}}", cid)
@@ -912,17 +912,17 @@ def snapshot_containers(name, st, log, project):
         keep = f"signet-rollback/{name.lower()}:{i}"
         if docker(name, st, "tag", parts[1], keep)[0] == 0:
             snaps.append((parts[0], parts[1], keep))
-    log.w(f"되돌릴 이미지 {len(snaps)}개를 붙잡아 둠")
+    log.w(f"되돌릴 이미지 {len(snaps)}개를 보관해 둠")
     return snaps
 
 
 def drop_snapshot(name, st, snaps):
     for _, _, keep in snaps:
-        docker(name, st, "rmi", keep)          # 이름표만 뗀다. 쓰는 컨테이너가 없으면 이미지도 정리된다
+        docker(name, st, "rmi", keep)          # 태그만 뗀다. 쓰는 컨테이너가 없으면 이미지도 정리된다
 
 
 def restore_containers(name, st, snaps, log):
-    """실패한 배포 뒤에, 붙잡아 둔 이미지로 이전 컨테이너 구성을 다시 올린다(파일은 이미 되돌린 뒤)."""
+    """실패한 배포 뒤에, 보관해 둔 이미지로 이전 컨테이너 구성을 다시 올린다(파일은 이미 되돌린 뒤)."""
     for img, iid, _ in snaps:
         if "@" not in img and not img.startswith("sha256:"):
             docker(name, st, "tag", iid, img)
@@ -964,7 +964,7 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
     env = script_env(name, st, tip)
     env.update(extra)
     if did and not OPTS["expose_container_logs"]:
-        # 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이다. 무엇이 찍힐지 모르므로 창구로 내보내는
+        # 실패했을 때 붙이는 컨테이너 로그는 앱의 출력이다. 무엇이 찍힐지 모르므로 API 서버로 내보내는
         # 배포 기록에 싣지 않고 root 만 읽는 파일에 따로 둔다.
         os.makedirs(PRIVATE, mode=0o700, exist_ok=True)
         env["SIGNET_PRIVATE_LOG"] = f"{PRIVATE}/{did}.log"
@@ -986,7 +986,7 @@ def run_script(name, st, tip, log, steps, dp=None, did=None):
     try:
         for line in p.stdout:
             if line.startswith(STEP_MARK) and len(steps) >= MAX_STEPS:
-                # 훅의 출력(컨테이너 안에서 나온 글)도 이 줄을 낼 수 있다. 끝없이 받으면 배포 기록이 그만큼 커진다
+                # 훅의 출력(컨테이너 안에서 나온 텍스트)도 이 줄을 낼 수 있다. 끝없이 받으면 배포 기록이 그만큼 커진다
                 if not cur.get("full"):
                     cur["full"] = True
                     log.w(f"단계가 {MAX_STEPS}개를 넘어 더 나누지 않음")
@@ -1020,12 +1020,12 @@ def leftovers(repo_dir, st, d):
     """성공하지도 되돌리지도 못해 파일이 배포 폴더에 남아 있을 수 있는 커밋들(execute 가 적는다)."""
     out = d.get("partial") if has_partial(st, d) else None
     out = [x for x in out if isinstance(x, str) and c.SHA_RE.match(x)] if isinstance(out, list) else []
-    # 강제 푸시 뒤 git 이 정리해 이제 없는 커밋은 견줄 수 없다
+    # 강제 푸시 뒤 git 이 정리해 이제 없는 커밋은 비교할 수 없다
     return [x for x in out if v.git(repo_dir, "cat-file", "-e", f"{x}^{{commit}}")[0] == 0]
 
 
 def restore_files(repo_dir, name, st, old, olds, log, steps):
-    """실패한 배포가 반영한 파일을 이전 배포본으로 되돌린다. 배포 폴더가 늘 마지막으로 성공한 커밋과 같게."""
+    """실패한 배포가 반영한 파일을 이전 배포본으로 되돌린다. 배포 폴더가 항상 마지막으로 성공한 커밋과 같게."""
     t = time.time()
     log.w("── 파일 되돌림")
     ok = False
@@ -1068,7 +1068,7 @@ def execute(name, st, d, s, tip, old, *, manual=False, extra=None):
             if restored and touched["snaps"]:
                 t = time.time()
                 log.w("── 컨테이너 되돌림")
-                # 되돌린 파일도 올리기 전에 지금의 허락 목록으로 다시 본다(허락을 거둔 뒤일 수 있다)
+                # 되돌린 파일도 올리기 전에 지금의 허용 목록으로 다시 본다(허용을 거둔 뒤일 수 있다)
                 ok = not policy_check(name, st, log, back=True) and restore_containers(name, st, touched["snaps"], log)
                 steps.append({"name": "컨테이너 되돌림", "seconds": round(time.time() - t), "ok": ok})
             why = (why + " · " if why else f"{step} 단계 실패 · ") + \
@@ -1180,7 +1180,7 @@ def prepare_new_dir(st):
         return None
     ps = os.stat(parent)
     os.mkdir(dd, 0o755)
-    if st.get("deploy_user"):           # [remote_stacks] deploy_user: 새 폴더의 주인(로그인할 수 없는 전용 계정)
+    if st.get("deploy_user"):           # [remote_stacks] deploy_user: 새 폴더의 소유자(로그인할 수 없는 전용 계정)
         import pwd
         try:
             pw = pwd.getpwnam(st["deploy_user"])
@@ -1196,8 +1196,8 @@ def prepare_new_dir(st):
 def perm_problem(st):
     """배포 폴더와 compose 가 읽는 파일을 아무나 고칠 수 있으면 서명 확인이 소용없다.
 
-    signet 은 그 폴더에서 docker compose 를 root 로 돌린다. 폴더의 주인은 그 안의 파일을 바꿔치기할 수
-    있으므로, 주인은 root 이거나 로그인할 수 없는 계정이어야 한다. 반환: 오류 문구 또는 None
+    signet 은 그 폴더에서 docker compose 를 root 로 돌린다. 폴더의 소유자는 그 안의 파일을 바꿔치기할 수
+    있으므로, 소유자는 root 이거나 로그인할 수 없는 계정이어야 한다. 반환: 오류 문구 또는 None
     """
     if st.get("trust_deploy_owner") is True:
         return None
@@ -1216,7 +1216,7 @@ def perm_problem(st):
         except KeyError:
             who, shell = f"uid {sd.st_uid}", "nologin"
         if shell not in ("nologin", "false"):
-            return (f"배포 폴더의 주인({who})이 로그인할 수 있는 계정임. 로그인할 수 없는 전용 계정이나 root 로 "
+            return (f"배포 폴더의 소유자({who})이 로그인할 수 있는 계정임. 로그인할 수 없는 전용 계정이나 root 로 "
                     "바꾸거나, 그 계정을 믿는다면 스택에 trust_deploy_owner = true")
     # .env 의 COMPOSE_FILE 이 가리키는 파일도 compose 가 읽는다. 기본 이름이 아니어도 똑같이 본다
     more = [p[len(dd) + 1:] if p.startswith(dd + "/") else p for p in named_files(dd)]
@@ -1229,7 +1229,7 @@ def perm_problem(st):
         if not _s.S_ISREG(sf.st_mode):
             return f"{fn} 이 보통 파일이 아님"
         if sf.st_mode & 0o022 or sf.st_uid not in (0, sd.st_uid):
-            return f"{fn} 을 다른 계정이 쓸 수 있음 (주인은 root 나 배포 폴더의 주인, chmod go-w 필요)"
+            return f"{fn} 을 다른 계정이 쓸 수 있음 (소유자는 root 나 배포 폴더의 소유자, chmod go-w 필요)"
     return None
 
 
@@ -1275,7 +1275,7 @@ def drop_history(name):
 
 
 def history_accept(name, tip):
-    """지금 끝 커밋을 새 기준으로 받기로 한 승인(요청 처리 부품이 서명을 확인하고 적은 것). 없으면 None.
+    """지금 마지막 커밋을 새 기준으로 받기로 한 승인(요청 처리 프로세스가 서명을 확인하고 적은 것). 없으면 None.
 
     다른 커밋을 가리키거나 기한(24시간)이 지난 것은 지운다.
     """
@@ -1306,7 +1306,7 @@ def tick(name, st, cfg):
         return
     if os.path.exists(rb):  # 일시정지보다 먼저 본다(멈춰 둔 스택도 되돌릴 수 있어야 한다)
         return rollback(name, st, cfg, d, s, rb)
-    if c.paused(name):      # 일시정지: 감시와 서명 판정은 계속 돌고, 배포만 멈춘다. 재개하면 그때의 끝 커밋을 판정한다
+    if c.paused(name):      # 일시정지: 감시와 서명 판정은 계속 돌고, 배포만 멈춘다. 재개하면 그때의 마지막 커밋을 판정한다
         return
     tip = s.get("tip")
     if not tip or not c.SHA_RE.match(tip):
@@ -1314,7 +1314,7 @@ def tick(name, st, cfg):
     old = current_deployed(st, d)
     retry = f"{c.STATE}/deploy/{name}.retry"
     if os.path.exists(retry):
-        # 재배포 요청(계정+OTP 확인을 거친 것). 실패하거나 건너뛴 끝 커밋을 한 번 더 시도한다.
+        # 재배포 요청(계정+OTP 확인을 거친 것). 실패하거나 건너뛴 마지막 커밋을 한 번 더 시도한다.
         # 서명·이력·CI 확인은 아래에서 똑같이 다시 한다.
         os.unlink(retry)
         if d.get("attempt") == tip and d.get("result") in ("failed", "skipped"):
@@ -1324,7 +1324,7 @@ def tick(name, st, cfg):
                 os.unlink(c.approval_path(name))
             except OSError:
                 pass
-    # 이력 이어 받기(서명한 승인, 명세 6.15). 지금 끝 커밋을 가리키고 기한 안인 것만 쓴다.
+    # 이력 이어 받기(서명한 승인, 명세 6.15). 지금 마지막 커밋을 가리키고 기한 안인 것만 쓴다.
     hist = history_accept(name, tip)
     if hist and d.get("attempt") == tip and d.get("result") == "rejected" and d.get("failed_step") == "이력":
         d.pop("attempt", None)          # 이력 때문에 거부했던 그 커밋을 다시 판정한다(서명 확인은 아래에서 똑같이)
@@ -1364,7 +1364,7 @@ def tick(name, st, cfg):
                           f"배포본({old[:7]})의 후속 커밋이 아님")
         rewritten = rc != 0             # 서명한 승인으로 새 이력을 받는다. CI·배포 승인을 기다리는 동안에도 승인은 남겨 둔다
     if st.get("require_signed") == "all" and old:
-        # 끝 커밋만이 아니라 이전 배포본 뒤의 모든 커밋에 허용 키의 서명이 있어야 한다.
+        # 마지막 커밋만이 아니라 이전 배포본 뒤의 모든 커밋에 허용 키의 서명이 있어야 한다.
         rc, out, _ = v.git(repo_dir, "rev-list", "--max-count=2001", f"{old}..{tip}")
         shas = out.split()
         if rc != 0 or len(shas) > 2000:
@@ -1452,7 +1452,7 @@ def manual(argv):
     ap.add_argument("--force", action="store_true", required=True,
                     help="서명·이력·CI 확인 없이 배포한다(root 가 서버에서 직접 판단)")
     ap.add_argument("--pause", action="store_true",
-                    help="배포한 뒤 이 스택을 일시정지한다(옛 커밋으로 되돌릴 때: 그러지 않으면 다음 주기에 끝 커밋이 다시 올라간다)")
+                    help="배포한 뒤 이 스택을 일시정지한다(옛 커밋으로 되돌릴 때: 그러지 않으면 다음 주기에 마지막 커밋이 다시 올라간다)")
     a = ap.parse_args(argv)
     cfg = c.load_config()
     load_opts(cfg)
@@ -1470,7 +1470,7 @@ def manual(argv):
     if rc != 0 or not c.SHA_RE.match(tip):
         sys.exit("커밋을 찾을 수 없음 (해당 브랜치에 push 된 커밋만 가능)")
     # 그 스택이 지금 배포 중이면 끝나기를 기다린다. 하나씩 배포하는 서버(기본)에서는 전처럼 다른 스택의
-    # 배포도 기다린다. 함께 돌리는 서버에서는 그 스택만 기다린다(나누는 프로세스가 전체 잠금을 오래 쥐고 있다).
+    # 배포도 기다린다. 함께 돌리는 서버에서는 그 스택만 기다린다(나누는 프로세스가 전체 잠금을 오래 잡고 있다).
     with contextlib.ExitStack() as locks:
         if OPTS["parallel"] <= 1:
             locks.enter_context(c.Lock("deploy"))
@@ -1536,7 +1536,7 @@ def take_down(name, dd):
 
 
 def wipe_problem(name, dd, others):
-    """배포 폴더를 통째로 지워도 되는가. 반환: 안 되는 까닭 또는 None. others: 다른 스택의 배포 폴더 {이름: 경로}"""
+    """배포 폴더를 통째로 지워도 되는가. 반환: 안 되는 이유 또는 None. others: 다른 스택의 배포 폴더 {이름: 경로}"""
     if not isinstance(dd, str) or not dd.startswith("/") or ".." in dd.split("/"):
         return "배포 폴더를 알 수 없음"
     dd = os.path.normpath(dd)
@@ -1566,7 +1566,7 @@ def wipe_problem(name, dd, others):
 
 
 def forget_stack(name):
-    """모두 지운 스택에 대해 남겨 둔 것을 치운다: 배포 상태, 서명 판정, 검사한 설정과 .env 사본, 받아 둔 커밋, 한 번짜리 요청."""
+    """모두 지운 스택에 대해 남겨 둔 것을 정리한다: 배포 상태, 서명 판정, 검사한 설정과 .env 사본, 받아 둔 커밋, 한 번짜리 요청."""
     for p in (dstate_path(name), f"{c.STATE}/stacks/{name}.json", checked_path(name), checked_env_path(name),
               f"{HOME}/{name}.run.sh", f"{c.PUB}/{name}.tip", f"{c.PENDING}/{name}.json", f"{c.PENDING}/{name}.bundle",
               c.approval_path(name), history_path(name), f"{c.STATE}/deploy/{name}.paused",
@@ -1575,18 +1575,18 @@ def forget_stack(name):
     shutil.rmtree(f"{STAGE}/{name}", ignore_errors=True)
     rc, out, _ = c.run(["docker", "images", "--format", "{{.Repository}}:{{.Tag}}", f"signet-rollback/{name.lower()}"],
                        cwd="/", env=compose_env(), timeout=60)
-    for tag in out.split() if rc == 0 else []:          # 되돌리기에 쓰려고 붙잡아 둔 이미지의 이름표
+    for tag in out.split() if rc == 0 else []:          # 되돌리기에 쓰려고 보관해 둔 이미지의 태그
         c.run(["docker", "rmi", tag], cwd="/", env=compose_env(), timeout=60)
 
 
 def teardown(name, req, cfg_all):
-    """제외하면서 맡긴 정리를 한다. 반환: 사건에 적을 문장. 못 하면 RuntimeError."""
+    """제외하면서 맡긴 정리를 한다. 반환: 이벤트에 적을 문장. 못 하면 RuntimeError."""
     cleanup, dd = req.get("cleanup"), req.get("deploy_dir")
     if cleanup not in ("containers", "all"):
-        raise RuntimeError("무엇을 치울지 알 수 없는 요청")
+        raise RuntimeError("무엇을 정리할지 알 수 없는 요청")
     known = (cfg_all["stacks"].get(name) or {}).get("deploy_dir")
     if known is not None and (not isinstance(dd, str) or known.rstrip("/") != dd.rstrip("/")):
-        # 쪽지에 적힌 폴더가 설정의 것과 다르다. 쪽지를 믿고 지우지 않는다
+        # 요청 파일에 적힌 폴더가 설정의 것과 다르다. 그것을 믿고 지우지 않는다
         raise RuntimeError("요청에 적힌 배포 폴더가 설정과 다름")
     n = take_down(name, dd)
     done = f"컨테이너 {n}개를 내렸습니다." if n else "돌고 있던 컨테이너는 없었습니다."
@@ -1615,7 +1615,7 @@ def teardown(name, req, cfg_all):
 def teardowns(cfg):
     """제외한 스택의 정리 요청(<이름>.teardown)을 처리한다. 스택마다 한 번만 한다.
 
-    실패해도 요청은 치우고 사건으로 알린다. 남겨 두면 주기마다 되풀이하다가, 나중에 사정이 바뀌었을 때
+    실패해도 요청은 정리하고 이벤트로 알린다. 남겨 두면 주기마다 반복하다가, 나중에 사정이 바뀌었을 때
     (같은 이름으로 다시 추가 등) 뜻하지 않은 것을 지운다. 다시 하려면 서버에서 signet remove-stack 을 쓴다.
     """
     folder = f"{c.STATE}/deploy"
@@ -1671,10 +1671,10 @@ def run_stack(name, st, cfg):
 
 
 def spawn(name, st, cfg, inherited=()):
-    """스택 하나를 맡을 일꾼 프로세스를 띄운다. 반환: 그 프로세스 번호.
+    """스택 하나를 맡을 작업 프로세스를 띄운다. 반환: 그 프로세스 번호.
 
-    일꾼은 이 프로세스를 그대로 본뜬 것(fork)이라 설정과 OPTS 를 그대로 본다. 물려받은 전체 잠금의
-    파일은 닫는다 — 전체 잠금은 나누는 프로세스만 쥔다.
+    작업 프로세스는 이 프로세스를 그대로 본뜬 것(fork)이라 설정과 OPTS 를 그대로 본다. 물려받은 전체 잠금의
+    파일은 닫는다 — 전체 잠금은 나누는 프로세스만 잡는다.
     """
     sys.stdout.flush()
     sys.stderr.flush()
@@ -1689,7 +1689,7 @@ def spawn(name, st, cfg, inherited=()):
             except OSError:
                 pass
         code = run_stack(name, st, cfg)
-    finally:                # 어떤 경우에도 부모의 나머지 코드(다른 스택, 시험)를 이어 돌지 않는다
+    finally:                # 어떤 경우에도 부모의 나머지 코드(다른 스택, 테스트)를 이어 돌지 않는다
         try:
             sys.stdout.flush()
             sys.stderr.flush()
@@ -1713,7 +1713,7 @@ def prune_images(cfg):
     """표시가 있으면 이름 없는 이미지를 한 번 정리한다. 반환: 정리했는지.
 
     도는 배포가 하나도 없을 때만 한다. 스택마다 잠금을 기다리지 않고 잡아 보고, 하나라도 잡혀 있으면
-    (손으로 돌리는 배포 등) 표시를 남겨 둔 채 다음 주기로 미룬다. 정리하는 동안에는 잠금을 쥐고 있어서
+    (손으로 돌리는 배포 등) 표시를 남겨 둔 채 다음 주기로 미룬다. 정리하는 동안에는 잠금을 잡고 있어서
     그 사이에 새 배포가 시작되지 않는다.
     """
     if not os.path.exists(prune_flag()):
@@ -1736,11 +1736,11 @@ def prune_images(cfg):
 
 
 def dispatch(cfg, inherited=()):
-    """스택마다 일꾼을 띄워 OPTS["parallel"] 개까지 함께 돌린다. 반환: 종료 코드.
+    """스택마다 작업 프로세스를 띄워 OPTS["parallel"] 개까지 함께 돌린다. 반환: 종료 코드.
 
-    할 일이 없는 스택의 일꾼은 바로 끝나므로, 배포가 없을 때는 한 바퀴 돌고 곧 물러난다(전과 같다).
+    할 일이 없는 스택의 작업 프로세스는 바로 끝나므로, 배포가 없을 때는 한 바퀴 돌고 곧 물러난다(전과 같다).
     배포가 도는 동안에는 물러나지 않고 ROUND_SEC 마다 설정을 다시 읽어, 돌고 있지 않은 스택을 다시 살핀다.
-    그래서 한 스택의 긴 배포가 다른 스택의 새 커밋을 붙잡아 두지 않는다. 이 프로세스가 끝없이 살아 있지
+    그래서 한 스택의 긴 배포가 다른 스택의 새 커밋을 기다리게 하지 않는다. 이 프로세스가 끝없이 살아 있지
     않도록 SPAWN_WINDOW 가 지나면 새 일을 시작하지 않는다.
     """
     rc = 0
@@ -1749,7 +1749,7 @@ def dispatch(cfg, inherited=()):
     queue = list(stacks)
     workers = {}            # 프로세스 번호 → 스택 이름
     while True:
-        while True:         # 끝난 일꾼을 거둔다
+        while True:         # 끝난 작업 프로세스을 거둔다
             try:
                 pid, status = os.waitpid(-1, os.WNOHANG)
             except ChildProcessError:
@@ -1766,7 +1766,7 @@ def dispatch(cfg, inherited=()):
                 workers[spawn(name, stacks[name], cfg, inherited)] = name
             except OSError as e:        # 프로세스를 더 만들 수 없다. 이 스택은 다음 주기에 본다
                 rc = 1
-                print(f"[{name}] 일꾼을 띄우지 못함: {e}", file=sys.stderr)
+                print(f"[{name}] 작업 프로세스를 띄우지 못함: {e}", file=sys.stderr)
         if not workers and not queue:
             try:
                 prune_images(cfg)

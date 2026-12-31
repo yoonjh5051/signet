@@ -16,11 +16,11 @@ ETC = "/etc/signet"
 VAR = "/var/lib/signet"
 MIRROR = f"{VAR}/mirror"      # signet 계정: GitHub 에서 받은 원본
 PENDING = f"{VAR}/pending"    # signet 계정이 쓰고 root 가 읽는다 (신뢰하지 않는 입력)
-PUB = f"{VAR}/pub"            # root 가 쓰고 signet 이 읽는다 (마지막으로 처리한 끝 커밋)
+PUB = f"{VAR}/pub"            # root 가 쓰고 signet 이 읽는다 (마지막으로 처리한 마지막 커밋)
 INTAKE = f"{VAR}/intake"      # root: 묶음(bundle)에서 꺼낸 커밋 보관
 STATE = f"{VAR}/state"        # root 가 쓰고 signet-ops 가 읽는다
 
-# 창구가 받는 POST 경로(PREFIX 뒤). 창구와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
+# API 서버가 받는 POST 경로(PREFIX 뒤). API 서버와, signet 이 써 주는 엣지 블록이 같은 목록을 쓴다.
 OPS_PREFIX = "/ops/v1"
 OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks", "/stacks/remove", "/stacks/redeploy",
             "/stacks/pause", "/stacks/resume", "/stacks/rollback", "/stacks/accept-history", "/deploys/approve", "/web/login", "/web/logout",
@@ -28,10 +28,10 @@ OPS_POST = ("/signers", "/signers/check", "/session", "/session/end", "/stacks",
             "/manage/password", "/manage/otp", "/manage/accounts", "/manage/github", "/manage/signers/remove",
             "/manage/signers/approve", "/manage/settings")
 
-ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "privileged", "host", "ports", "networks"}
+ALLOW_KEYS = {"binds", "cap_add", "devices", "security_opt", "gpus", "privileged", "host", "ports", "networks"}
 # 끝은 $ 가 아니라 \Z 로 적는다. $ 는 맨 끝 줄바꿈 앞에서도 맞아서, "이름\n" 이 줄 단위 파일(allowed_signers 등)에 들어간다
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
-TS_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")          # 사건·상태의 UTC 시각
+TS_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")          # 이벤트·상태의 UTC 시각
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 # root 가 git 을 부를 때는 남의 설정을 읽지 않는다.
@@ -50,15 +50,15 @@ def now():
 
 
 STACKS_D = f"{ETC}/stacks.d"         # 원격으로 추가한 스택(<이름>.json)과 제외 표시(<이름>.removed)
-GH_OWNER_FILE = f"{ETC}/gh-owner"    # gh-token 주인의 계정 이름(조회해 저장해 둔 값)과, 믿기로 한 주인(trusted 줄)
+GH_OWNER_FILE = f"{ETC}/gh-owner"    # gh-token 소유자의 계정 이름(조회해 저장해 둔 값)과, 믿기로 한 소유자(trusted 줄)
 OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\Z")
 
 
 def gh_owner(refresh=False):
-    """원격 스택 추가를 허락할 저장소 소유자 = gh-token 의 주인.
+    """원격 스택 추가를 허용할 저장소 소유자 = gh-token 의 소유자.
 
     조회 결과를 파일에 저장해 두고 쓴다. refresh=True 면 토큰이 저장값보다 새로울 때만
-    GitHub 에 다시 묻는다(네트워크가 있는 수집 부품이 부른다).
+    GitHub 에 다시 묻는다(네트워크가 있는 수집 프로세스가 부른다).
     """
     cur = _owner_file()[0]
     if not refresh:
@@ -75,22 +75,22 @@ def gh_owner(refresh=False):
         return cur
     login = (gh_get("user") or {}).get("login")
     if isinstance(login, str) and OWNER_RE.match(login):
-        trusted = _owner_file()[1] or login      # 처음 받은 토큰의 주인은 믿는다(서버에서 넣은 것)
+        trusted = _owner_file()[1] or login      # 처음 받은 토큰의 소유자는 믿는다(서버에서 넣은 것)
         try:
             with open(GH_OWNER_FILE, "w", encoding="ascii") as f:   # 같은 파일에 덮어쓴다
                 f.write(f"{login}\ntrusted {trusted}\n")
         except OSError:
             return cur
         if login.lower() != trusted.lower() and (cur or "").lower() != login.lower():
-            emit("gh_token_owner_changed", "critical", "GitHub 토큰 주인 바뀜",
-                 f"새 토큰의 주인은 {login}입니다. 이 계정의 저장소는 서명한 승인으로 소유자를 추가하기 전에는 "
+            emit("gh_token_owner_changed", "critical", "GitHub 토큰 소유자 바뀜",
+                 f"새 토큰의 소유자는 {login}입니다. 이 계정의 저장소는 서명한 승인으로 소유자를 추가하기 전에는 "
                  f"스택으로 넣을 수 없습니다.", owner=login)
         return login
     return cur
 
 
 def _owner_file():
-    """gh-owner 파일: (토큰 주인, 믿기로 한 주인). 예전 형식(한 줄)이면 그 주인을 믿는다."""
+    """gh-owner 파일: (토큰 소유자, 믿기로 한 소유자). 예전 형식(한 줄)이면 그 소유자를 믿는다."""
     try:
         with open(GH_OWNER_FILE, encoding="ascii") as f:
             rows = f.read(512).split("\n")
@@ -106,11 +106,11 @@ def _owner_file():
 
 
 def trusted_gh_owner():
-    """토큰 주인 가운데 저장소 소유자로 믿는 이름. 토큰을 다른 계정의 것으로 바꾸면 믿지 않는다.
+    """토큰 소유자 중 저장소 소유자로 믿는 이름. 토큰을 다른 계정의 것으로 바꾸면 믿지 않는다.
 
-    원격으로 토큰을 바꾸는 데는 서명한 승인이 없다. 토큰 주인을 그대로 믿으면 토큰 교체가 서명 없는
-    소유자 추가가 된다. 새 주인을 믿으려면 서명한 승인으로 소유자를 추가하거나(owner_add), 서버에서
-    gh-owner 파일을 비운다(다음 수집이 그 토큰의 주인을 처음 것으로 믿는다). 지우면 안 된다: 수집 유닛은
+    원격으로 토큰을 바꾸는 데는 서명한 승인이 없다. 토큰 소유자를 그대로 믿으면 토큰 교체가 서명 없는
+    소유자 추가가 된다. 새 소유자를 믿으려면 서명한 승인으로 소유자를 추가하거나(owner_add), 서버에서
+    gh-owner 파일을 비운다(다음 수집이 그 토큰의 소유자를 처음 것으로 믿는다). 지우면 안 된다: 수집 유닛은
     /etc/signet 에서 이미 있는 이 파일에만 쓸 수 있어 다시 만들지 못한다.
     """
     login, trusted = _owner_file()
@@ -182,8 +182,8 @@ def can_approve(st, account, role):
 def web_opts():
     """projects.toml 의 [ops] web, web_admin. 반환: (웹 화면을 켰는가, 웹에서 관리를 받는가).
 
-    root 부품이 창구가 본 설정을 다시 볼 때 쓴다. 파일이 없으면 기본값, 읽지 못하면 둘 다 꺼진 것으로 본다
-    (꺼 둔 관리가 오타 하나로 도로 켜지지 않게).
+    root 프로세스가 API 서버가 본 설정을 다시 볼 때 쓴다. 파일이 없으면 기본값, 읽지 못하면 둘 다 꺼진 것으로 본다
+    (꺼 둔 관리가 오타 하나로 다시 켜지지 않게).
     """
     try:
         with open(f"{ETC}/projects.toml", "rb") as f:
@@ -248,7 +248,7 @@ def added_owners():
 
 
 def owners(cfg):
-    """원격으로 추가할 수 있는 저장소의 소유자: 믿는 gh-token 주인과 [remote_stacks] owners, 서명해 더한 소유자.
+    """원격으로 추가할 수 있는 저장소의 소유자: 믿는 gh-token 소유자와 [remote_stacks] owners, 서명해 더한 소유자.
     설정에 적힌 표기 그대로."""
     out = []
     me = trusted_gh_owner()
@@ -258,6 +258,23 @@ def owners(cfg):
         if isinstance(o, str) and OWNER_RE.match(o) and o.lower() not in [x.lower() for x in out]:
             out.append(o)
     return out
+
+
+def app_allow_path(name):
+    """앱에서 추가한 스택의 허용 목록. 서버에서 root 가 `signet allow` 로 적는다."""
+    return f"{STACKS_D}/{name}.allow"
+
+
+def app_allow(name, st):
+    """앱에서 추가한 스택에 서버가 허용한 것. 없으면 None. 다른 저장소에 허용한 것이 같은 이름의 새 스택에 쓰이지 않게 저장소를 맞춰 본다."""
+    try:
+        with open(app_allow_path(name), "rb") as f:
+            d = tomllib.load(f)
+    except FileNotFoundError:
+        return None
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"stacks.d/{name}.allow: {e}") from None
+    return d.get("allow") if str(d.get("repo")).lower() == str(st.get("repo")).lower() else None
 
 
 def load_config(include_removed=False):
@@ -279,9 +296,9 @@ def load_config(include_removed=False):
                 except tomllib.TOMLDecodeError as e:
                     raise ValueError(f"stacks.d/{fn}: {e}") from None
             unknown = sorted(k for k, v in st.items() if isinstance(v, dict) and k != "allow")
-            if unknown:                  # [stacks.x] 머리글을 그대로 옮겨 적은 경우 등
+            if unknown:                  # [stacks.x] 헤더를 그대로 옮겨 적은 경우 등
                 raise ValueError(f"stacks.d/{fn}: 표 [{unknown[0]}] 를 둘 수 없다 "
-                                 f"(이 파일에는 스택의 항목을 머리글 없이 적고, 표는 [allow] 뿐이다)")
+                                 f"(이 파일에는 스택의 항목을 헤더 없이 적고, 표는 [allow] 뿐이다)")
             cfg["stacks"][name] = st
     for fn in names:                     # 원격으로 추가한 스택. projects.toml 의 것을 덮지 않는다
         if fn.endswith(".json") and not fn.startswith("."):
@@ -302,6 +319,9 @@ def load_config(include_removed=False):
                     rv = (cfg.get("remote_stacks") or {}).get(k)
                     if rv is not None:
                         st[k] = rv
+                al = app_allow(fn[:-5], st)
+                if al is not None:
+                    st["allow"] = al
                 cfg["stacks"][fn[:-5]] = st
     for name in list(cfg["stacks"]):
         if os.path.exists(f"{STACKS_D}/{name}.removed"):
@@ -347,7 +367,7 @@ def load_config(include_removed=False):
         al = st.get("allow")
         if al is not None:
             # TOML 에서는 [stacks.x.allow] 아래에 적은 줄이 전부 allow 의 것이 된다. 스택의 다른 항목(mode,
-            # ci_workflow …)을 그 아래에 적으면 말없이 빠지므로, 모르는 이름이 있으면 여기서 멈춘다.
+            # ci_workflow …)을 그 아래에 적으면 아무 알림 없이 빠지므로, 모르는 이름이 있으면 여기서 멈춘다.
             extra = sorted(set(al) - ALLOW_KEYS) if isinstance(al, dict) else ["?"]
             if extra:
                 raise ValueError(f"스택 {name}: [stacks.{name}.allow] 에 둘 수 없는 항목 {', '.join(extra)} "
@@ -425,13 +445,13 @@ def write_json(path, obj, mode=0o640):
             f.write("\n")
         os.chmod(tmp, mode)
         os.replace(tmp, path)
-    except BaseException:           # 디스크가 찼을 때 되풀이할 때마다 조각이 하나씩 쌓이지 않게
+    except BaseException:           # 디스크가 찼을 때 반복할 때마다 조각이 하나씩 쌓이지 않게
         discard(tmp)
         raise
 
 
 def clear_stale_git(repo, older=1800):
-    """도중에 죽은 git 이 저장소에 남긴 잠금과 받다 만 묶음을 치운다. 두면 다음 git 이 끝없이 실패하거나 디스크가 찬다.
+    """도중에 죽은 git 이 저장소에 남긴 잠금과 받다 만 묶음을 정리한다. 두면 다음 git 이 끝없이 실패하거나 디스크가 찬다.
 
     older 초보다 오래된 것만 지운다. git 의 시간 한도(watch·verify)보다 길어서 지금 도는 것은 건드리지 않는다.
     """
@@ -456,7 +476,7 @@ def clear_stale_git(repo, older=1800):
 def note_failure(path, name, err, names):
     """스택마다 마지막 실패를 적어 둔다: {이름: {"error", "since"(처음 실패한 때), "at"(마지막 실패)}}. err 가 없으면 지운다.
 
-    감시와 검증 부품은 사건을 낼 형편이 아니다(감시는 권한이 없고, 한 번의 끊김은 흔하다). 수집 부품이 이것을 보고
+    감시와 검증 프로세스는 이벤트를 낼 형편이 아니다(감시는 권한이 없고, 한 번의 끊김은 흔하다). 수집 프로세스가 이것을 보고
     계속되는 실패만 알린다. names: 지금 설정에 있는 스택(없는 것은 지운다)
     """
     old = read_json(path, {})
@@ -475,7 +495,7 @@ def note_failure(path, name, err, names):
 
 
 def discard(path):
-    """처리한 요청이나 표시를 치운다. 폴더여도 지운다: 남으면 systemd 의 .path 유닛이 부품을 끝없이 다시 깨운다."""
+    """처리한 요청이나 표시를 정리한다. 폴더여도 지운다: 남으면 systemd 의 .path 유닛이 프로세스를 끝없이 다시 깨운다."""
     try:
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path, ignore_errors=True)
@@ -527,7 +547,7 @@ class Lock:
 
 EVENTS = f"{STATE}/events.jsonl"
 EVENTS_KEEP = 2000
-EVENTS_CRITICAL_KEEP = 200      # 잘라 낸 부분에서 더 남기는 긴급 사건 수
+EVENTS_CRITICAL_KEEP = 200      # 잘라 낸 부분에서 더 남기는 긴급 이벤트 수
 
 
 GH_TOKEN_FILE = f"{ETC}/gh-token"   # fine-grained PAT, Actions 읽기 전용 (root 600)
@@ -536,7 +556,7 @@ GH_TOKEN_FILE = f"{ETC}/gh-token"   # fine-grained PAT, Actions 읽기 전용 (r
 def gh_get(path):
     """GitHub API 를 읽기 전용 토큰으로 조회한다. 실패하면 None.
 
-    토큰이 거부되면(만료·폐기) 그 사실을 적어 두고 사건으로 알린다(gh_note).
+    토큰이 거부되면(만료·폐기) 그 사실을 적어 두고 이벤트로 알린다(gh_note).
     네트워크 오류나 권한 밖의 요청(403·404)은 토큰 탓인지 알 수 없으므로 적지 않는다.
     """
     import urllib.error
@@ -579,12 +599,12 @@ def gh_health_path():
 
 
 def gh_note(state):
-    """토큰의 상태(ok | rejected | invalid)를 적는다. 달라졌을 때만 쓰고, 그때만 사건을 낸다."""
+    """토큰의 상태(ok | rejected | invalid)를 적는다. 달라졌을 때만 쓰고, 그때만 이벤트를 낸다."""
     path = gh_health_path()
     try:
         if (read_json(path) or {}).get("token") == state:
             return
-        with Lock("gh"):                  # 여러 부품이 같은 때에 알아채도 사건은 한 번만
+        with Lock("gh"):                  # 여러 프로세스가 같은 때에 알아채도 이벤트는 한 번만
             was = (read_json(path) or {}).get("token")
             if was == state:
                 return
@@ -619,7 +639,7 @@ def gh_audit(repo, force=False, call=None, private=True):
     fine-grained 토큰은 권한을 알려 주는 API 가 없어서, 저장소 하나에 빈 쓰기 요청을 보내 거절되는지 본다.
     공개 저장소에서는 Issues 를 보지 않는다: 권한을 주지 않은 토큰도 자기 공개 저장소의 빈 이슈 요청에는
     403 이 아니라 422 를 받아서(확인함) 권한이 있는 것처럼 보인다. 그래서 되도록 비공개 저장소로 본다.
-    결과가 달라졌을 때만 사건을 낸다. call 은 시험에서 바꿔 끼운다: (method, path) → (상태 코드, 헤더 dict)
+    결과가 달라졌을 때만 이벤트를 낸다. call 은 테스트에서 바꿔 끼운다: (method, path) → (상태 코드, 헤더 dict)
     """
     import urllib.error
     import urllib.request
@@ -721,13 +741,13 @@ def actor(by):
 
 
 def event_no(v):
-    """사건 번호("000123")를 정수로. 번호 꼴이 아니면 None.
+    """이벤트 번호("000123")를 정수로. 번호 형식이 아니면 None.
     번호는 숫자로 비교한다. 문자열로 비교하면 999999 다음(7자리)부터 순서가 거꾸로 된다."""
     return int(v) if isinstance(v, str) and 0 < len(v) <= 15 and v.isascii() and v.isdigit() else None
 
 
 def emit(etype, severity, title, detail="", **extra):
-    """사건 한 줄을 기록한다. 번호는 1씩 늘어나는 6자리."""
+    """이벤트 한 줄을 기록한다. 번호는 1씩 늘어나는 6자리."""
     with Lock("events"):
         last = 0
         lines = []
@@ -743,7 +763,7 @@ def emit(etype, severity, title, detail="", **extra):
         ev.update({k: v for k, v in extra.items() if v is not None})
         lines.append(json.dumps(ev, ensure_ascii=False) + "\n")
         if len(lines) > EVENTS_KEEP:
-            # 잘려 나가는 것 가운데 긴급 사건은 조금 더 남긴다. 사건을 쏟아 내 키 등록 같은 경보를 알림이
+            # 잘려 나가는 것 중 긴급 이벤트는 조금 더 남긴다. 이벤트를 쏟아 내 키 등록 같은 경보를 알림이
             # 나가기 전에 밀어내지 못하게 하려는 것이다(번호 순서는 그대로).
             old = [ln for ln in lines[:-EVENTS_KEEP] if '"severity": "critical"' in ln][-EVENTS_CRITICAL_KEEP:]
             lines = old + lines[-EVENTS_KEEP:]
@@ -757,7 +777,7 @@ def emit(etype, severity, title, detail="", **extra):
 
 
 def is_address(v):
-    """사건의 ip 값이 실제 주소인가. 서버에서 한 일은 "local" 로 적는데, 이것은 주소가 아니다."""
+    """이벤트의 ip 값이 실제 주소인가. 서버에서 한 일은 "local" 로 적는데, 이것은 주소가 아니다."""
     if not isinstance(v, str):          # 숫자도 주소로 읽힌다(5 → 0.0.0.5). 글자로 적은 것만 본다
         return False
     try:

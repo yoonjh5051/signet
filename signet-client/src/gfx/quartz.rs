@@ -69,7 +69,7 @@ pub struct Gfx {
     icons: HashMap<(char, u32, [u8; 4]), Option<Retained<NSImage>>>,
 }
 
-/// 줄 높이. Windows 의 Segoe UI·맑은 고딕과 같은 비율로 두어 여러 줄 글의 높이가 두 쪽에서 비슷하게 나온다.
+/// 줄 높이. Windows 의 Segoe UI·맑은 고딕과 같은 비율로 두어 여러 줄 텍스트의 높이가 두 쪽에서 비슷하게 나온다.
 const LINE: f32 = 1.33;
 
 impl Gfx {
@@ -240,7 +240,7 @@ impl<'a> Canvas<'a> {
         s.split('\n').map(|row| width_of(&self.line(row, f)).ceil() as f32).fold(0.0, f32::max)
     }
 
-    /// 너비에 맞춰 줄을 나눈다. 낱말이 한 줄보다 길면 글자에서 자른다.
+    /// 너비에 맞춰 줄을 나눈다. 단어가 한 줄보다 길면 글자에서 자른다.
     fn wrap(&mut self, s: &str, f: Font, w: f32) -> Vec<Option<CFRetained<CTLine>>> {
         let mut out = Vec::new();
         for row in s.split('\n') {

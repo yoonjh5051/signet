@@ -36,7 +36,7 @@ impl App {
                 WinKind::Prompt => dialogs::prompt(&mut ui, self),
                 WinKind::Alert => dialogs::alert(&mut ui, self),
             }
-            // macOS 는 창에 단추가 달려 있다.
+            // macOS 는 창에 버튼이 달려 있다.
             if k == WinKind::Main && cfg!(windows) {
                 views::caption_buttons(&mut ui, zoomed);
             }
@@ -61,7 +61,7 @@ impl App {
         }
     }
 
-    /// 이 자리를 잡고 끌면 창이 움직이는가 (제목 표시줄 노릇을 하는 자리). 단추 같은 것이 있는 자리는 부르는 쪽에서 먼저 걸러 낸다.
+    /// 이 자리를 잡고 끌면 창이 움직이는가 (제목 표시줄 역할을 하는 자리). 버튼 같은 것이 있는 자리는 부르는 쪽에서 먼저 걸러 낸다.
     pub fn is_caption(&self, k: WinKind, p: (f32, f32)) -> bool {
         match k {
             WinKind::Main => {

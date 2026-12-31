@@ -29,7 +29,7 @@ use signet::util::{from_wide, wide, wipe_wide};
 use crate::app::{take_msg, Action, App, Deferred, EditId, WinKind};
 use crate::gfx::{Gfx, Hit, Rect, ScrollArea, Surface, Theme};
 
-/// 창의 이름표. 화면과 앱의 코드는 이 이름으로만 쓴다.
+/// 창의 식별자. 화면과 앱의 코드는 이 이름으로만 쓴다.
 pub type Handle = HWND;
 
 const WM_APP_MSG: u32 = WM_APP + 1;
@@ -401,7 +401,7 @@ unsafe fn handle(hwnd: HWND, kind: WinKind, msg: u32, wp: WPARAM, lp: LPARAM) ->
                     }
                 }
                 let p = (pt.x as f32 / s, pt.y as f32 / s);
-                // 단추 같은 것이 없는 제목 자리면 잡고 끌 수 있다 (두 번 누르면 최대화, 오른쪽 단추는 창 메뉴).
+                // 버튼 같은 것이 없는 제목 자리면 잡고 끌 수 있다 (두 번 누르면 최대화, 오른쪽 버튼은 창 메뉴).
                 let caption = with_app(|app| {
                     let over_control = win_mut(app, kind).is_some_and(|w| w.hit_at(p).is_some());
                     !over_control && app.is_caption(kind, p)
@@ -767,7 +767,7 @@ pub fn is_zoomed(h: HWND) -> bool {
     unsafe { IsZoomed(h).as_bool() }
 }
 
-/// 창 단추가 눌렸다. Windows 의 제목 표시줄 단추와 같은 명령을 창에 보낸다 (지금 처리 중인 메시지가 끝난 뒤에 실행된다).
+/// 창 버튼이 눌렸다. Windows 의 제목 표시줄 버튼과 같은 명령을 창에 보낸다 (지금 처리 중인 메시지가 끝난 뒤에 실행된다).
 pub fn window_command(h: HWND, a: &Action) {
     let cmd = match a {
         Action::WinMinimize => SC_MINIMIZE,
@@ -794,7 +794,7 @@ fn work_area() -> RECT {
     rc
 }
 
-/// 창의 바깥 크기를 구한다 (안쪽 크기 + 테두리).
+/// 창의 외부 크기를 구한다 (안쪽 크기 + 테두리).
 fn outer_size(h: HWND, cw: f32, ch: f32) -> (i32, i32) {
     unsafe {
         let s = GetDpiForWindow(h) as f32 / 96.0;
@@ -954,7 +954,7 @@ fn pick(owner: HWND, start: Option<&Path>) -> Option<String> {
     }
 }
 
-/// 글을 저장할 자리를 고르는 대화 상자. 있는 파일을 고르면 덮어쓸지 Windows 가 묻는다.
+/// 텍스트를 저장할 자리를 고르는 대화 상자. 있는 파일을 고르면 덮어쓸지 Windows 가 묻는다.
 fn pick_save(owner: HWND, name: &str) -> Option<String> {
     unsafe {
         let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;

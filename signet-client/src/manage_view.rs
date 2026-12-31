@@ -35,7 +35,7 @@ fn checkbox(ui: &mut Ui, x: f32, y: f32, on: bool) {
     }
 }
 
-/// 오른쪽 끝에 맞춰 단추들을 놓는다. `(이름, 종류, 동작, 켜짐)`.
+/// 오른쪽 끝에 맞춰 버튼들을 놓는다. `(이름, 종류, 동작, 켜짐)`.
 fn buttons_right(ui: &mut Ui, right: f32, y: f32, items: &[(&str, Btn, Action, bool)]) {
     let mut x = right;
     for (label, kind, action, enabled) in items.iter().rev() {
@@ -115,7 +115,7 @@ pub fn page(ui: &mut Ui, app: &App, r: Rect) {
 
 const LOGIN_W: f32 = 400.0;
 
-/// 가운데에 놓는 로그인 카드: 표식, 제목, 서버 주소, 입력 칸, 오류, 단추, 안내.
+/// 가운데에 놓는 로그인 카드: 표식, 제목, 서버 주소, 입력 칸, 오류, 버튼, 안내.
 fn login(ui: &mut Ui, app: &App, x: f32, y: f32, w: f32, view_h: f32) -> f32 {
     let t = ui.t;
     let mg = &app.manage;
@@ -195,7 +195,7 @@ fn me_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     let name = me.account.as_deref().unwrap_or("?");
     let role = me.role.as_deref().unwrap_or("");
 
-    // 내 정보: 머리글자, 이름, 역할, 보이는 저장소, OTP.
+    // 내 정보: 이니셜, 이름, 역할, 보이는 저장소, OTP.
     let card = Rect::new(x, y, w, 92.0);
     card_bg(ui, card, t.border);
     let (acx, acy) = (x + 22.0 + 24.0, y + 46.0);
@@ -307,7 +307,7 @@ fn otp_card(ui: &mut Ui, app: &App, r: Rect) {
         ui.fill_round(Rect::new(ix, fy, iw, bh), 8.0, bg);
         ui.icon(Rect::new(ix + 10.0, fy + 10.0, 22.0, 20.0), glyph::COMPLETED, 13.0, fg);
         ui.text_wrap(ix + 38.0, fy + 11.0, iw - 48.0, text, font(12.5), t.text);
-        // 아래쪽: 다른 카드의 단추 자리에 맞춰 둔다.
+        // 아래쪽: 다른 카드의 버튼 자리에 맞춰 둔다.
         let lh = ui.wrap_height(OTP_LOST, font(12.0), iw);
         ui.text_wrap(ix, r.bottom() - 22.0 - lh, iw, OTP_LOST, font(12.0), t.text3);
     } else {
@@ -656,7 +656,7 @@ fn account_panel(ui: &mut Ui, app: &App, a: &AccountInfo, px: f32, y: f32, pw: f
     // 보이는 저장소
     label(ui, ry, "보이는 저장소");
     if admin {
-        note(ui, cx, ry, cw, "관리자는 늘 모든 저장소를 봅니다");
+        note(ui, cx, ry, cw, "관리자는 항상 모든 저장소를 봅니다");
         ry += PANEL_ROW;
     } else {
         let all = mg.acct_repos.is_none();
@@ -812,7 +812,7 @@ fn github_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
         set_card(ui, x, y, w, owners.len());
         for o in owners {
             let mine = added.iter().any(|a| a.eq_ignore_ascii_case(o));
-            let row = set_row(ui, x, y, w, 110.0, o, if mine { "관리 화면에서 추가함" } else { "토큰 주인 또는 서버 설정에 적힌 소유자 (여기서 지울 수 없음)" });
+            let row = set_row(ui, x, y, w, 110.0, o, if mine { "관리 화면에서 추가함" } else { "토큰 소유자 또는 서버 설정에 적힌 소유자 (여기서 지울 수 없음)" });
             if mine {
                 let bw = ui.measure("삭제", font(13.0).semibold()) + 28.0;
                 ui.button(Rect::new(row.right() - 18.0 - bw, y + 15.0, bw, 32.0), "삭제", Btn::Secondary, go(Op::OwnerRemove(o.clone())), !busy);
@@ -848,7 +848,7 @@ fn server_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
     };
     let blocker = app.approve_blocker().err();
     y = section_title(ui, x, y, w, "보안");
-    // "서명 키 등록 시 관리자 승인"은 서버 0.13 부터 늘 켜져 있고 끌 수 없어 보이지 않는다.
+    // "서명 키 등록 시 관리자 승인"은 서버 0.13 부터 항상 켜져 있고 끌 수 없어 보이지 않는다.
     set_card(ui, x, y, w, 1);
     let (key, on) = ("require_otp", s.require_otp);
     let desc = if on { "켜짐. OTP 없는 계정은 로그인할 수 없습니다" } else { "꺼짐. 비밀번호만으로도 로그인됩니다" };
@@ -860,7 +860,7 @@ fn server_tab(ui: &mut Ui, app: &App, x: f32, mut y: f32, w: f32) -> f32 {
         Some(why) => format!("끄는 것(느슨하게 바꾸는 것)은 이 PC의 키로 승인해야 합니다. {why}"),
         None => "끄는 것(느슨하게 바꾸는 것)은 이 PC의 키로 승인합니다. 켜는 것은 승인 없이 됩니다.".to_string(),
     };
-    let note = format!("{note} 새 서명 키는 늘 이미 허용된 키의 승인으로 들어갑니다.");
+    let note = format!("{note} 새 서명 키는 항상 이미 허용된 키의 승인으로 들어갑니다.");
     y += ui.text_wrap(x + 2.0, y, w - 4.0, &note, font(12.0), ui.t.text3);
     let _ = mg.busy();
     y + 26.0

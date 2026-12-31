@@ -1,4 +1,4 @@
-"""검증: 감시가 넘긴 묶음을 root 소유 보관소로 옮기고, 끝 커밋을 판정한다.
+"""검증: 감시가 넘긴 묶음을 root 소유 보관소로 옮기고, 마지막 커밋을 판정한다.
 
 root 로 돈다. 넘겨받은 파일은 신뢰하지 않는다 — 이름·커밋 번호는 설정과
 git 이 직접 알려 준 값만 쓰고, 넘겨받은 json 의 내용은 믿지 않는다.
@@ -81,19 +81,19 @@ def _plain_signature(repo, sha, st):
     allowed = st.get("signers") if isinstance(st, dict) else None
     if sig["status"] == "valid" and allowed is not None and sig["principal"] not in allowed:
         sig["status"] = "untrusted"
-        sig["note"] = "이 스택에 허락되지 않은 서명자"
+        sig["note"] = "이 스택에 허용되지 않은 서명자"
     return sig
 
 
 def stack_signature(repo, sha, st, base=None, memo=None, strict=False):
     """스택에서 이 커밋을 받을 수 있는가. 배포·검증·사전 확인·되돌리기가 모두 이것을 쓴다.
 
-    서명은 유효하지만 그 스택에 허락된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 까닭을 적는다.
+    서명은 유효하지만 그 스택에 허용된 서명자가 아니면 status 를 untrusted 로 내리고 note 에 이유를 적는다.
     principal 과 fingerprint 는 그대로 둔다(누가 서명했는지는 보여야 한다).
 
     accept_merges 를 끄지 않은 스택이면(기본 켜짐), 서명으로 받지 못한 커밋이 GitHub 병합 커밋인지 본다(merge_signature).
     base: 지금 배포본(없으면 None). memo: 한 실행 안에서 판정을 기억해 둘 dict(strict 가 다른 판정과 섞어 쓰지 않는다).
-    strict: 되돌리기. 병합이 합친 두 커밋 가운데 지금은 받지 않는 키로 서명한 것이 있으면 받지 않는다(merge_signature).
+    strict: 되돌리기. 병합이 합친 두 커밋 중 지금은 받지 않는 키로 서명한 것이 있으면 받지 않는다(merge_signature).
     """
     memo = {} if memo is None else memo
     sig = _signed(repo, sha, st, memo)
@@ -157,13 +157,13 @@ def merge_signature(repo, sha, st, base, memo, depth=0, strict=False):
     """GitHub 병합 커밋을 서버가 다시 계산해 받을 수 있는지 본다(명세 9절 v0.14, 서버 README "GitHub에서 병합하기").
 
     반환: 병합 커밋이 아니면 None. 받으면 {"status": "valid", ..., "via": "merge", "merge": {"base", "head"}},
-    받지 못하면 {"status": "untrusted", "note": 까닭}.
+    받지 못하면 {"status": "untrusted", "note": 이유}.
     받는 조건: 부모가 정확히 둘이고, 둘 다 믿을 수 있는 커밋(허용 키의 서명, 이미 배포된 내용,
     이 규칙으로 받을 수 있는 병합)이며, 적어도 하나는 서명으로 믿게 된 것이고,
     git merge-tree 로 다시 계산한 병합의 트리가 그 커밋의 트리와 같다.
 
     strict(되돌리기): SSH 로 서명했지만 지금은 받지 않는 키의 부모는 "이미 배포된 내용"으로 받아 주지 않는다.
-    되돌릴 배포본은 지금 배포본의 조상이라, 그러지 않으면 폐기한 키로 서명한 쪽이 늘 그 조건으로 통과한다.
+    되돌릴 배포본은 지금 배포본의 조상이라, 그러지 않으면 폐기한 키로 서명한 쪽이 항상 그 조건으로 통과한다.
     서명이 없거나 GitHub 가 서명한 부모(이어진 병합)는 그대로 받는다.
     """
     k = ("merge", sha)
@@ -183,7 +183,7 @@ def merge_signature(repo, sha, st, base, memo, depth=0, strict=False):
     if len(parents) > 2:
         return no("부모가 셋 이상인 병합")
     # 서명 없는 병합은 GitHub 에 쓸 수 있는 누구나 얼마든지 쌓을 수 있다. 수와 시간을 함께 제한하지 않으면
-    # 한 저장소가 검증 부품을 붙잡아 다른 스택까지 멈춘다.
+    # 한 저장소가 검증 프로세스를 차지해 다른 스택까지 멈춘다.
     n, until = memo.get("budget") or (0, time.monotonic() + MERGE_SECONDS)
     memo["budget"] = (n + 1, until)
     if n >= MERGE_COUNT:
@@ -287,11 +287,11 @@ def process(name, st, cfg):
     rc, out, _ = git(repo_dir, "rev-parse", "--verify", f"{ref}^{{commit}}")
     tip = out.strip()
     if rc != 0 or not c.SHA_RE.match(tip):
-        return "끝 커밋을 읽지 못함"
+        return "마지막 커밋을 읽지 못함"
 
     _, info, _ = git(repo_dir, "log", "-1", "--format=%s%x00%an%x00%cI", tip)
     subject, author, committed = (info.strip().split("\x00") + ["", "", ""])[:3]
-    # 병합 받기(accept_merges)에서 "이미 배포된 내용"의 기준. 배포 부품이 남긴 배포본이다.
+    # 병합 받기(accept_merges)에서 "이미 배포된 내용"의 기준. 배포 프로세스가 남긴 배포본이다.
     base = (c.read_json(f"{c.STATE}/deploy/{name}.json", {}) or {}).get("deployed_commit")
     sig = stack_signature(repo_dir, tip, st, base if isinstance(base, str) and c.SHA_RE.match(base) else None)
 
@@ -308,14 +308,14 @@ def process(name, st, cfg):
         "ci": c.ci_state(st, tip), "processed_at": c.now(),
     }
     os.makedirs(f"{c.STATE}/stacks", mode=0o750, exist_ok=True)
-    with c.Lock("stacks"):                  # 수집 부품이 옛 커밋의 CI 결과로 덮어쓰지 않게(collect.stacks)
+    with c.Lock("stacks"):                  # 수집 프로세스가 옛 커밋의 CI 결과로 덮어쓰지 않게(collect.stacks)
         c.write_json(f"{c.STATE}/stacks/{name}.json", state)
 
     short = f"{tip[:7]} {subject[:80]}"
     tail = " (관찰 모드)" if mode == "observe" else ""
     if ff is False:
         c.emit("non_fast_forward", "critical", f"{name} 강제 푸시 감지",
-               f"끝 커밋이 {prev_tip[:7]}에서 이어지지 않습니다. 지금 끝 커밋: {short}{tail}", stack=name, commit=tip)
+               f"마지막 커밋이 {prev_tip[:7]}에서 이어지지 않습니다. 지금 마지막 커밋: {short}{tail}", stack=name, commit=tip)
     if sig["status"] == "valid" and sig.get("via") == "merge":
         # GitHub 쓰기 권한만 있으면 서명된 어느 커밋이든 합칠 수 있으므로, 직접 서명해 올린 커밋보다 한 단계 높여 알린다.
         head = (sig.get("merge") or {}).get("head") or ""
@@ -345,9 +345,9 @@ def running_path():
 
 
 def drop_unfinished(stacks):
-    """앞 실행이 어느 스택을 보다가 죽었으면(시간 초과, 재부팅) 그 스택이 넘겨받은 것을 치운다.
+    """앞 실행이 어느 스택을 보다가 죽었으면(시간 초과, 재부팅) 그 스택이 넘겨받은 것을 정리한다.
 
-    표시를 그대로 두면 이 부품이 다시 깨어나 같은 것부터 보다가 또 죽고, 뒤의 스택은 끝내 확인되지 않는다.
+    표시를 그대로 두면 이 프로세스가 다시 깨어나 같은 것부터 보다가 또 죽고, 뒤의 스택은 끝내 확인되지 않는다.
     감시가 1분 안에 다시 넘기므로 그 스택을 잃지는 않는다.
     """
     name = (c.read_json(running_path(), {}) or {}).get("stack")
@@ -385,11 +385,11 @@ def main():
             if err:
                 rc_all = 1
                 print(f"[{name}] {err}", file=sys.stderr)
-            # 성공·실패와 무관하게 넘겨받은 것은 치운다(같은 것으로 계속 깨어나지 않게)
+            # 성공·실패와 무관하게 넘겨받은 것은 정리한다(같은 것으로 계속 깨어나지 않게)
             c.discard(marker)
             c.discard(f"{c.PENDING}/{name}.bundle")
             c.discard(running_path())
-        # 감시가 받는 사이에 제외한 스택의 표시. 두면 이 부품이 끝없이 다시 깨어나 다른 스택까지 막는다
+        # 감시가 받는 사이에 제외한 스택의 표시. 두면 이 프로세스가 끝없이 다시 깨어나 다른 스택까지 막는다
         for fn in os.listdir(c.PENDING) if os.path.isdir(c.PENDING) else []:
             if fn.endswith(".json") and fn[:-5] not in cfg["stacks"]:
                 c.discard(f"{c.PENDING}/{fn}")

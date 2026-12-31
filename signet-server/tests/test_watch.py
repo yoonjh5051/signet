@@ -1,4 +1,4 @@
-"""감시 시험(실제 git 으로)과 조회 토큰 명령(token.sh) 시험."""
+"""감시 테스트(실제 git 으로)과 조회 토큰 명령(token.sh) 테스트."""
 import contextlib
 import hashlib
 import io
@@ -50,7 +50,7 @@ class WatchTest(unittest.TestCase):
         return rc, err.getvalue()
 
     def taken(self):
-        """넘긴 것을 검증 부품이 받아 간 것처럼 치운다. 반환: {스택: 넘긴 끝 커밋}"""
+        """넘긴 것을 검증 프로세스가 받아 간 것처럼 정리한다. 반환: {스택: 넘긴 마지막 커밋}"""
         out = {}
         for fn in sorted(os.listdir(c.PENDING)):
             if fn.endswith(".json"):
@@ -81,7 +81,7 @@ class WatchTest(unittest.TestCase):
         self.assertIn("강제로 끝남", self.watch()[1])
 
     def test_killed_run_leaves_nothing_in_the_way(self):
-        """도중에 죽은 git 이 남긴 잠금과 조각은 오래되면 치운다. 두면 그 스택은 다시 받지 못한다."""
+        """도중에 죽은 git 이 남긴 잠금과 조각은 오래되면 정리한다. 두면 그 스택은 다시 받지 못한다."""
         self.assertEqual(self.watch(), (0, ""))
         self.taken()
         mirror = next(p for p, _, files in os.walk(c.MIRROR) if "HEAD" in files)
@@ -220,7 +220,7 @@ class WatchTest(unittest.TestCase):
 
 
     def test_failures_are_noted(self):
-        """실패를 스택마다 적어 둔다(수집 부품이 읽어 알린다). 이어지는 동안 처음 시각을 지키고, 풀리면 지운다."""
+        """실패를 스택마다 적어 둔다(수집 프로세스가 읽어 알린다). 이어지는 동안 처음 시각을 지키고, 풀리면 지운다."""
         def noted():
             return c.read_json(c.watch_failures(), {})
         self.git("branch", "-D", "dev")
@@ -234,7 +234,7 @@ class WatchTest(unittest.TestCase):
         self.git("branch", "dev")
         self.watch()
         self.assertEqual(noted(), {})
-        # 넘긴 커밋을 검증 부품이 가져가지 않는다
+        # 넘긴 커밋을 검증 프로세스가 가져가지 않는다
         self.watch()
         self.assertEqual(noted(), {})
         old = os.stat(f"{c.PENDING}/dev.json").st_mtime - watch.STUCK - 60

@@ -1,4 +1,4 @@
-"""수집: 서버 상태를 모아 status.json 을 만들고, 달라진 것을 사건으로 남긴다. root, 1분마다."""
+"""수집: 서버 상태를 모아 status.json 을 만들고, 달라진 것을 이벤트로 남긴다. root, 1분마다."""
 import calendar
 import glob
 import json
@@ -18,7 +18,7 @@ KST = timezone(timedelta(hours=9))
 
 
 def ask(cmd, timeout):
-    """바깥 명령의 (종료 코드, 출력). 제때 답하지 않으면 실패로 친다. 하나가 멈췄다고 수집 전체가 죽으면 안 된다."""
+    """외부 명령의 (종료 코드, 출력). 제때 답하지 않으면 실패로 친다. 하나가 멈췄다고 수집 전체가 죽으면 안 된다."""
     try:
         rc, out, _ = c.run(cmd, env={"PATH": c.GIT_ENV["PATH"]}, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -200,7 +200,7 @@ def approval(name, st, dep, tip, sig=None):
     """승인을 받는 스택이면 {"required", "scope", "state", "commit", "since", "by", "approvers"}, 아니면 None.
 
     scope: "all"(approval = "required") 또는 "merges"(GitHub 병합으로 받은 배포만).
-    required: 지금 끝 커밋(판정 sig)을 올리려면 승인이 필요한가. "merges" 스택에서 직접 서명한 커밋이면 false 다.
+    required: 지금 마지막 커밋(판정 sig)을 올리려면 승인이 필요한가. "merges" 스택에서 직접 서명한 커밋이면 false 다.
     """
     if not c.approval_on(st):
         return None
@@ -217,9 +217,9 @@ def approval(name, st, dep, tip, sig=None):
 
 
 def history_blocked(name, dep, tip):
-    """끝 커밋이 배포본에서 이어지지 않아 거부된 상태면 {"commit", "deployed"(, "accepted_by")}, 아니면 None.
+    """마지막 커밋이 배포본에서 이어지지 않아 거부된 상태면 {"commit", "deployed"(, "accepted_by")}, 아니면 None.
 
-    앱은 이 값이 있을 때만 "이력 이어 받기" 단추를 보인다. 서명한 승인을 이미 받았으면 accepted_by 가 붙는다.
+    앱은 이 값이 있을 때만 "이력 이어 받기" 버튼을 보인다. 서명한 승인을 이미 받았으면 accepted_by 가 붙는다.
     """
     deployed = dep.get("deployed_commit")
     if not (tip and dep.get("attempt") == tip and dep.get("result") == "rejected" and dep.get("failed_step") == "이력"
@@ -241,7 +241,7 @@ def receive_errors():
     """새 커밋을 받지 못하고 있는 스택. {이름: {"since", "reason"}}. 이름이 "*" 면 모든 스택(감시가 설정을 읽지 못함)
 
     감시가 저장소를 조회하지 못하거나 검증이 넘겨받은 커밋을 꺼내지 못하면 화면에는 마지막 상태가 그대로 남아
-    "최신"처럼 보인다. 그 부품들이 적어 둔 실패(common.note_failure)를 읽어, 이어지고 있는 것만 돌려준다.
+    "최신"처럼 보인다. 그 프로세스들이 적어 둔 실패(common.note_failure)를 읽어, 이어지고 있는 것만 돌려준다.
     """
     def read(path):
         try:                            # 감시의 파일은 권한 없는 계정이 쓴다: 링크·FIFO 를 따라가지 않는다
@@ -260,7 +260,7 @@ def receive_errors():
     # 막 켠 서버에서는 꺼져 있던 동안이 오래된 것처럼 보이므로 그만큼 기다린다. 표시가 없으면(막 올린 서버) 보지 않는다.
     last = read(c.watch_done()).get("at")
     if secs(last) is not None and now - secs(last) > WATCH_SILENT and time.clock_gettime(time.CLOCK_BOOTTIME) > WATCH_SILENT:
-        out["*"] = {"since": last, "reason": "감시 부품이 끝까지 돌지 못하고 있음. 서버에서 journalctl -u signet-watch 를 확인하세요"}
+        out["*"] = {"since": last, "reason": "감시 프로세스가 끝까지 돌지 못하고 있음. 서버에서 journalctl -u signet-watch 를 확인하세요"}
     # 검증의 실패는 감시가 다시 넘길 때(1분마다) 새로 적힌다. 오래된 것은 지나간 일이다(브랜치를 앞의 커밋으로 되돌린 경우)
     for path, live in ((c.watch_failures(), None), (c.verify_failures(), 1800)):
         for name, e in read(path).items():
@@ -282,14 +282,14 @@ def stacks(cfg, prev):
         tip = s.get("tip")
         # CI 가 아직 도는 중이면 다시 물어본다
         if tip and (s.get("ci") or {}).get("state") in ("pending", "unknown"):
-            ci = c.ci_state(st, tip)                  # GitHub 에 묻는 동안 검증 부품이 새 커밋을 적을 수 있다
+            ci = c.ci_state(st, tip)                  # GitHub 에 묻는 동안 검증 프로세스가 새 커밋을 적을 수 있다
             with c.Lock("stacks"):
                 s = c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}
                 if s.get("tip") == tip:
                     s["ci"] = ci
                     c.write_json(f"{c.STATE}/stacks/{name}.json", s)
             tip = s.get("tip")
-        # 배포 부품(enforce)이 남긴 기록이 있으면 그것이 기준이다
+        # 배포 프로세스(enforce)가 남긴 기록이 있으면 그것이 기준이다
         dep = c.read_json(f"{c.STATE}/deploy/{name}.json", {}) or {}
         mode = c.stack_mode(cfg, st)
         deployed = dep.get("deployed_commit") if mode == "enforce" else None
@@ -332,7 +332,7 @@ def stacks(cfg, prev):
             "host": st.get("host"),                 # 저장소가 GitHub 밖에 있으면 그 호스트, 아니면 null
             "managed": bool(st.get("managed")),
             "group": st.get("group"),               # 표시용 묶음 이름
-            "signers": st.get("signers"),           # 이 스택에 허락된 서명자. 제한이 없으면 null
+            "signers": st.get("signers"),           # 이 스택에 허용된 서명자. 제한이 없으면 null
             # 서버 설정에 적은 주소(표시용). signet 은 이 주소를 열지도 확인하지도 않는다
             "url": st["url"] if isinstance(st.get("url"), str) and URL_RE.match(st["url"]) else None,
             "hosts": [],
@@ -353,9 +353,9 @@ def stacks(cfg, prev):
             "github_tip_seen_at": s.get("processed_at"),
             "signature": s.get("signature"), "ci": s.get("ci"),
             "in_sync": in_sync,
-            # 이력이 바뀌어 거부된 끝 커밋(서명한 승인으로 이어 받을 수 있다). 그런 상태가 아니면 키를 넣지 않는다
+            # 이력이 바뀌어 거부된 마지막 커밋(서명한 승인으로 이어 받을 수 있다). 그런 상태가 아니면 키를 넣지 않는다
             **({"history_blocked": hb} if hb else {}),
-            # 새 커밋을 받지 못하고 있으면 {"since", "reason"}. 그동안 끝 커밋과 상태는 마지막으로 받은 때의 것이다
+            # 새 커밋을 받지 못하고 있으면 {"since", "reason"}. 그동안 마지막 커밋과 상태는 마지막으로 받은 때의 것이다
             **({"watch_error": we} if we else {}),
             "state": ("deploying" if dep.get("running") else
                       "paused" if c.paused(name) and mode == "enforce" else
@@ -370,7 +370,7 @@ def stacks(cfg, prev):
 
 
 def gh_probe():
-    """토큰이 아직 통하는지 몇 시간에 한 번 물어본다. 만료를 다음 push 전에 알리려는 것이다."""
+    """토큰이 아직 유효한지 몇 시간에 한 번 물어본다. 만료를 다음 push 전에 알리려는 것이다."""
     if not os.path.exists(c.GH_TOKEN_FILE):
         return
     _, fresh = c.cache_get("gh_probe", 6 * 3600)
@@ -380,14 +380,14 @@ def gh_probe():
 
 
 def notify_note():
-    """알림 부품이 남긴 결과를 보고, 상태가 바뀌었을 때만 사건을 낸다(그 부품은 사건을 쓸 권한이 없다)."""
+    """알림 프로세스가 남긴 결과를 보고, 상태가 바뀌었을 때만 이벤트를 낸다(그 프로세스는 이벤트를 쓸 권한이 없다)."""
     try:                     # signet-notify 가 쓰는 파일: 링크·FIFO 를 따라가지 않는다
         h = json.loads(c.read_untrusted(f"{c.VAR}/notify/health.json", 65536))
     except (OSError, ValueError):
         h = None
     if not isinstance(h, dict) or not isinstance(h.get("ok"), bool):
         return None
-    # signet-notify 가 쓴 값이다. 모양을 맞추고 길이를 자른다(그 부품이 뚫려도 사건과 상태에 아무 글이나 넣지 못하게)
+    # signet-notify 가 쓴 값이다. 모양을 맞추고 길이를 자른다(그 프로세스가 뚫려도 이벤트와 상태에 아무 글이나 넣지 못하게)
     ts = lambda v: v if isinstance(v, str) and c.TS_RE.match(v) else None      # noqa: E731
     err = h.get("error")
     h = {"ok": h["ok"], "error": "".join(ch for ch in err if ch.isprintable())[:160] if isinstance(err, str) else None,
@@ -406,7 +406,7 @@ def notify_note():
 
 
 def container_changes(now, prev, names):
-    """건강하지 않은 컨테이너가 달라졌으면 사건을 낸다. now: containers() 의 결과. prev: 지난 status.json 의 것.
+    """건강하지 않은 컨테이너가 달라졌으면 이벤트를 낸다. now: containers() 의 결과. prev: 지난 status.json 의 것.
 
     docker 가 한 번 답하지 못했으면(None) 아무것도 판단하지 않고, 마지막으로 본 목록과 다음에 견준다.
     비어 있다고 보면 모두 "정상화"됐다고 알리고 다음 분에 다시 "비정상"이라고 알리게 된다.
@@ -428,7 +428,7 @@ def container_changes(now, prev, names):
 
 
 def charge(u):
-    """UPS 사건에 적는 배터리 잔량. 장치가 알려 주지 않으면 모른다고 적는다."""
+    """UPS 이벤트에 적는 배터리 잔량. 장치가 알려 주지 않으면 모른다고 적는다."""
     return f"배터리 잔량은 {u['charge_pct']}%입니다." if u.get("charge_pct") is not None else "배터리 잔량은 알 수 없습니다."
 
 
@@ -452,8 +452,8 @@ def main():
         "remote_stacks": {
             "enabled": bool((cfg.get("remote_stacks") or {}).get("deploy_root")),
             "owner": c.gh_owner(refresh=True),      # 추가할 수 있는 저장소의 소유자
-            "owners": c.owners(cfg),                # 토큰 주인과 [remote_stacks] owners 전체
-            "owners_added": c.added_owners(),       # 그 가운데 웹 화면에서 더한 것(거기서 지울 수 있다)
+            "owners": c.owners(cfg),                # 토큰 소유자와 [remote_stacks] owners 전체
+            "owners_added": c.added_owners(),       # 그중 웹 화면에서 더한 것(거기서 지울 수 있다)
             "templates": ["compose"],
         },
         "stacks": stacks(cfg, prev),
@@ -472,7 +472,7 @@ def main():
     }
 
     if not first:
-        # ── 달라진 것만 사건으로 ──
+        # ── 달라진 것만 이벤트로 ──
         names = sorted((x.get("name") for x in st.get("stacks", []) if x.get("name")), key=len, reverse=True)
         container_changes(st["containers"], prev.get("containers"), names)
 
@@ -521,7 +521,7 @@ def main():
             c.cache_put("daily", today)
 
     sg = signers()
-    # 대기 중인 키는 등록 부품이 써 둔 것을 그대로 둔다(이 부품은 대기 목록을 읽지 않는다)
+    # 대기 중인 키는 등록 프로세스가 써 둔 것을 그대로 둔다(이 프로세스는 대기 목록을 읽지 않는다)
     sg["pending"] = (c.read_json(f"{c.STATE}/signers.json", {}) or {}).get("pending") or []
     c.write_json(f"{c.STATE}/signers.json", sg)
     c.write_json(f"{c.STATE}/status.json", st)

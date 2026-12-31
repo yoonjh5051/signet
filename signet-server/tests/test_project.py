@@ -1,4 +1,4 @@
-"""저장소의 signet.config.toml 시험: [deploy] 읽기, 배포 절차에 끼워 넣기."""
+"""저장소의 signet.config.toml 테스트: [deploy] 읽기, 배포 절차에 끼워 넣기."""
 import os
 import shutil
 import subprocess

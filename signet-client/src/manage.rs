@@ -2,9 +2,9 @@
 //!
 //! 웹 화면은 보기만 하고, 계정·서명 키·GitHub·서버 설정의 관리는 앱이 한다.
 //! - 관리 세션(`POST /session`)은 이 화면에 있는 동안 메모리에만 둔다. 다른 화면으로 옮기면 끝낸다.
-//! - 쓰기는 전부 `202` 로 접수되고 결과는 사건으로 온다. 관리 사건은 admin 에게만 보이므로,
-//!   누구나 하는 일(내 비밀번호, 내 OTP)은 접수로 끝내고, admin 의 일은 사건을 기다린다.
-//! - 믿는 범위를 넓히거나 무언가를 내주는 일(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기, 계정 만들기,
+//! - 쓰기는 전부 `202` 로 접수되고 결과는 이벤트로 온다. 관리 이벤트는 admin 에게만 보이므로,
+//!   누구나 하는 일(내 비밀번호, 내 OTP)은 접수로 끝내고, admin 의 일은 이벤트를 기다린다.
+//! - 믿는 범위를 넓히거나 무언가를 발급하는 일(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기, 계정 만들기,
 //!   admin 으로 올리기, 다른 admin·승인자의 재설정)은 이 PC 의 서명 키로 서명한 승인을 붙인다 (서버 0.13).
 //!   서명 창에 무엇을 승인하는지 보이고, 매번 키 암호를 묻는다.
 //! - 계정 만들기와 비밀번호 재설정은 비밀번호를 보내지 않고 앱이 계산한 scrypt 기록(`pw`)을 보낸다.
@@ -20,7 +20,7 @@ use crate::net::{self, ManageData, ManageGet, ManagePost};
 
 /// 서버의 역할 이름 (`accounts.ROLES`). 화면에는 `role_label` 로 적는다.
 pub const ROLES: [&str; 3] = ["viewer", "deployer", "admin"];
-/// 접수한 뒤 결과 사건을 기다리는 시간.
+/// 접수한 뒤 결과 이벤트를 기다리는 시간.
 const RESULT_WAIT_SECS: i64 = 60;
 /// 승인 서명의 기한. 서버는 10분 안을 받는다.
 pub(crate) const APPROVE_TTL_SECS: i64 = 300;
@@ -106,7 +106,7 @@ impl Op {
         }
     }
 
-    /// 성공하면 나는 사건. `None` 이면 접수로 끝낸다 (admin 이 아닌 계정에는 관리 사건이 오지 않는다).
+    /// 성공하면 나는 이벤트. `None` 이면 접수로 끝낸다 (admin 이 아닌 계정에는 관리 이벤트가 오지 않는다).
     fn done_kind(&self) -> Option<&'static str> {
         Some(match self {
             Op::Password | Op::OtpBegin | Op::OtpConfirm => return None,
@@ -122,7 +122,7 @@ impl Op {
         })
     }
 
-    /// 이 사건이 이 요청의 결과인가. `me` 는 요청한 계정이다. 다른 관리자의 일이 끝난 것은 `None`.
+    /// 이 이벤트가 이 요청의 결과인가. `me` 는 요청한 계정이다. 다른 관리자의 일이 끝난 것은 `None`.
     /// `Some(true)` 는 반영, `Some(false)` 는 거부.
     fn outcome(&self, e: &Event, me: Option<&str>) -> Option<bool> {
         let by_me = |e: &Event| me.is_none_or(|m| e.is_about("account", m));
@@ -132,7 +132,7 @@ impl Op {
         if Some(e.kind.as_str()) != self.done_kind() {
             return None;
         }
-        // 계정 사건의 account 는 대상 계정이고, 설정·토큰·소유자 사건의 account 는 바꾼 계정이다.
+        // 계정 이벤트의 account 는 대상 계정이고, 설정·토큰·소유자 이벤트의 account 는 바꾼 계정이다.
         let mine = match self {
             Op::Account { name, .. } => e.is_about("account", name),
             Op::SignerApprove { fp, .. } | Op::SignerReject { fp, .. } => e.is_about("fingerprint", fp),
@@ -312,13 +312,13 @@ pub struct Manage {
     pub me: Option<ManageMe>,
     pub accounts: Option<AccountList>,
     pub settings: Option<ManageSettings>,
-    /// 자료마다 읽지 못한 까닭. 그 자료를 다시 읽으면 지운다.
+    /// 데이터마다 읽지 못한 이유. 그 데이터를 다시 읽으면 지운다.
     pub load_errors: Vec<(ManageGet, String)>,
     /// OTP 켜기의 첫 단계 응답 (QR 과 비밀값).
     pub otp_setup: Option<OtpBegin>,
     /// 서버로 가는 중인 요청.
     pub sending: Option<Op>,
-    /// 접수됐고 결과 사건을 기다리는 요청과 보낸 때.
+    /// 접수됐고 결과 이벤트를 기다리는 요청과 보낸 때.
     pub waiting: Option<(Op, i64)>,
     pub notice: Option<(NoticeKind, String)>,
     /// 보내기 전에 확인을 묻는 요청.
@@ -349,7 +349,7 @@ impl Manage {
         Some(self.left.remove(i))
     }
 
-    /// 이 사건이 앞 로그인의 요청 하나의 결과면 꺼낸다.
+    /// 이 이벤트가 앞 로그인의 요청 하나의 결과면 꺼낸다.
     fn left_outcome(&mut self, e: &Event) -> Option<(Op, bool)> {
         let (i, ok) = self.left.iter().enumerate().find_map(|(i, l)| Some((i, l.op.outcome(e, l.me.as_deref())?)))?;
         Some((self.left.remove(i).op, ok))
@@ -394,7 +394,7 @@ impl Manage {
         names
     }
 
-    /// 자료 하나를 읽은 결과를 적는다. 다른 자료의 오류는 그대로 둔다.
+    /// 데이터 하나를 읽은 결과를 적는다. 다른 데이터의 오류는 그대로 둔다.
     fn set_load(&mut self, what: ManageGet, error: Option<String>) {
         self.load_errors.retain(|(w, _)| *w != what);
         self.load_errors.extend(error.map(|e| (what, e)));
@@ -446,7 +446,7 @@ impl App {
         self.invalidate(WinKind::Main);
     }
 
-    /// 관리 화면으로 들어왔다. 로그인돼 있으면 자료를 새로 읽는다.
+    /// 관리 화면으로 들어왔다. 로그인돼 있으면 데이터를 새로 읽는다.
     pub fn manage_enter(&mut self) {
         if self.manage.logged_in() {
             self.manage_reload();
@@ -648,7 +648,7 @@ impl App {
         self.invalidate(m);
     }
 
-    /// 입력 칸과 고른 값으로 요청의 본문을 만든다. 모자란 것이 있으면 사람이 읽을 까닭.
+    /// 입력 칸과 고른 값으로 요청의 본문을 만든다. 부족한 것이 있으면 사람이 읽을 수 있는 이유.
     fn manage_body(&self, op: &Op) -> Result<Value, String> {
         let m = WinKind::Main;
         let text = |id| self.edit_text(m, id);
@@ -802,7 +802,7 @@ impl App {
         if let Err(why) = self.approve_blocker() {
             return self.mg_notice(NoticeKind::Error, why);
         }
-        // 이름과 지문은 서버가 준 값이다. 꼴이 틀리면 화면의 글자로 사람을 속이려는 것일 수 있으니 서명하지 않는다.
+        // 이름과 지문은 서버가 준 값이다. 형식이 틀리면 화면의 글자로 사람을 속이려는 것일 수 있으니 서명하지 않는다.
         if let Op::SignerApprove { fp, name, .. } = &op {
             if !crate::dialogs::valid_fp(fp) || !signet::settings::valid_device_name(name) {
                 return self.mg_notice(NoticeKind::Error, "서버가 준 키의 이름이나 지문이 올바르지 않아 승인하지 않았습니다");
@@ -851,7 +851,7 @@ impl App {
             || status.stacks.iter().any(|st| st.approval.as_ref().and_then(|a| a.approvers.as_ref()).is_some_and(|v| v.iter().any(|x| x == name)))
     }
 
-    /// 서명한 승인을 낼 수 없는 까닭. 이 PC 의 키가 서버에서 허용돼 있어야 한다.
+    /// 서명한 승인을 낼 수 없는 이유. 이 PC 의 키가 서버에서 허용돼 있어야 한다.
     pub fn approve_blocker(&self) -> Result<(), String> {
         let id = self.manage.me.as_ref().and_then(|m| m.server_id.as_deref()).unwrap_or("");
         self.approve_key_blocker(id)
@@ -967,7 +967,7 @@ impl App {
         self.invalidate(m);
     }
 
-    /// 로그인을 끝낸 뒤에 온 답. 받아들인 요청은 결과 사건을 이어 기다리고, 나머지는 바로 알린다.
+    /// 로그인을 끝낸 뒤에 온 답. 받아들인 요청은 결과 이벤트를 이어 기다리고, 나머지는 바로 알린다.
     fn on_late_posted(&mut self, login: u64, op: Op, result: ManagePost) {
         let Some(left) = self.manage.take_left(login, &op) else { return };
         let label = op.label();
@@ -1009,9 +1009,9 @@ impl App {
         }
     }
 
-    /// 사건이 왔다. 기다리던 요청의 결과를 가려내고, 관리 자료가 바뀌었으면 새로 읽는다.
+    /// 이벤트가 왔다. 기다리던 요청의 결과를 가려내고, 관리 데이터가 바뀌었으면 새로 읽는다.
     pub fn manage_on_events(&mut self, events: &[Event]) {
-        // 앞 로그인의 요청이 먼저다. 사건 하나는 요청 하나의 결과로만 센다.
+        // 앞 로그인의 요청이 먼저다. 이벤트 하나는 요청 하나의 결과로만 센다.
         let mut rest = Vec::new();
         for e in events {
             match self.manage.left_outcome(e) {
@@ -1081,10 +1081,10 @@ impl App {
         Alert { title: e.title.clone(), detail: e.detail.clone(), nav: Some(View::Manage), tab: Some(Tab::Signers) }
     }
 
-    /// GitHub 토큰의 주인이 바뀌었다는 알림 (`gh_token_owner_changed`). 새 주인은 서명해 소유자로 더해야 믿는다.
+    /// GitHub 토큰의 소유자가 바뀌었다는 알림 (`gh_token_owner_changed`). 새 소유자는 서명해 소유자로 더해야 믿는다.
     /// 누르면 관리 화면의 GitHub(저장소 소유자)로 간다.
     pub fn owner_changed_alert(e: &Event) -> Alert {
-        let owner = e.extra_str("owner").unwrap_or("새 주인");
+        let owner = e.extra_str("owner").unwrap_or("새 소유자");
         let detail = format!("{} {owner}의 저장소를 쓰려면 관리 화면의 GitHub에서 서명해 소유자로 더하세요.", e.detail);
         Alert { title: e.title.clone(), detail: detail.trim().to_string(), nav: Some(View::Manage), tab: Some(Tab::Github) }
     }
@@ -1131,7 +1131,7 @@ mod tests {
         Op::Account { op, name: name.into(), role: role.map(String::from) }
     }
 
-    /// 기다리는 동안 온 다른 관리자의 사건을 내 요청의 결과로 보지 않는다.
+    /// 기다리는 동안 온 다른 관리자의 이벤트를 내 요청의 결과로 보지 않는다.
     #[test]
     fn outcome_is_for_this_request() {
         let ev = |kind: &str, extra: Value| -> Event {
@@ -1192,7 +1192,7 @@ mod tests {
         assert!(job.too_late(1270) && job.too_late(1300));
     }
 
-    /// 자료 하나를 읽었다고 다른 자료의 오류까지 지우지 않고, 읽힌 자료의 오류는 남기지 않는다.
+    /// 데이터 하나를 읽었다고 다른 데이터의 오류까지 지우지 않고, 읽힌 데이터의 오류는 남기지 않는다.
     #[test]
     fn load_errors_are_kept_per_item() {
         let mut m = Manage::default();

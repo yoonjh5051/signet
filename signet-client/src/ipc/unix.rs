@@ -1,4 +1,4 @@
-//! macOS: 유닉스 소켓. 자료 폴더(700)에 두고, 양쪽 모두 상대가 같은 사용자인지 확인한다.
+//! macOS: 유닉스 소켓. 데이터 폴더(700)에 두고, 양쪽 모두 상대가 같은 사용자인지 확인한다.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -20,8 +20,8 @@ fn socket_path() -> PathBuf {
     if p.as_os_str().as_bytes().len() <= MAX_PATH {
         return p;
     }
-    // 자료 폴더를 따로 준 실행(시험용)에서 경로가 너무 길면 사용자 임시 폴더(700)에 둔다.
-    // 늘 여기에 두지 않는 것은, 오래 쓰지 않은 임시 파일을 macOS 가 치우기 때문이다.
+    // 데이터 폴더를 따로 준 실행(테스트용)에서 경로가 너무 길면 사용자 임시 폴더(700)에 둔다.
+    // 항상 여기에 두지 않는 것은, 오래 쓰지 않은 임시 파일을 macOS 가 정리하기 때문이다.
     user_temp_dir().join(format!("signet-{}.sock", super::profile_tag(&paths::data_dir().to_string_lossy())))
 }
 
@@ -73,7 +73,7 @@ pub(super) fn listen(server: Server) -> io::Result<()> {
             match listener.accept() {
                 Ok((s, _)) if same_user(&s) => server.spawn(move || s, |_| {}),
                 Ok(_) => {}
-                // 열 수 있는 파일이 모자랄 때 등. 바로 다시 하면 헛돈다.
+                // 열 수 있는 파일이 모자랄 때 등. 바로 다시 하면 쓸데없이 반복한다.
                 Err(_) => std::thread::sleep(Duration::from_millis(200)),
             }
         }

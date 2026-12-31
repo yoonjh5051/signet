@@ -1,4 +1,4 @@
-"""GitHub 토큰 시험: 거부된 토큰을 알아채고, 달라졌을 때 한 번만 알리는지."""
+"""GitHub 토큰 테스트: 거부된 토큰을 알아채고, 달라졌을 때 한 번만 알리는지."""
 import io
 import json
 import os
@@ -51,7 +51,7 @@ class GithubTokenTest(unittest.TestCase):
     def test_rejected_then_recovered(self):
         self.answer(200)
         self.assertEqual(c.gh_get("user"), {"login": "octocat"})
-        self.assertEqual((self.events(), c.gh_status()["token"]), ([], "ok"))    # 처음부터 통하면 조용하다
+        self.assertEqual((self.events(), c.gh_status()["token"]), ([], "ok"))    # 처음부터 유효하면 조용하다
         self.answer(401)
         self.assertIsNone(c.gh_get("user"))
         self.assertIsNone(c.gh_get("user"))                                   # 같은 상태로는 다시 알리지 않는다
@@ -122,7 +122,7 @@ class LookupTest(unittest.TestCase):
         self.assertEqual(len(self.asked), 1)                            # 형식이 틀리면 묻지 않는다
 
     def test_org_repos_are_listed(self):
-        """허락한 소유자가 조직 하나뿐이어도 그 조직의 저장소를 받아 온다."""
+        """허용한 소유자가 조직 하나뿐이어도 그 조직의 저장소를 받아 온다."""
         from signet import repos
 
         def reply(path):
@@ -194,7 +194,7 @@ class TokenAuditTest(unittest.TestCase):
         self.assertEqual(self.events(), [])
 
 class TokenOwnerTest(unittest.TestCase):
-    """토큰을 다른 계정의 것으로 바꾸면 그 주인을 저장소 소유자로 믿지 않는다(토큰 교체에는 서명이 없다)."""
+    """토큰을 다른 계정의 것으로 바꾸면 그 소유자를 저장소 소유자로 믿지 않는다(토큰 교체에는 서명이 없다)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -218,24 +218,24 @@ class TokenOwnerTest(unittest.TestCase):
 
     def test_owner_change_is_not_trusted(self):
         self.new_token()
-        self.assertEqual(c.gh_owner(refresh=True), "octocat")              # 처음 받은 토큰의 주인은 믿는다
+        self.assertEqual(c.gh_owner(refresh=True), "octocat")              # 처음 받은 토큰의 소유자는 믿는다
         self.assertEqual(c.owners({}), ["octocat"])
-        self.new_token()                                                   # 같은 주인의 새 토큰(만료 갱신)
+        self.new_token()                                                   # 같은 소유자의 새 토큰(만료 갱신)
         self.assertEqual((c.gh_owner(refresh=True), c.owners({})), ("octocat", ["octocat"]))
         self.assertEqual(self.kinds(), [])
         self.login = "mallory"
         self.new_token()
         self.assertEqual(c.gh_owner(refresh=True), "mallory")
-        self.assertEqual(c.owners({}), [])                                 # 새 주인은 믿지 않는다
+        self.assertEqual(c.owners({}), [])                                 # 새 소유자는 믿지 않는다
         self.assertEqual(c.owners({"remote_stacks": {"owners": ["mallory"]}}), ["mallory"])    # 서버 설정에 적으면 된다
         self.assertEqual(self.kinds(), ["gh_token_owner_changed"])
-        self.new_token()                                                   # 같은 새 주인으로 다시: 알림은 한 번
+        self.new_token()                                                   # 같은 새 소유자로 다시: 알림은 한 번
         c.gh_owner(refresh=True)
         self.assertEqual(self.kinds(), ["gh_token_owner_changed"])
-        self.login = "octocat"                                             # 원래 주인으로 돌아오면 다시 믿는다
+        self.login = "octocat"                                             # 원래 소유자로 돌아오면 다시 믿는다
         self.new_token()
         self.assertEqual((c.gh_owner(refresh=True), c.owners({})), ("octocat", ["octocat"]))
-        os.unlink(c.GH_OWNER_FILE)                                         # 서버에서 지우면 다음 주인을 처음 것으로 믿는다
+        os.unlink(c.GH_OWNER_FILE)                                         # 서버에서 지우면 다음 소유자를 처음 것으로 믿는다
         self.login = "mallory"
         self.new_token()
         self.assertEqual((c.gh_owner(refresh=True), c.owners({})), ("mallory", ["mallory"]))

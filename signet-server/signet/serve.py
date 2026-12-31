@@ -1,9 +1,9 @@
-"""창구: 기록 파일을 읽어 응답한다. signet-ops 계정으로 상주.
+"""API 서버: 기록 파일을 읽어 응답한다. signet-ops 계정으로 상주.
 
 계정이 없으면(/etc/signet/accounts.json) 조회만 받는다. 서버에 무언가를 시키는 길이 없다.
 
 계정이 있으면 앱의 등록·로그인 요청(POST)도 받는다. 아이디·비밀번호·OTP 를 확인한 뒤
-요청을 파일로 내려놓을 뿐이고, 무엇을 허락할지는 root 부품(enroll)이 다시 판단한다.
+요청을 파일로 내려놓을 뿐이고, 무엇을 허용할지는 root 프로세스(enroll)가 다시 판단한다.
 이 프로세스는 허용 키 목록에도 설정에도 쓰지 못한다.
 """
 import base64
@@ -34,11 +34,11 @@ _waiting = threading.BoundedSemaphore(MAX_STREAMS)
 
 
 SESSION_TTL = 600
-LIMITS = dict(c.LIMITS)          # main 에서 [limits] 로 덮는다. 바꾸면 창구를 다시 시작해야 반영된다
+LIMITS = dict(c.LIMITS)          # main 에서 [limits] 로 덮는다. 바꾸면 API 서버를 다시 시작해야 반영된다
 FAIL_WINDOW, FAIL_IP, FAIL_ACCOUNT = 600, 5, 20
 BODY_MAX = 16384      # 요청 본문의 한도(저장소 64개를 고른 목록이 들어간다). enroll.REQUEST_MAX 는 이것보다 커야 한다
 FAIL_KEYS = 4096      # 틀린 시도를 세는 주소의 한도(넘으면 오래된 것부터 비운다)
-REFRESH_GAP = 60      # 저장소 목록 새로 받기를 root 부품에 부탁하는 최소 간격(초)
+REFRESH_GAP = 60      # 저장소 목록 새로 받기를 root 프로세스에 부탁하는 최소 간격(초)
 _last_refresh = [0.0]
 KEY_RE = re.compile(r"^(ssh-ed25519|sk-ssh-ed25519@openssh\.com) (AAAA[A-Za-z0-9+/]{40,700}={0,2})\Z")
 SIGNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}\Z")
@@ -55,12 +55,12 @@ DEV_DAYS = 30
 GH_TOKEN_RE = re.compile(r"^(?:ghp_|gho_|ghs_|github_pat_)[A-Za-z0-9_]{20,250}\Z")
 def require_otp():
     """서버 전체가 OTP 필수인가. 앱에서 고른 값이 있으면 그것, 없으면 [ops] web_require_otp(시작할 때 읽은 값).
-    root 부품(enroll.authorize)도 같은 함수(accounts.require_otp)로 본다."""
+    root 프로세스(enroll.authorize)도 같은 함수(accounts.require_otp)로 본다."""
     return accounts.require_otp(c.ETC, WEB["require_otp"])
 
 
 def otp_due(role):
-    """그 역할의 계정이 OTP 를 확인한 세션이어야 일할 수 있는가. admin 은 서버 설정과 상관없이 늘 그렇다."""
+    """그 역할의 계정이 OTP 를 확인한 세션이어야 일할 수 있는가. admin 은 서버 설정과 상관없이 항상 그렇다."""
     return accounts.otp_due(role, require_otp())
 
 
@@ -83,7 +83,7 @@ UI_HEADERS = (
 COOKIE = "__Secure-signet_web"
 COOKIE_RE = re.compile(r"(?:^|;\s*)" + re.escape(COOKIE) + r"=(sgw_[A-Za-z0-9_-]{20,100})(?:;|$)")
 _web = {}             # sha256(웹 세션) → (만료 시각, 계정, OTP 를 확인했는지, cred_stamp). 앱의 관리 세션과 다른 표다
-# 웹 세션 표를 적어 두는 파일. 창구를 다시 시작해도 브라우저가 로그아웃되지 않게 한다(main 이 정한다).
+# 웹 세션 표를 적어 두는 파일. API 서버를 다시 시작해도 브라우저가 로그아웃되지 않게 한다(main 이 정한다).
 # systemd 가 준 실행 폴더(/run/signet-ops, 이 계정만 읽는다) 안에 두므로 서버를 다시 켜면 사라지고,
 # `systemctl stop` 으로 멈춰도 사라진다. 세션 값이 아니라 그 sha256 만 적는다. None 이면 메모리에만 둔다.
 WEB_STORE = {"path": None}
@@ -117,7 +117,7 @@ def attempt(*keys):
 
 
 def forgive(at, *keys):
-    """맞은 시도를 도로 뺀다."""
+    """맞은 시도를 다시 뺀다."""
     with _lock:
         for k in keys:
             if at in _fails.get(k, []):
@@ -127,7 +127,7 @@ def forgive(at, *keys):
 
 
 def note_fail(keys, now):
-    """틀린 시도를 센다. _lock 을 잡은 채 부른다. 계정 칸은 있는 계정만 받으므로(login) 수가 정해져 있고 늘 센다.
+    """틀린 시도를 센다. _lock 을 잡은 채 부른다. 계정 칸은 있는 계정만 받으므로(login) 수가 정해져 있고 항상 센다.
 
     주소 칸이 가득 차면 마지막으로 틀린 지 가장 오래된 주소부터 비운다. 가득 찼다고 처음 보는 주소를
     모두 막으면, 주소를 많이 가진 쪽이 표를 채워 모든 사람의 로그인을 막을 수 있다. 비운 주소는
@@ -142,7 +142,7 @@ def note_fail(keys, now):
 
 
 def report(kind, account, ip, count):
-    """틀린 시도가 쌓였음을 root 부품에 알린다(사건으로 남는다). 같은 대상은 FAIL_WINDOW 에 한 번.
+    """틀린 시도가 쌓였음을 root 프로세스에 알린다(이벤트로 남는다). 같은 대상은 FAIL_WINDOW 에 한 번.
 
     OTP 실패는 REPORT_MAX 에 넣지 않는다. 비밀번호가 샜다는 뜻이라 가장 급한데, 없는 이름으로 실패를 잔뜩 내면
     한도가 차서 묻힌다. 있는 계정만 오므로 그 수는 계정 수를 넘지 않는다.
@@ -167,7 +167,7 @@ def cred_stamp(rec):
     """그 계정의 비밀번호와 OTP 를 가리키는 값. 로그인할 때 세션에 적어 두고 쓸 때마다 견준다.
 
     누가 어디서 바꾸든(앱, 서버 명령) 비밀번호나 OTP 가 바뀌면 그 전의 세션은 끝난다.
-    비밀번호를 바꾸는 까닭은 흔히 새어 나갔기 때문이라, 이미 들어와 있는 쪽도 내보내야 한다.
+    비밀번호를 바꾸는 이유는 흔히 새어 나갔기 때문이라, 이미 들어와 있는 쪽도 내보내야 한다.
     """
     rec = rec if isinstance(rec, dict) else {}
     pw, otp = (rec.get("pw") or {}).get("hash"), (rec.get("otp") or {}).get("secret")
@@ -203,7 +203,7 @@ def per_account():
 
 def reset_needs_signature(name, acc):
     """그 계정의 비밀번호·OTP 를 남이 바꾸려면 서명한 승인이 필요한가(admin, 또는 어느 스택의 승인자).
-    판단은 root 부품이 다시 한다. 여기서는 서명 없이 온 요청을 일찍 돌려보낸다."""
+    판단은 root 프로세스가 다시 한다. 여기서는 서명 없이 온 요청을 일찍 돌려보낸다."""
     if accounts.role_of(acc.get(name)) == "admin":
         return True
     for st in (read_json("status.json") or {}).get("stacks", []):
@@ -215,9 +215,9 @@ def reset_needs_signature(name, acc):
 
 def any_signer():
     """허용했거나 폐기했거나 승인을 기다리는 서명 키가 하나라도 있는가(그러면 첫 키가 아니다).
-    판단은 root 부품(enroll.apply 의 first)이 한다. 여기서는 앱에 미리 알려 주려고 본다.
+    판단은 root 프로세스(enroll.apply 의 first)이 한다. 여기서는 앱에 미리 알려 주려고 본다.
 
-    대기 중인 키는 root 만 읽는 pending_signers.json 대신 root 부품이 내보낸 state/signers.json 의
+    대기 중인 키는 root 만 읽는 pending_signers.json 대신 root 프로세스가 내보낸 state/signers.json 의
     pending 으로 본다. 그 파일을 읽지 못하거나 깨졌으면 첫 키가 아니라고 본다(승인 대기를 알리는 쪽이 안전하다).
     """
     sg = read_json("signers.json")
@@ -243,7 +243,7 @@ def key_owner(key):
 
 
 def key_revoked(key):
-    """폐기한 키인가. root 부품은 이런 키를 받지 않는다."""
+    """폐기한 키인가. root 프로세스는 이런 키를 받지 않는다."""
     try:
         with open(f"{c.ETC}/revoked_signers", encoding="utf-8") as f:
             return any(key in ln.split() for ln in f if not ln.startswith("#"))
@@ -280,7 +280,7 @@ def approval_of(b):
 
 
 def drop(obj):
-    """요청을 root 부품이 읽는 곳에 내려놓는다. 점으로 시작하는 이름에 다 쓴 뒤 옮긴다."""
+    """요청을 root 프로세스가 읽는 곳에 내려놓는다. 점으로 시작하는 이름에 다 쓴 뒤 옮긴다."""
     try:                # 파일을 만들기 전에 바꾼다. 적지 못할 글자(짝 없는 대리 문자)에 빈 파일을 남기지 않는다
         data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
     except UnicodeEncodeError as e:
@@ -297,18 +297,18 @@ def drop(obj):
         raise
 
 
-# 현재 비밀번호를 root 부품에 보이는 자리. systemd 가 준 실행 폴더(/run, 메모리에만 있다)다. main 이 정한다.
+# 현재 비밀번호를 root 프로세스에 보이는 자리. systemd 가 준 실행 폴더(/run, 메모리에만 있다)다. main 이 정한다.
 PROOF_DIR = {"path": None}
 
 
 def drop_proof(name):
-    """읽힐 일이 없어진 쪽지를 지운다."""
+    """읽힐 일이 없어진 임시 파일을 지운다."""
     if PROOF_DIR["path"] and name:
         c.discard(f"{PROOF_DIR['path']}/{name}")
 
 
 def sweep():
-    """기한이 지난 비밀번호를 치운다: 끝내지 않은 OTP 설정, 읽히지 않은 쪽지. 창구가 30초마다 부른다."""
+    """기한이 지난 비밀번호를 정리한다: 끝내지 않은 OTP 설정, 읽히지 않은 임시 파일. API 서버가 30초마다 부른다."""
     now = time.time()
     with _lock:
         for k in [k for k, v in _otp_setup.items() if v[0] <= now]:
@@ -324,7 +324,7 @@ def sweep():
                 os.unlink(f"{d}/{fn}")
         except OSError:
             pass
-    try:                # 쓰다가 죽어 남은 요청 파일. root 부품은 점으로 시작하는 이름을 읽지 않아서 그대로 쌓인다
+    try:                # 쓰다가 죽어 남은 요청 파일. root 프로세스는 점으로 시작하는 이름을 읽지 않아서 그대로 쌓인다
         names = os.listdir(ENROLL)
     except OSError:
         names = []
@@ -337,10 +337,10 @@ def sweep():
 
 
 def leave_proof(password):
-    """자기 비밀번호·OTP 를 바꾸는 요청에 붙일, 현재 비밀번호의 쪽지. 반환: 쪽지 이름.
+    """자기 비밀번호·OTP 를 바꾸는 요청에 붙일, 현재 비밀번호를 담은 임시 파일. 반환: 임시 파일 이름.
 
-    창구가 확인했다는 말만으로는 root 부품이 믿을 수 없다. 창구가 뚫리면 남의 계정을 "자기 것"이라며 바꿀 수 있다.
-    그래서 root 부품이 비밀번호를 직접 맞춰 본다. 원문이 디스크에 남지 않게 메모리의 폴더에 두고, 읽은 쪽이 지운다.
+    API 서버가 확인했다는 말만으로는 root 프로세스가 믿을 수 없다. API 서버가 뚫리면 남의 계정을 "자기 것"이라며 바꿀 수 있다.
+    그래서 root 프로세스가 비밀번호를 직접 맞춰 본다. 원문이 디스크에 남지 않게 메모리의 폴더에 두고, 읽은 쪽이 지운다.
     """
     d = PROOF_DIR["path"]
     if not d:
@@ -585,9 +585,9 @@ class H(BaseHTTPRequestHandler):
         return set() if rec is None else accounts.scope_of(rec)
 
     def token_wait(self):
-        """통하지 않는 조회 토큰이 승인을 기다리는 요청의 것인지, 거부된 요청의 것인지. 둘 다 아니면 None.
+        """유효하지 않는 조회 토큰이 승인을 기다리는 요청의 것인지, 거부된 요청의 것인지. 둘 다 아니면 None.
 
-        승인 전의 PC 는 조회를 못 하므로 사건으로는 거부를 알 수 없다. 그래서 401 의 error 로 알려 준다.
+        승인 전의 PC 는 조회를 못 하므로 이벤트로는 거부를 알 수 없다. 그래서 401 의 error 로 알려 준다.
         """
         h = self.headers.get("Authorization", "")
         if not h.startswith("Bearer sgt_"):
@@ -704,7 +704,7 @@ class H(BaseHTTPRequestHandler):
         # 계정 칸은 있는 계정에만 만든다. 없는 이름을 바꿔 가며 보내 표를 채우지 못하게(지킬 계정도 없다).
         keys = (rate_key(ip), f"acct:{name}") if name in acc else (rate_key(ip),)
         # 이미 등록한 기기(조회 토큰을 붙인 요청)는 계정 단위 제한에 걸리지 않는다. 남이 틀린 비밀번호를
-        # 계속 보내 계정을 잠가도 주인의 기기는 로그인된다. 주소 단위 제한은 그대로 받는다.
+        # 계속 보내 계정을 잠가도 소유자의 기기는 로그인된다. 주소 단위 제한은 그대로 받는다.
         # 앱은 로그인할 때 자기 조회 토큰을 Authorization: Bearer sgt_… 로 같이 보낸다.
         if (self.headers.get("Authorization", "").startswith("Bearer sgt_") and self.authed()
                 and self.token_account == name):          # 그 계정이 등록한 기기의 토큰일 때만
@@ -780,7 +780,7 @@ class H(BaseHTTPRequestHandler):
     def keep_session(self, rec, **new):
         """자기 비밀번호나 OTP 를 바꾸는 요청을 보낸 바로 이 세션은 바뀐 뒤에도 이어 쓰게 한다.
 
-        반영은 root 부품이 조금 뒤에 하므로, 지금 값과 바뀐 뒤의 값을 둘 다 받는다. 다른 세션은 끊긴다.
+        반영은 root 프로세스가 조금 뒤에 하므로, 지금 값과 바뀐 뒤의 값을 둘 다 받는다. 다른 세션은 끊긴다.
         """
         m = SESSION_RE.match(self.headers.get("Authorization", ""))
         k = hashlib.sha256(m.group(1).encode()).hexdigest() if m else None
@@ -935,7 +935,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "key_revoked"})
             owner = key_owner(m.group(2))
             if owner is not None:
-                if owner != text("name"):       # root 부품이 받지 않을 요청이다. 쓰지 못할 토큰을 내주지 않는다
+                if owner != text("name"):       # root 프로세스가 받지 않을 요청이다. 쓰지 못할 토큰을 주지 않는다
                     return self.send(400, {"error": "key_name", "name": owner})
                 if not (isinstance(ap, dict) and isinstance(ap.get("payload"), str) and isinstance(ap.get("signature"), str)
                         and 0 < len(ap["payload"]) <= 1000 and 0 < len(ap["signature"]) <= 4000):
@@ -948,7 +948,7 @@ class H(BaseHTTPRequestHandler):
             fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
             if owner is None and any(x.get("fingerprint") == fp and (x.get("principal"), x.get("account")) != (text("name"), got[0])
                                      for x in (read_json("signers.json") or {}).get("pending", []) if isinstance(x, dict)):
-                return self.send(400, {"error": "key_pending"})       # root 부품이 받지 않는다(기다리는 이름을 바꾸는 요청)
+                return self.send(400, {"error": "key_pending"})       # root 프로세스가 받지 않는다(기다리는 이름을 바꾸는 요청)
             token = "sgt_" + secrets.token_urlsafe(32)
             try:
                 drop({"principal": text("name"), "key_type": m.group(1), "key": m.group(2),
@@ -957,13 +957,13 @@ class H(BaseHTTPRequestHandler):
             except OSError:
                 return self.send(500, {"error": "unavailable"})
             res = {"status": "accepted", "principal": text("name"), "fingerprint": fp, "token": token}
-            # 새 키가 서버의 승인을 기다리게 될 요청이면 앱에 미리 알려 준다(판단은 root 부품이 한다).
-            # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 말없이 실패한 것처럼 보이지 않게 하려는 것이다.
+            # 새 키가 서버의 승인을 기다리게 될 요청이면 앱에 미리 알려 준다(판단은 root 프로세스가 한다).
+            # 승인 전에는 이 토큰으로 조회되지 않으므로, 앱이 아무 알림 없이 실패한 것처럼 보이지 않게 하려는 것이다.
             if owner is None:
                 first = not any_signer() and accounts.role_of(acc.get(got[0])) == "admin"    # 첫 키는 승인 없이 등록된다
                 if not first:                   # 그 밖의 새 키는 이미 허용된 키의 서명 승인을 기다린다
                     res["approval"] = "pending"
-                # 같은 이름의 기기가 이미 있다. 이 키가 허락되면 그 기기의 조회 토큰이 바뀐다(앱이 미리 알린다).
+                # 같은 이름의 기기가 이미 있다. 이 키가 허용되면 그 기기의 조회 토큰이 바뀐다(앱이 미리 알린다).
                 if any(d == text("name") for d, _ in tokens().values()):
                     res["replaces"] = True
             return self.send(202, res)
@@ -980,7 +980,7 @@ class H(BaseHTTPRequestHandler):
             with _lock:
                 for k in [k for k, v in _sessions.items() if v[0] <= now]:
                     del _sessions[k]
-                # 한 계정은 표의 일부만 쓴다. 같은 계정의 오래된 세션부터 비워, 한 계정이 로그인을 되풀이해
+                # 한 계정은 표의 일부만 쓴다. 같은 계정의 오래된 세션부터 비워, 한 계정이 로그인을 반복해
                 # 다른 사람의 세션을 밀어내지 못하게 한다.
                 mine = [k for k, v in _sessions.items() if v[1] == got[0]]
                 while mine and (len(mine) >= per_account() or len(_sessions) >= LIMITS["sessions"]):
@@ -1028,14 +1028,14 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "invalid_commit"})
             req["commit"] = text("commit")
         if action == "stack_remove":
-            # 제외하면서 무엇을 치울지: none(자동 배포만 멈춤)·containers(컨테이너를 내림)·all(배포 폴더까지 지움)
+            # 제외하면서 무엇을 정리할지: none(자동 배포만 멈춤)·containers(컨테이너를 내림)·all(배포 폴더까지 지움)
             cleanup = text("cleanup") or "none"
             if cleanup not in ("none", "containers", "all"):
                 return self.send(400, {"error": "bad_request"})
             req["cleanup"] = cleanup
         if action in ("history_accept", "stack_add", "stack_remove"):
-            # 이 PC 의 서명 키로 서명한 승인. 서명은 root 부품이 확인한다(창구는 만들어 낼 수 없다).
-            # 스택 추가와 제외도 받는다(0.16): 창구만 뚫어서는 서비스를 올리거나 내리지 못한다
+            # 이 PC 의 서명 키로 서명한 승인. 서명은 root 프로세스가 확인한다(API 서버는 만들어 낼 수 없다).
+            # 스택 추가와 제외도 받는다(0.16): API 서버만 뚫어서는 서비스를 올리거나 내리지 못한다
             ap = approval_of(b)
             if not ap:
                 return self.send(400, {"error": "signature_required"})
@@ -1053,11 +1053,11 @@ class H(BaseHTTPRequestHandler):
         return self.send(202, {"status": "accepted", "action": action, "name": text("name")})
 
     def manage(self, path, acc, b, who):
-        """앱의 관리 요청. 여기서는 세션·역할·형식만 보고 요청을 내려놓는다. 반영은 root 부품이 다시 검사한 뒤에 한다.
+        """앱의 관리 요청. 여기서는 세션·역할·형식만 보고 요청을 내려놓는다. 반영은 root 프로세스가 다시 검사한 뒤에 한다.
 
         비밀번호는 여기서 scrypt 로 계산한 값만 넘긴다(원문은 파일에 닿지 않는다).
         믿는 범위를 넓히는 요청(서명 키 승인, 저장소 소유자 추가, 보안 설정 끄기)은 허용된 서명 키로 서명한
-        승인(approval)이 붙어야 한다. 서명은 root 부품이 확인한다. 창구는 만들어 낼 수 없다.
+        승인(approval)이 붙어야 한다. 서명은 root 프로세스가 확인한다. API 서버는 만들어 낼 수 없다.
         """
         def approval():
             return approval_of(b)
@@ -1106,7 +1106,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "otp_invalid"})
             with _lock:
                 _otp_setup.pop(who[0], None)
-            # 그사이 비밀번호가 바뀌었으면(서버 명령, 다른 기기) root 부품이 거부한다. 202 를 주면 켜진 줄 안다
+            # 그사이 비밀번호가 바뀌었으면(서버 명령, 다른 기기) root 프로세스가 거부한다. 202 를 주면 켜진 줄 안다
             if not accounts.check_password(acc, who[0], hit[3]):
                 return self.send(400, {"error": "bad_request"})
             try:
@@ -1168,7 +1168,7 @@ class H(BaseHTTPRequestHandler):
         elif path == "/manage/settings":              # 사이트 설정: 키 등록 승인, OTP 필수
             if text("key") not in ("signer_approval", "require_otp") or not isinstance(b.get("value"), bool):
                 return self.send(400, {"error": "bad_request"})
-            if text("key") == "signer_approval":       # 새 키는 늘 서명 승인으로 넣는다(0.13). 끌 수 없다
+            if text("key") == "signer_approval":       # 새 키는 항상 서명 승인으로 넣는다(0.13). 끌 수 없다
                 return self.send(400 if b["value"] is False else 200,
                                  {"error": "fixed"} if b["value"] is False else {"status": "ok"})
             req.update(op="setting", key=text("key"), value=b["value"])
@@ -1331,7 +1331,7 @@ class H(BaseHTTPRequestHandler):
         since = q.get("since", "")
         wait = clamp(q.get("wait"), 0, MAX_WAIT, MAX_WAIT)
         limit = clamp(q.get("limit"), 1, 500, 100)
-        after = c.event_no(since)       # 사건 번호는 숫자로 비교한다
+        after = c.event_no(since)       # 이벤트 번호는 숫자로 비교한다
 
         seen, full = getattr(self, "seen", None), getattr(self, "full", True)
         role, me = getattr(self, "role", None), getattr(self, "me", None)
@@ -1340,10 +1340,10 @@ class H(BaseHTTPRequestHandler):
         def mine(lst):
             """역할이 받을 알림만 내보낸다(accounts.EVENT_ROLE). 범위를 정해 둔 계정에는 보이는 스택의 것만.
 
-            요청한 주소는 admin 에게만 간다(설명 글에 든 것도 뺀다). 배포 승인 대기는 승인할 수 있는 사람에게만 눈에 띄게 보낸다.
+            요청한 주소는 admin 에게만 간다(설명 텍스트에 든 것도 뺀다). 배포 승인 대기는 승인할 수 있는 사람에게만 눈에 띄게 보낸다.
             """
             if seen is not None:
-                # 방금 추가했거나 뺀 스택은 status.json 에 없다. 그 사건에는 저장소가 적혀 있다
+                # 방금 추가했거나 뺀 스택은 status.json 에 없다. 그 이벤트에는 저장소가 적혀 있다
                 lst = [e for e in lst if e.get("stack") in seen or accounts.event_self(e, me)
                        or isinstance(e.get("repo"), str) and e["repo"].lower() in repos]
             if full:
@@ -1377,7 +1377,7 @@ class H(BaseHTTPRequestHandler):
                 return mine(evs)[-limit:], cursor, True    # 번호가 아니거나 서버 기록이 초기화됨 → 처음부터 다시
             new = [e for e in evs if (c.event_no(e.get("id")) or 0) > after]
             # 걸러서 남은 것이 없으면 다음 묶음을 바로 본다. 볼 것이 뒤에 있는데 기다리게 하지 않는다.
-            # 끝까지 없어도 위치는 앞으로 간다(다음 조회가 같은 사건을 다시 읽지 않게)
+            # 끝까지 없어도 위치는 앞으로 간다(다음 조회가 같은 이벤트를 다시 읽지 않게)
             for i in range(0, len(new), limit):
                 got = mine(new[i:i + limit])
                 if got:
@@ -1438,7 +1438,7 @@ def main():
         print(f"projects.toml 을 읽지 못해 원격 관리를 끔: {e}", file=sys.stderr)
         listen = "127.0.0.1:3300"
         ADMIN["on"] = ROLLBACK["on"] = WEB["on"] = False
-        WEB["require_otp"] = True           # root 부품도 읽지 못하면 필수로 본다(accounts.require_otp)
+        WEB["require_otp"] = True           # root 프로세스도 읽지 못하면 필수로 본다(accounts.require_otp)
     host, _, port = listen.rpartition(":")
     host = os.environ.get("SIGNET_OPS_HOST", host)
     port = int(os.environ.get("SIGNET_OPS_PORT", port))

@@ -25,7 +25,7 @@ fn wrap_cols(line: &str, cols: f32) -> Vec<&str> {
     out
 }
 
-/// 배포 기록 하나의 로그. 서버가 준 글을 그대로 보여 주고, 단계가 바뀌는 줄(`── 이름`)만 눈에 띄게 한다.
+/// 배포 기록 하나의 로그. 서버가 준 텍스트를 그대로 보여 주고, 단계가 바뀌는 줄(`── 이름`)만 눈에 띄게 한다.
 pub(super) fn deploy_log_pane(ui: &mut Ui, app: &App, lv: &DeployLogView, r: Rect) {
     const LINE: f32 = 18.0;
     let t = ui.t;
@@ -60,7 +60,7 @@ pub(super) fn deploy_log_pane(ui: &mut Ui, app: &App, lv: &DeployLogView, r: Rec
     }
     y += 28.0;
 
-    // 머리는 그대로 두고 그 아래만 굴린다: 긴 로그의 끝에서도 단추를 바로 누를 수 있다.
+    // 머리는 그대로 두고 그 아래만 굴린다: 긴 로그의 끝에서도 버튼을 바로 누를 수 있다.
     let r = Rect::new(r.x, y, r.w, r.bottom() - y);
     let off = ui.scroll_begin(ScrollId::Detail, r);
     y += 4.0 - off;

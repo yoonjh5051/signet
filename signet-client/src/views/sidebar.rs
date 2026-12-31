@@ -65,7 +65,7 @@ pub(super) fn sidebar(ui: &mut Ui, app: &App, r: Rect) {
         y += 36.0;
     }
 
-    // 서버 연결: 온라인·오프라인 두 가지로만 적는다. 연결되지 않는 까닭과 오래된 정보는 개요의 경고에 나온다.
+    // 서버 연결: 온라인·오프라인 두 가지로만 적는다. 연결되지 않는 이유와 오래된 정보는 개요의 경고에 나온다.
     let by = r.h - 42.0;
     ui.hline(12.0, by, r.w - 24.0, t.border);
     let online = app.conn == Conn::Online;

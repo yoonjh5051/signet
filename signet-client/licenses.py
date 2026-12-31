@@ -3,9 +3,9 @@
     python licenses.py x86_64-pc-windows-msvc > THIRD-PARTY.txt
     python licenses.py aarch64-apple-darwin x86_64-apple-darwin > THIRD-PARTY.txt
 
-`cargo metadata` 가 알려 주는 패키지마다 라이선스 글을 붙인다. MIT 를 고를 수 있으면 MIT 로 받는다.
-라이선스 파일을 넣지 않은 패키지(objc2 등)는 MIT 표준 글에 만든 사람과 저장소를 적는다. MIT 도 아니고
-글도 없으면 멈춘다. 표준 라이브러리만 쓴다.
+`cargo metadata` 가 알려 주는 패키지마다 라이선스 전문을 붙인다. MIT 를 고를 수 있으면 MIT 로 받는다.
+라이선스 파일을 넣지 않은 패키지(objc2 등)는 MIT 표준 전문에 만든 사람과 저장소를 적는다. MIT 도 아니고
+텍스트도 없으면 멈춘다. 표준 라이브러리만 쓴다.
 """
 import json
 import os
@@ -52,7 +52,7 @@ def texts(p):
     if has_mit:
         who = ", ".join(re.sub(r"\s*<[^>]*>", "", a) for a in p["authors"]) or f"the {p['name']} authors"
         return [f"Copyright (c) {who}\n\n{MIT}"]
-    sys.exit(f"라이선스 글을 찾지 못함: {p['name']} {p['version']} ({p['license']})")
+    sys.exit(f"라이선스 전문을 찾지 못함: {p['name']} {p['version']} ({p['license']})")
 
 
 def main(targets):

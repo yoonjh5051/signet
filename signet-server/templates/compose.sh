@@ -1,7 +1,7 @@
 #!/bin/bash
 # 정해진 배포 절차 "compose": 저장소의 compose 파일을 그대로 빌드해 올린다.
-# signet 의 배포 부품이 root 로, 배포 폴더에서 실행한다. 저장소의 signet.config.toml [deploy] 에
-# 적은 단계는 배포 부품이 검사한 뒤 맨 아래의 표시 줄 두 곳에 끼워 넣는다
+# signet 의 배포 프로세스가 root 로, 배포 폴더에서 실행한다. 저장소의 signet.config.toml [deploy] 에
+# 적은 단계는 배포 프로세스가 검사한 뒤 맨 아래의 표시 줄 두 곳에 끼워 넣는다
 # (자기 스택의 컨테이너 안에서만 도는 명령이다).
 #
 # 확인은 docker 에 맡긴다: `up --wait` 는 컨테이너가 실행되고, compose 나 Dockerfile 에
@@ -16,7 +16,7 @@
 #   SIGNET_PROJECT       검사한 설정의 프로젝트 이름. .env 의 COMPOSE_PROJECT_NAME 이 이것을 이기지 못하게 직접 넘긴다
 #   SIGNET_PRUNE_FILTER  끝날 때 정리할 이미지(이 compose 프로젝트가 빌드한 이름 없는 것). 없으면 정리하지 않는다
 #   SIGNET_PRUNE_LATER   있으면 끝날 때 이미지를 정리하지 않는다. 스택을 함께 배포하는 서버에서는 다른 스택이
-#                        빌드하는 중일 수 있어서, 배포 부품이 모두 끝난 뒤에 한 번 정리한다.
+#                        빌드하는 중일 수 있어서, 배포 프로세스가 모두 끝난 뒤에 한 번 정리한다.
 set -euo pipefail
 cd "$DEPLOY_DIR"
 : "${SIGNET_COMPOSE_FILE:?검사한 compose 설정이 없음}"
@@ -24,7 +24,7 @@ cd "$DEPLOY_DIR"
 : "${SIGNET_PROJECT:?검사한 compose 프로젝트 이름이 없음}"
 [ -f "${SIGNET_ENV_FILE:-}" ] || { echo "검사한 .env 가 없음"; exit 1; }
 # docker 는 정해 둔 환경 변수만 들려서 부른다. compose 파일은 환경 변수에 따라 내용이 달라질 수 있어서
-# (${변수:+…}), 정책 검사 때와 지금이 한 글자도 다르지 않아야 한다. 목록은 배포 부품의 compose_env 와 같다.
+# (${변수:+…}), 정책 검사 때와 지금이 한 글자도 다르지 않아야 한다. 목록은 배포 프로세스의 compose_env 와 같다.
 # 이 스크립트가 받은 다른 변수(SIGNET_*, DEPLOY_DIR)와 bash 가 붙이는 것(PWD, SHLVL)은 넘어가지 않는다.
 docker() {
   if [ "$1" = compose ]; then shift; set -- compose --env-file "$SIGNET_ENV_FILE" "$@"; fi
@@ -47,7 +47,7 @@ check_compose() {
 
 recreate_stale() {
   # 정의가 그대로면 compose 가 새로 빌드한 이미지를 두고 옛 컨테이너를 그대로 둘 때가 있다.
-  # 컨테이너가 물고 있는 이미지와 지금 그 이름의 이미지가 다르면 그 서비스만 다시 만든다.
+  # 컨테이너가 쓰고 있는 이미지와 지금 그 이름의 이미지가 다르면 그 서비스만 다시 만든다.
   local stale=() svc cid name have want
   for svc in $(docker compose config --services); do
     cid=$(docker compose ps -q "$svc" 2>/dev/null | head -1)

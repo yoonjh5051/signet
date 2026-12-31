@@ -57,7 +57,7 @@ pub fn nfc(s: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     let src: Vec<u16> = s.encode_utf16().collect();
-    // 처음 부르면 필요한 길이의 추정값이 온다. 모자라면 그 값으로 다시 부른다.
+    // 처음 부르면 필요한 길이의 추정값이 온다. 부족하면 그 값으로 다시 부른다.
     let mut cap = unsafe { NormalizeString(NormalizationC, &src, None) };
     for _ in 0..4 {
         if cap <= 0 {

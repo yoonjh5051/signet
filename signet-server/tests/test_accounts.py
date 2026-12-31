@@ -1,4 +1,4 @@
-"""계정 시험: 비밀번호·OTP 계산, 관리 명령, 창구의 등록·로그인 흐름."""
+"""계정 테스트: 비밀번호·OTP 계산, 관리 명령, API 서버의 등록·로그인 흐름."""
 import contextlib
 import glob
 import http.client
@@ -23,7 +23,7 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPp6Ucyo9rkOXH9hDzmaT2AmgD1Xb6f2c1oG4
 PW = "correct horse battery"
 
 
-AP = {"payload": "signet-approve v1\n", "signature": "sig"}       # 창구는 승인의 모양만 본다. 서명은 root 부품이 확인한다
+AP = {"payload": "signet-approve v1\n", "signature": "sig"}       # API 서버는 승인의 모양만 본다. 서명은 root 프로세스가 확인한다
 
 
 class AccountsTest(unittest.TestCase):
@@ -33,7 +33,7 @@ class AccountsTest(unittest.TestCase):
         for p in ("state", "enroll"):
             os.makedirs(f"{d}/{p}")
         c.STATE, c.EVENTS = f"{d}/state", f"{d}/state/events.jsonl"
-        # 쓴 승인의 기록은 import 할 때 c.STATE 로 정해진다. 시험의 폴더로 옮긴다.
+        # 쓴 승인의 기록은 import 할 때 c.STATE 로 정해진다. 테스트의 폴더로 옮긴다.
         enroll.USED = f"{d}/state/.approvals.json"
         enroll.DECLINED = f"{d}/state/.declined.json"
         a.FILE, serve.ENROLL, serve.STATE, serve.TOKENS = f"{d}/accounts.json", f"{d}/enroll", f"{d}/state", f"{d}/tok"
@@ -44,14 +44,14 @@ class AccountsTest(unittest.TestCase):
         enroll.PROOF_DIR = serve.PROOF_DIR["path"] = f"{d}/run"
         with open(f"{d}/projects.toml", "w") as f:
             f.write("")
-        c.write_json(f"{d}/state/signers.json", {"signers": [], "pending": []})     # collect 가 늘 써 두는 파일
+        c.write_json(f"{d}/state/signers.json", {"signers": [], "pending": []})     # collect 가 항상 써 두는 파일
         serve._sessions.clear(), serve._fails.clear(), serve._otp_used.clear()
         serve._otp_fails.clear(), serve._reported.clear()
         serve._last_refresh[0] = 0.0
         self.addCleanup(setattr, a, "ADMIN_OTP", True)
-        a.ADMIN_OTP = False                              # 아래 시험 대부분은 OTP 없는 admin 을 쓴다(규칙 자체는 test_admin_needs_otp)
+        a.ADMIN_OTP = False                              # 아래 테스트 대부분은 OTP 없는 admin 을 쓴다(규칙 자체는 test_admin_needs_otp)
         self.addCleanup(setattr, enroll, "NOISE_MAX", enroll.NOISE_MAX)
-        enroll.NOISE_MAX = 10 ** 6                       # 거부를 여럿 일으키는 시험이 사건 상한에 걸리지 않게
+        enroll.NOISE_MAX = 10 ** 6                       # 거부를 여럿 일으키는 테스트가 이벤트 상한에 걸리지 않게
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.H)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
@@ -86,7 +86,7 @@ class AccountsTest(unittest.TestCase):
         return a.totp_at(secret, int(time.time() // 30) + shift)
 
     def test_totp_vectors(self):
-        sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"            # RFC 6238 의 시험 키("1234…890")
+        sec = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"            # RFC 6238 의 테스트 키("1234…890")
         self.assertEqual(a.totp_at(sec, 59 // 30), "287082")
         self.assertEqual(a.totp_at(sec, 1111111109 // 30), "081804")
         self.assertEqual(a.totp_match(sec, "287082", now=59), 1)
@@ -138,7 +138,7 @@ class AccountsTest(unittest.TestCase):
         self.assertNotIn(PW, open(a.FILE).read() + open(c.EVENTS).read())
 
     def test_account_request_only_from_its_folder(self):
-        """예전 관리 화면의 계정 요청 모양이 창구 폴더에 놓여도 받지 않는다(그 길은 0.13 에서 없앴다)."""
+        """예전 관리 화면의 계정 요청 모양이 API 서버 폴더에 놓여도 받지 않는다(그 길은 0.13 에서 없앴다)."""
         enroll.ENROLL = f"{self.d}/enroll"
         lock, c.Lock = c.Lock, type("L", (), {"__init__": lambda s, *x: None, "__enter__": lambda s: s,
                                               "__exit__": lambda s, *x: None})
@@ -167,7 +167,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.dropped(), [])
         self.assertNotIn("approval", self.post("/signers", b)[1])  # 이 서버의 첫 키(admin 계정): 승인 없이 들어간다고 알린다
         self.dropped()
-        # 허용·폐기한 키가 없어도 승인을 기다리는 키가 있으면 첫 키가 아니다(root 부품의 판단과 같게)
+        # 허용·폐기한 키가 없어도 승인을 기다리는 키가 있으면 첫 키가 아니다(root 프로세스의 판단과 같게)
         c.write_json(f"{c.STATE}/signers.json", {"signers": [], "pending": [{"principal": "pc9"}]})
         self.assertEqual(self.post("/signers", b)[1].get("approval"), "pending")
         os.unlink(f"{c.STATE}/signers.json")                       # 읽지 못하면 첫 키라고 말하지 않는다
@@ -192,14 +192,14 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(res.get("approval"), "pending")           # OTP 없이 보낸 새 키: 승인을 기다린다고 알려 준다
         with open(f"{self.d}/allowed_signers", "w") as f:
             f.write(f'pc namespaces="git" {KEY}\n')
-        # 이미 허락된 키로 토큰을 다시 받으려면 그 키로 서명한 승인을 붙인다(공개 키만 아는 사람은 받지 못한다)
+        # 이미 허용된 키로 토큰을 다시 받으려면 그 키로 서명한 승인을 붙인다(공개 키만 아는 사람은 받지 못한다)
         self.assertEqual(self.post("/signers", b), (400, {"error": "signature_required"}))
         self.assertEqual(self.post("/signers", dict(b, approval="x"))[1], {"error": "signature_required"})
         ap = {"payload": "signet-approve v1\n", "signature": "-----BEGIN SSH SIGNATURE-----"}
         code, res = self.post("/signers", dict(b, approval=ap))
         self.assertEqual((code, "approval" in res), (202, False))
         (req,) = self.dropped()
-        self.assertEqual(req["approval"], ap)                      # 판단은 root 부품이 한다(시험: test_enroll)
+        self.assertEqual(req["approval"], ap)                      # 판단은 root 프로세스가 한다(테스트: test_enroll)
 
     def test_otp_and_session(self):
         admin.add_account("alice", PW)
@@ -231,7 +231,7 @@ class AccountsTest(unittest.TestCase):
                           ({"name": "app", "repo": "me/../x"}, "invalid_repo"),
                           ({"name": "app", "repo": "me/app", "branch": "a..b"}, "invalid_branch")):
             self.assertEqual(self.post("/stacks", body, auth=s)[1], {"error": err})
-        # 추가와 제외는 서명한 승인이 붙어야 받는다(0.16). 서명은 root 부품이 확인하고, 창구는 모양만 본다
+        # 추가와 제외는 서명한 승인이 붙어야 받는다(0.16). 서명은 root 프로세스가 확인하고, API 서버는 모양만 본다
         for path, body in (("/stacks", {"name": "app", "repo": "me/app"}), ("/stacks/remove", {"name": "app"}),
                            ("/stacks/remove", {"name": "app", "approval": {"payload": "", "signature": "s"}})):
             self.assertEqual(self.post(path, body, auth=s), (400, {"error": "signature_required"}), body)
@@ -253,7 +253,7 @@ class AccountsTest(unittest.TestCase):
         self.assertNotIn("k", serve._sessions)
 
     def test_roles(self):
-        """역할: 창구가 막고(403), root 부품이 한 번 더 막는다. 바꾸면 로그인해 있던 세션에도 바로 반영된다."""
+        """역할: API 서버가 막고(403), root 프로세스가 한 번 더 막는다. 바꾸면 로그인해 있던 세션에도 바로 반영된다."""
         admin.add_account("old", PW)                                    # 역할이 생기기 전의 기록처럼 만든다
         acc = a.load()
         del acc["old"]["role"]
@@ -282,7 +282,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.post("/stacks/remove", {"name": "app", "approval": AP}, auth=d["session"])[0], 403)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "app"}, auth=d["session"])[0], 202)
         self.assertEqual(self.post("/stacks", add, auth=o["session"])[0], 202)
-        # 이력 이어 받기: deployer 부터, 서명한 승인이 붙어야 한다(서명은 root 부품이 확인한다)
+        # 이력 이어 받기: deployer 부터, 서명한 승인이 붙어야 한다(서명은 root 프로세스가 확인한다)
         hist = {"name": "app", "commit": "1" * 40}
         ap = {"payload": "signet-approve v1\n", "signature": "-----BEGIN SSH SIGNATURE-----"}
         self.assertEqual(self.post("/stacks/accept-history", dict(hist, approval=ap), auth=v["session"])[0], 403)
@@ -306,7 +306,7 @@ class AccountsTest(unittest.TestCase):
         admin.remove_account("old")
         self.assertEqual(self.post("/stacks", add, auth=o["session"]), (401, {"error": "session_required"}))
 
-        # root 부품: 창구를 거치지 않고 놓인 요청도 계정과 역할을 다시 본다
+        # root 프로세스: API 서버를 거치지 않고 놓인 요청도 계정과 역할을 다시 본다
         self.assertEqual(enroll.authorize({"account": "vera"}, "stacks"), "vera")
         for req, what in (({"account": "dan"}, "redeploy"), ({"account": "dan"}, "signer"),
                           ({"account": "old"}, "stacks"), ({}, "stacks"), ({"account": "../x"}, "redeploy")):
@@ -455,7 +455,7 @@ class AccountsTest(unittest.TestCase):
         return approval
 
     def raw(self, req):
-        """창구를 건너뛴 요청(창구가 뚫린 경우)."""
+        """API 서버를 건너뛴 요청(API 서버가 뚫린 경우)."""
         with open(f"{self.d}/enroll/x{time.time_ns()}.json", "w") as f:
             json.dump(dict(req, action="manage"), f)
         os.chmod(f.name, 0o640)
@@ -466,7 +466,7 @@ class AccountsTest(unittest.TestCase):
         return r.headers["Set-Cookie"].split(";")[0], r
 
     def test_web_sessions_survive_restart(self):
-        """웹 세션 표를 적어 두면 창구가 다시 떠도 로그인이 이어진다. 파일에는 세션 값이 아니라 sha256 만 남는다."""
+        """웹 세션 표를 적어 두면 API 서버가 다시 떠도 로그인이 이어진다. 파일에는 세션 값이 아니라 sha256 만 남는다."""
         serve.WEB.update(on=True, ttl=600, require_otp=False)
         serve._web.clear()
         store = f"{self.d}/web-sessions.json"
@@ -483,7 +483,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(os.stat(store).st_mode & 0o777, 0o600)
         self.assertEqual(len(json.loads(text)), 2)
 
-        serve._web.clear()                                              # 창구가 다시 뜬 모습
+        serve._web.clear()                                              # API 서버가 다시 뜬 모습
         self.assertEqual(self.web("GET", "/web/me", cookie=cookie).status, 401)
         self.assertEqual(serve.web_store_load(), 2)
         self.assertEqual(self.web("GET", "/web/me", cookie=cookie).json["account"], "dan")
@@ -496,7 +496,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web("GET", "/web/me", cookie=cookie).status, 401)
         self.assertEqual(self.web("GET", "/web/me", cookie=cookie2).status, 200)
 
-        # 지워진 계정의 세션은 되살려도 통하지 않는다(쓸 때마다 계정을 다시 본다)
+        # 지워진 계정의 세션은 되살려도 유효하지 않는다(쓸 때마다 계정을 다시 본다)
         admin.remove_account("vera")
         serve._web.clear()
         serve.web_store_load()
@@ -561,7 +561,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((app(mine), app(other), web(ck)), (200, 200, 200))         # 아직 반영되지 않았다
         enroll.main()
         self.assertEqual((app(mine), app(other), web(ck), app(vera)), (200, 401, 401, 200))
-        serve._web.clear()                                               # 창구가 다시 떠도 되살아나지 않는다
+        serve._web.clear()                                               # API 서버가 다시 떠도 되살아나지 않는다
         serve.web_store_load()
         self.assertEqual(web(ck), 401)
 
@@ -578,7 +578,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((app(mine), app(other), web(ck)), (200, 401, 401))
 
     def test_self_change_needs_password_at_root(self):
-        """창구가 뚫려 "자기 것"이라며 꾸민 요청: root 부품이 현재 비밀번호를 직접 맞춰 본다."""
+        """API 서버가 뚫려 "자기 것"이라며 꾸민 요청: root 프로세스가 현재 비밀번호를 직접 맞춰 본다."""
         enroll.ENROLL = f"{self.d}/enroll"
         admin.add_account("boss", PW, role="admin")
         before = a.load()["boss"]
@@ -595,12 +595,12 @@ class AccountsTest(unittest.TestCase):
                     enroll.manage({**base, "proof": proof})
             self.assertEqual(a.load()["boss"], before)
         self.assertTrue(os.path.exists(outside))
-        self.assertEqual(os.listdir(f"{self.d}/run"), [])             # 읽은 쪽지와 링크는 남지 않는다
+        self.assertEqual(os.listdir(f"{self.d}/run"), [])             # 읽은 임시 파일과 링크는 남지 않는다
         proof = serve.leave_proof(PW)
         self.assertEqual(os.stat(f"{self.d}/run/{proof}").st_mode & 0o777, 0o600)
         enroll.manage({"account": "boss", "name": "boss", **otp, "proof": proof})
         self.assertEqual(a.load()["boss"]["otp"]["secret"], sec)
-        with self.assertRaises(ValueError):                             # 쪽지는 한 번만 쓰인다
+        with self.assertRaises(ValueError):                             # 임시 파일은 한 번만 쓰인다
             enroll.manage({"account": "boss", "name": "boss", "op": "passwd", "pw": new, "proof": proof})
 
     def test_proof_never_reaches_request_file(self):
@@ -611,7 +611,7 @@ class AccountsTest(unittest.TestCase):
         old = serve.leave_proof(PW)
         os.utime(f"{self.d}/run/{old}", (1, 1))
         serve.leave_proof(PW)
-        self.assertFalse(os.path.exists(f"{self.d}/run/{old}"))       # 읽히지 않고 남은 쪽지는 치운다
+        self.assertFalse(os.path.exists(f"{self.d}/run/{old}"))       # 읽히지 않고 남은 임시 파일은 정리한다
         serve.PROOF_DIR["path"] = None                                   # 둘 곳이 없으면 받지 않는다
         self.assertEqual(self.post("/manage/password", {"current": PW, "new": PW + "1"}, auth=mine)[0], 500)
 
@@ -731,7 +731,7 @@ class AccountsTest(unittest.TestCase):
         for code in ("000000", "x", self.code(sec, 1)):
             r = login(dict(b, otp=code, remember=True), ck)
             self.assertEqual((r.status, dev(r)), (200, None), code)
-        # 비밀번호는 여전히 필요하다. 남의 표, 고친 표, 기한이 지난 표는 통하지 않는다
+        # 비밀번호는 여전히 필요하다. 남의 표, 고친 표, 기한이 지난 표는 유효하지 않는다
         self.assertEqual(login(dict(b, password="wrong password"), ck).status, 401)
         name, exp, mac = ck.split("=", 1)[1].rsplit(".", 2)
         for bad in (f"vera.{exp}.{mac}", f"{name}.{int(exp) + 1}.{mac}", f"{name}.{exp}.{'0' * 64}",
@@ -746,7 +746,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(login(dict(b, password=PW + "9"), ck).json, {"error": "otp_required"})
 
     def test_manage_settings(self):
-        """설정: admin 이 앱에서 바꾼다. 끄는 것은 허용된 서명 키로 서명한 승인이 있어야 한다. root 부품이 서명을 본다."""
+        """설정: admin 이 앱에서 바꾼다. 끄는 것은 허용된 서명 키로 서명한 승인이 있어야 한다. root 프로세스가 서명을 본다."""
         enroll.ENROLL = f"{self.d}/enroll"
         enroll.REVOKED, enroll.PENDING = f"{self.d}/revoked", f"{self.d}/pending.json"
         admin.add_account("root1", PW, role="admin")
@@ -769,7 +769,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(a.site_settings(self.d), {"require_otp": True})
         admin.set_otp("root1", code=self.code(sec := a.new_secret(), -1), secret=sec)
         rt = self.sess("root1", self.code(sec))
-        # 창구를 건너뛴 요청: 서명이 없거나, 다른 설정·다른 서버에 낸 승인이거나, 기한이 지났다
+        # API 서버를 건너뛴 요청: 서명이 없거나, 다른 설정·다른 서버에 낸 승인이거나, 기한이 지났다
         base = {"op": "setting", "key": "require_otp", "value": False, "account": "root1", "otp": True}
         self.raw(base)
         self.raw(dict(base, approval=sign("setting_off", "signer_approval")))
@@ -791,7 +791,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(os.stat(enroll.USED).st_mode & 0o777, 0o600)
 
     def test_manage(self):
-        """앱의 관리: 창구는 세션·역할·형식만 보고 내려놓고, root 부품이 다시 검사해 반영한다."""
+        """앱의 관리: API 서버는 세션·역할·형식만 보고 내려놓고, root 프로세스가 다시 검사해 반영한다."""
         enroll.ENROLL, enroll.TOKENS = f"{self.d}/enroll", f"{self.d}/tok"
         enroll.REVOKED, enroll.PENDING = f"{self.d}/revoked", f"{self.d}/pending.json"
         c.GH_TOKEN_FILE, c.GH_OWNER_FILE = f"{self.d}/gh-token", f"{self.d}/gh-owner"
@@ -830,7 +830,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(post({"op": "role", "name": "root1", "role": "viewer"}).json, {"error": "self"})
         self.dropped()
         self.raw({"op": "add", "name": "eve", "role": "viewer", "pw": a.hash_password(PW + "z"), "account": "root1",
-                  "approval": ok_add()["approval"]})                     # 창구가 비밀번호를 바꿔 넣으면 승인이 맞지 않는다
+                  "approval": ok_add()["approval"]})                     # API 서버가 비밀번호를 바꿔 넣으면 승인이 맞지 않는다
         self.raw({"op": "add", "name": "eve", "role": "admin", "pw": rec, "account": "root1",
                   "approval": ok_add()["approval"]})                     # 역할을 바꿔 넣어도
         self.assertNotIn("eve", run())
@@ -864,7 +864,7 @@ class AccountsTest(unittest.TestCase):
             self.assertEqual(post({"op": "passwd", "name": who, "password": PW + "x"}).json, {"error": "signature_required"})
             self.assertEqual(post({"op": "clear_otp", "name": who}).json, {"error": "signature_required"})
         self.dropped()
-        self.raw({"op": "clear_otp", "name": "amy", "account": "root1"})                  # 창구를 건너뛰어도
+        self.raw({"op": "clear_otp", "name": "amy", "account": "root1"})                  # API 서버를 건너뛰어도
         self.raw({"op": "passwd", "name": "boss", "pw": a.hash_password(PW + "x"), "account": "root1"})
         self.raw({"op": "clear_otp", "name": "root1", "account": "root1"})
         self.raw({"op": "clear_otp", "name": "amy", "account": "root1", "approval": sign("account_reset", "clear_otp:boss")})
@@ -890,7 +890,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web_post("/manage/password", {"current": PW, "new": PW + "3"}, dc).status, 202)
         self.assertTrue(a.check_password(run(), "dan", PW + "3"))
 
-        # root 부품의 재검사: 창구를 건너뛴 요청, 내려간 역할, 마지막 admin
+        # root 프로세스의 재검사: API 서버를 건너뛴 요청, 내려간 역할, 마지막 admin
         raw = self.raw
         raw({"op": "add", "name": "mallory", "role": "admin", "pw": a.hash_password(PW), "account": "dan"})
         raw({"op": "add", "name": "mallory", "role": "admin", "pw": a.hash_password(PW)})
@@ -926,7 +926,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(c.added_owners(), ["my-org"])
         self.assertIn("my-org", c.owners({}))
         events = open(c.EVENTS).read()
-        self.assertNotIn(tok, events)                                   # 토큰은 사건에 싣지 않는다
+        self.assertNotIn(tok, events)                                   # 토큰은 이벤트에 싣지 않는다
         gh({"op": "owner_remove", "owner": "My-Org"})
         run()
         self.assertEqual(c.added_owners(), [])
@@ -943,7 +943,7 @@ class AccountsTest(unittest.TestCase):
 
         self.dropped()
 
-        # 꺼 둔 서버: 창구가 내려놓은 관리 요청이라도 root 부품이 반영하지 않는다(창구가 뚫린 경우)
+        # 꺼 둔 서버: API 서버가 내려놓은 관리 요청이라도 root 프로세스가 반영하지 않는다(API 서버가 뚫린 경우)
         rejected = lambda: sum(json.loads(line)["type"] == "admin_rejected" for line in open(c.EVENTS))   # noqa: E731
         n = rejected()
         for off in ("remote_admin", "web_admin"):                       # 예전 이름(web_admin)도 읽는다
@@ -991,7 +991,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.app_get("/repos", "sgt_root").status, 200)
 
     def test_session_table_and_rechecks(self):
-        """한 계정이 로그인을 되풀이해 남의 세션을 밀어내지 못한다. 현재 비밀번호 재확인은 틀린 시도로 센다."""
+        """한 계정이 로그인을 반복해 남의 세션을 밀어내지 못한다. 현재 비밀번호 재확인은 틀린 시도로 센다."""
         admin.add_account("root1", PW, role="admin")
         admin.add_account("dan", PW, role="deployer")
         rt = self.sess("root1")
@@ -1009,7 +1009,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.web_post("/manage/password", {"current": PW, "new": PW + "9"}, dt).status, 202)
 
     def test_root_checks_otp_when_required(self):
-        """OTP 필수인 서버: root 부품도 OTP 를 확인한 요청만 받는다."""
+        """OTP 필수인 서버: root 프로세스도 OTP 를 확인한 요청만 받는다."""
         enroll.ENROLL = f"{self.d}/enroll"
         admin.add_account("root1", PW, role="admin")
         c.write_json(f"{self.d}/settings.json", {"require_otp": True}, 0o644)
@@ -1049,7 +1049,7 @@ class AccountsTest(unittest.TestCase):
             self.assertNotRegex(text, r"(?:src|href)=[\"\']https?://|url\(\s*[\"\']?https?://|@import")
 
     def test_event_numbers_compare_as_numbers(self):
-        """사건 번호가 7자리로 늘어나도 순서가 맞다(문자열로 비교하면 1000000 이 999999 보다 앞이 된다)."""
+        """이벤트 번호가 7자리로 늘어나도 순서가 맞다(문자열로 비교하면 1000000 이 999999 보다 앞이 된다)."""
         ids = ["999998", "999999", "1000000", "1000001"]
         with open(f"{serve.STATE}/events.jsonl", "w") as f:
             for i in ids:
@@ -1066,7 +1066,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(ask(since="abc", wait=0)[0], ids)                 # 번호가 아니면 처음부터
 
     def test_filtered_events_do_not_hold_back_the_rest(self):
-        """볼 수 없는 사건이 한 묶음을 넘게 이어져도, 그 뒤의 볼 수 있는 사건을 기다리지 않고 준다."""
+        """볼 수 없는 이벤트가 한 묶음을 넘게 이어져도, 그 뒤의 볼 수 있는 이벤트를 기다리지 않고 준다."""
         with open(f"{serve.STATE}/events.jsonl", "w") as f:
             for i in range(1, 251):
                 f.write(json.dumps({"id": f"{i:06d}", "type": "deploy_failed", "severity": "critical",
@@ -1079,7 +1079,7 @@ class AccountsTest(unittest.TestCase):
             return [e["id"] for e in got["events"]], got["cursor"]
         self.assertEqual(ask("000000"), (["000241", "000242"], "000250"))
         self.assertEqual(ask("000242"), ([], "000250"))                    # 볼 것이 없어도 위치는 끝으로 간다
-        # 방금 추가했거나 뺀 스택은 아직(이제) status 에 없다. 사건에 적힌 저장소로 본다
+        # 방금 추가했거나 뺀 스택은 아직(이제) status 에 없다. 이벤트에 적힌 저장소로 본다
         with open(f"{serve.STATE}/events.jsonl", "a") as f:
             for i, (kind, repo) in enumerate((("stack_added", "octocat/Blog"), ("stack_removed", "octocat/blog"), ("stack_added", "octocat/x")), 251):
                 f.write(json.dumps({"id": f"{i:06d}", "type": kind, "severity": "critical", "stack": "new", "repo": repo}) + "\n")
@@ -1103,7 +1103,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((ev["type"], ev["severity"]), ("login_failed", "warning"))
 
     def test_signer_approval_needs_a_signature(self):
-        """키 승인: 이미 허용된 키로 서명한 승인이 있어야 한다. 계정과 OTP 만으로는 안 된다. root 부품이 서명을 본다."""
+        """키 승인: 이미 허용된 키로 서명한 승인이 있어야 한다. 계정과 OTP 만으로는 안 된다. root 프로세스가 서명을 본다."""
         enroll.ENROLL, enroll.TOKENS = f"{self.d}/enroll", f"{self.d}/tok"
         enroll.REVOKED, enroll.PENDING = f"{self.d}/revoked", f"{self.d}/pending.json"
         open(enroll.TOKENS, "w").close()
@@ -1124,7 +1124,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(ask(body, bt)[1], {"error": "signature_required"})
         self.assertEqual(ask(dict(body, fingerprint="x"), bt)[0], 400)
         self.assertEqual(ask(dict(body, approval={"payload": "x" * 2000, "signature": "y"}), bt)[1], {"error": "signature_required"})
-        # 창구를 건너뛴 요청: 서명 없음, 다른 키에 낸 승인, 허용되지 않은 키의 서명, 커밋 서명 용도(git)로 한 서명
+        # API 서버를 건너뛴 요청: 서명 없음, 다른 키에 낸 승인, 허용되지 않은 키의 서명, 커밋 서명 용도(git)로 한 서명
         base = {"op": "signer_approve", "fingerprint": fp, "account": "boss", "otp": True}
         self.raw(base)
         self.raw(dict(base, approval=sign("signer_approve", "SHA256:" + "A" * 43)))
@@ -1163,7 +1163,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(enroll.pending(), [])
 
     def test_waiting_token_gets_a_reason(self):
-        """승인을 기다리거나 거부된 요청의 조회 토큰은 401 이되, error 로 까닭을 알려 준다."""
+        """승인을 기다리거나 거부된 요청의 조회 토큰은 401 이되, error 로 이유를 알려 준다."""
         import hashlib
         sha = lambda t: hashlib.sha256(t.encode()).hexdigest()    # noqa: E731
         c.write_json(f"{c.STATE}/.signer-tokens.json", {"pending": [sha("sgt_" + "p" * 40)], "declined": {sha("sgt_" + "d" * 40): c.now()}})
@@ -1191,7 +1191,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(ask("pc9")[1], {"name": "pc9", "in_use": False, "pending": True, "same_key": False,
                                          "server_id": c.server_id()})
         self.assertEqual(ask("new-pc")[1]["in_use"], False)
-        # 이미 등록된 키: 토큰은 그 키의 이름으로만 다시 받는다. 이름을 알려 주고, 다른 이름이면 토큰을 내주지 않는다
+        # 이미 등록된 키: 토큰은 그 키의 이름으로만 다시 받는다. 이름을 알려 주고, 다른 이름이면 토큰을 주지 않는다
         with open(f"{self.d}/allowed_signers", "w") as f:
             f.write('old-pc namespaces="git" ' + " ".join(KEY.split()[:2]) + "\n")
         body = {"username": "alice", "password": PW, "name": "new-pc", "public_key": KEY}
@@ -1213,7 +1213,7 @@ class AccountsTest(unittest.TestCase):
             self.assertEqual((code, got if want else got["approval"]), (400, want) if want else (202, "pending"))
         for fn in os.listdir(serve.ENROLL):
             os.unlink(f"{serve.ENROLL}/{fn}")
-        # 폐기한 키: 뒤에서 버릴 요청이다. 통하지 않을 토큰을 내주지 않는다
+        # 폐기한 키: 뒤에서 버릴 요청이다. 유효하지 않을 토큰을 주지 않는다
         with open(f"{self.d}/revoked_signers", "w") as f:
             f.write(" ".join(KEY.split()[:2]) + " old-pc 2026-12-24\n")
         serve._otp_used.clear()
@@ -1257,7 +1257,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(out.count(b"HTTP/1.1 401"), 3)
 
     def test_password_record_sizes(self):
-        """받아 준 크기의 해시로는 로그인할 수 있어야 한다(131072 는 메모리 한도를 넘어 늘 틀린 비밀번호가 됐다)."""
+        """받아 준 크기의 해시로는 로그인할 수 있어야 한다(131072 는 메모리 한도를 넘어 항상 틀린 비밀번호가 됐다)."""
         import hashlib
         for n, ok in ((2 ** 14, True), (2 ** 15, True), (2 ** 16, True), (2 ** 17, False)):
             rec = {"salt": "ab" * 16, "n": n, "r": 8, "p": 1, "hash": "0" * 64}
@@ -1275,7 +1275,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual([(r["kind"], r["account"]) for r in reps], [("login", "alice")])
 
     def test_events_long_wait_returns_new_event(self):
-        """기다리는 조회는 그 사이에 생긴 사건을 받아 온다(0.12 의 변수 겹침 오류 회귀 시험)."""
+        """기다리는 조회는 그 사이에 생긴 이벤트를 받아 온다(0.12 의 변수 겹침 오류 회귀 테스트)."""
         serve.WEB.update(on=True, ttl=600, require_otp=False)
         serve._web.clear()
         self.addCleanup(lambda: (serve.WEB.update(on=False), serve._web.clear()))
@@ -1307,7 +1307,7 @@ class AccountsTest(unittest.TestCase):
     def test_bounded_server_drops_extra_connections(self):
         import socket
         class Quiet(serve.Bounded):
-            def handle_error(self, request, client_address):     # 붙들고 있던 연결을 끊을 때의 오류는 시험에서 조용히
+            def handle_error(self, request, client_address):     # 붙들고 있던 연결을 끊을 때의 오류는 테스트에서 조용히
                 pass
         srv = Quiet(("127.0.0.1", 0), serve.H)
         srv.MAX = 1
@@ -1333,7 +1333,7 @@ class AccountsTest(unittest.TestCase):
         self.assertIsNotNone(h.getresponse().status)                            # 자리가 나면 다시 받는다
 
     def test_otp_setup_from_app(self):
-        """앱에서 자기 OTP 켜기: 비밀번호를 다시 묻고, 코드가 맞아야 저장한다. root 부품이 코드를 다시 맞춰 본다."""
+        """앱에서 자기 OTP 켜기: 비밀번호를 다시 묻고, 코드가 맞아야 저장한다. root 프로세스가 코드를 다시 맞춰 본다."""
         serve._otp_setup.clear()
         enroll.ENROLL = f"{self.d}/enroll"
         open(f"{self.d}/projects.toml", "w").write("[ops]\nremote_admin = false\n")     # 원격 관리를 꺼도 자기 OTP 는 켠다
@@ -1363,13 +1363,13 @@ class AccountsTest(unittest.TestCase):
         bad = "000000" if self.code(got["secret"]) != "000000" else "111111"
         self.assertEqual(otp({"op": "confirm", "code": bad}).json, {"error": "otp_invalid"})
         self.assertEqual(otp({"op": "confirm", "code": self.code(got["secret"])}).status, 202)
-        self.assertFalse((a.load()["vic"].get("otp") or {}).get("secret"))            # 반영은 root 부품이
+        self.assertFalse((a.load()["vic"].get("otp") or {}).get("secret"))            # 반영은 root 프로세스가
         enroll.main()
         self.assertEqual(a.load()["vic"]["otp"]["secret"], got["secret"])
         me = self.app_get("/manage/me", ck).json
         self.assertEqual((me["otp_set"], me["otp"]), (True, False))                   # 이 세션은 OTP 로 로그인한 것이 아니다
         self.assertEqual(otp({"op": "begin", "current": PW}).json, {"error": "otp_setup_required"})
-        # 창구를 건너뛴 요청: 남의 계정, 틀린 코드
+        # API 서버를 건너뛴 요청: 남의 계정, 틀린 코드
         sec = a.new_secret()
         for i, req in enumerate(({"name": "root1", "account": "vic", "secret": sec, "code": self.code(sec)},
                                  {"name": "root1", "account": "root1", "secret": sec, "code": "12"})):
@@ -1419,7 +1419,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual([(e["type"], e.get("stack")) for e in ev["events"]], [("deploy_started", "shop"), ("account_changed", None)])
         ev = self.web("GET", "/events?since=000000&wait=0", cookie=dc).json     # 걸러져도 위치는 끝까지 간다
         self.assertEqual(([e.get("stack") for e in ev["events"]], ev["cursor"]), (["shop", None], json.loads(open(c.EVENTS).readlines()[-1])["id"]))
-        # 그 밖의 스택에는 요청하지 못한다(창구와 root 부품 둘 다)
+        # 그 밖의 스택에는 요청하지 못한다(API 서버와 root 프로세스 둘 다)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "blog"}, auth=dt)[0], 403)
         self.assertEqual(self.post("/stacks/redeploy", {"name": "shop"}, auth=dt)[0], 202)
         with open(f"{self.d}/projects.toml", "a") as f:
@@ -1460,7 +1460,7 @@ class AccountsTest(unittest.TestCase):
                     b'{"username": "\\udfff", "password": "x"}'):
             for path in ("/signers", "/session"):
                 self.assertEqual(self.post(path, raw=raw), (400, {"error": "bad_request"}), (path, raw[:40]))
-        # 깊게 겹친 JSON: 파이썬 판에 따라 읽다가 RecursionError 가 나기도 하고 읽히기도 한다. 어느 쪽이든 답이 온다
+        # 깊게 겹친 JSON: 파이썬 버전에 따라 읽다가 RecursionError 가 나기도 하고 읽히기도 한다. 어느 쪽이든 답이 온다
         deep = b'{"a": ' + b"[" * 6000 + b"]" * 6000 + b"}"
         for path in ("/signers", "/session"):
             self.assertIn(self.post(path, raw=deep), ((400, {"error": "bad_request"}), (401, {"error": "invalid_credentials"})), path)
@@ -1475,11 +1475,11 @@ class AccountsTest(unittest.TestCase):
             serve.json = real
         self.assertEqual(got, [(400, {"error": "bad_request"})] * 2)
         self.assertEqual(os.listdir(f"{self.d}/enroll"), [])
-        # 창구 안에서 그런 값을 내려놓게 되어도 빈 파일이 남지 않는다
+        # API 서버 안에서 그런 값을 내려놓게 되어도 빈 파일이 남지 않는다
         with self.assertRaises(OSError):
             serve.drop({"action": "manage", "name": "\ud800"})
         self.assertEqual(os.listdir(f"{self.d}/enroll"), [])
-        # 쓰다가 죽어 남은 파일은 치운다. 방금 쓰는 중인 것과 내려놓은 요청은 두고
+        # 쓰다가 죽어 남은 파일은 정리한다. 방금 쓰는 중인 것과 내려놓은 요청은 두고
         for fn, age in ((".1-old.tmp", 600), (".2-new.tmp", 0), ("3-old.json", 600)):
             open(f"{self.d}/enroll/{fn}", "w").close()
             os.utime(f"{self.d}/enroll/{fn}", (time.time() - age,) * 2)
@@ -1613,7 +1613,7 @@ class AccountsTest(unittest.TestCase):
         bt = self.sess("boss", self.code(sec))
         self.assertEqual(self.app_get("/manage/accounts", bt).status, 200)
         self.assertEqual(self.app_get("/manage/settings", bt).json["require_otp"], False)   # 서버 설정은 그대로 보인다
-        # root 부품도 다시 본다: 창구를 건너뛴 admin 의 요청에 OTP 확인 표시가 없으면 받지 않는다
+        # root 프로세스도 다시 본다: API 서버를 건너뛴 admin 의 요청에 OTP 확인 표시가 없으면 받지 않는다
         self.dropped()
         self.raw({"op": "role", "name": "dan", "role": "viewer", "account": "boss"})
         enroll.main()
@@ -1624,7 +1624,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(a.role_of(a.load()["dan"]), "viewer")
 
     def test_rejections_are_capped(self):
-        """거부가 쏟아지면 10분에 NOISE_MAX 건까지만 사건으로 남기고, 넘을 때 긴급 사건을 한 번 낸다."""
+        """거부가 쏟아지면 10분에 NOISE_MAX 건까지만 이벤트로 남기고, 넘을 때 긴급 이벤트를 한 번 낸다."""
         enroll.ENROLL, enroll.NOISE_MAX = f"{self.d}/enroll", 3
         admin.add_account("root1", PW, role="admin")
         for _ in range(6):
@@ -1707,7 +1707,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(peer("172.17.0.3", "8.8.8.8"), "172.17.0.3")       # 같은 네트워크의 다른 컨테이너
         self.assertEqual(peer("127.0.0.1"), "127.0.0.1")
         self.assertEqual(peer("127.0.0.1", "1.1.1.1", "8.8.8.8"), "8.8.8.8")    # 프록시가 줄을 하나 더 붙였다. 첫 줄은 지어낼 수 있다
-        self.assertEqual(peer("9.9.9.9", "8.8.8.8"), "9.9.9.9")             # 바깥에서 곧바로 온 요청
+        self.assertEqual(peer("9.9.9.9", "8.8.8.8"), "9.9.9.9")             # 외부에서 곧바로 온 요청
         self.assertEqual(peer("2001:4860:4860::8888", "8.8.8.8"), "2001:4860:4860::8888")
         self.assertEqual(peer("::ffff:9.9.9.9", "8.8.8.8"), "9.9.9.9")      # IPv4 를 감싼 IPv6
         self.assertEqual(peer("127.0.0.1", "1.2.3.4; rm -rf"), "?")         # 주소가 아닌 값은 기록에 남기지 않는다
@@ -1743,7 +1743,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(serve._fails, {})
 
     def test_otp_report_is_not_crowded_out(self):
-        """없는 이름으로 실패를 잔뜩 내도 비밀번호가 샜다는 경보(OTP 실패)는 나간다. 창구와 root 부품이 다 따로 센다."""
+        """없는 이름으로 실패를 잔뜩 내도 비밀번호가 샜다는 경보(OTP 실패)는 나간다. API 서버와 root 프로세스가 다 따로 센다."""
         self.addCleanup(setattr, serve, "REPORT_MAX", serve.REPORT_MAX)
         serve.REPORT_MAX = 3
         for i in range(5):
@@ -1760,7 +1760,7 @@ class AccountsTest(unittest.TestCase):
         self.assertTrue(enroll.noisy("otp"))
 
     def test_passwords_do_not_linger(self):
-        """끝내지 않은 OTP 설정과 읽히지 않은 쪽지의 비밀번호는 기한이 지나면 창구가 스스로 치운다."""
+        """끝내지 않은 OTP 설정과 읽히지 않은 임시 파일의 비밀번호는 기한이 지나면 API 서버가 스스로 정리한다."""
         now = time.time()
         serve._otp_setup.clear()
         name = serve.leave_proof(PW)
@@ -1773,7 +1773,7 @@ class AccountsTest(unittest.TestCase):
         srv.swept -= 31
         srv.service_actions()
         self.assertEqual((list(serve._otp_setup), os.listdir(f"{self.d}/run")), (["new"], []))
-        # 요청 파일을 남기지 못하면 쪽지도 남기지 않는다
+        # 요청 파일을 남기지 못하면 임시 파일도 남기지 않는다
         admin.add_account("dan", PW, role="deployer")
         mine = self.sess("dan")
         with mock.patch.object(serve, "drop", side_effect=OSError):
@@ -1799,7 +1799,7 @@ class AccountsTest(unittest.TestCase):
         self.assertTrue(a.event_self({"type": "admin_rejected", "account": "dan"}, "dan"))
 
     def test_broken_config_does_not_turn_admin_on(self):
-        """꺼 둔 원격 관리가 projects.toml 의 오타로 도로 켜지지 않는다. 파일이 없는 것은 기본값이다."""
+        """꺼 둔 원격 관리가 projects.toml 의 오타로 다시 켜지지 않는다. 파일이 없는 것은 기본값이다."""
         path = f"{self.d}/projects.toml"
         for text, want in (("", (False, True)), ("[ops]\nremote_admin = false\n", (False, False)),
                            ("[ops]\nremote_admin = false\nx = \n", (False, False))):
@@ -1810,7 +1810,7 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(c.web_opts(), (False, True))
 
     def test_long_repo_list_fits(self):
-        """저장소 64개를 고른 요청이 창구와 root 부품의 크기 한도에 걸리지 않는다."""
+        """저장소 64개를 고른 요청이 API 서버와 root 프로세스의 크기 한도에 걸리지 않는다."""
         admin.add_account("root1", PW, role="admin")
         admin.add_account("vic", PW, role="viewer")
         repos = [f"some-long-organization-name/{'r' * 90}-{i:02d}" for i in range(64)]

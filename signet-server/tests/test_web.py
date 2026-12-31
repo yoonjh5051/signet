@@ -1,4 +1,4 @@
-"""웹 화면(web/app.js) 시험. node 가 있을 때만 돈다(CI 의 러너에는 있다). 화면 자체에는 node 가 필요 없다."""
+"""웹 화면(web/app.js) 테스트. node 가 있을 때만 돈다(CI 의 러너에는 있다). 화면 자체에는 node 가 필요 없다."""
 import json
 import os
 import shutil

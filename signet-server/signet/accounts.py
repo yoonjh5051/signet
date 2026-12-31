@@ -1,7 +1,7 @@
 """계정: 앱(signet-client)이 서명 키를 등록하고 스택을 관리할 때 확인하는 아이디·비밀번호·OTP.
 
-계정은 서버에서 root 가 명령으로 만든다(signet add-account, signet set-otp). 창구는 이 파일을
-읽기만 한다. 계정이 하나도 없으면 창구는 조회만 받는다.
+계정은 서버에서 root 가 명령으로 만든다(signet add-account, signet set-otp). API 서버는 이 파일을
+읽기만 한다. 계정이 하나도 없으면 API 서버는 조회만 받는다.
 
     /etc/signet/accounts.json   root:signet-ops 640
     {"accounts": {"<이름>": {"pw": {"salt": hex, "hash": hex, "n": 32768, "r": 8, "p": 1},
@@ -39,7 +39,7 @@ MAX_ACCOUNTS = 16
 #   deployer  + 자기 서명 키 등록, 재배포 요청
 #   admin     + 스택 추가·제외
 ROLES = ("viewer", "deployer", "admin")
-ADMIN_OTP = True     # admin 계정은 서버 설정과 상관없이 OTP 를 확인한 세션에서만 일한다(창구와 root 부품 둘 다)
+ADMIN_OTP = True     # admin 계정은 서버 설정과 상관없이 OTP 를 확인한 세션에서만 일한다(API 서버와 root 프로세스 둘 다)
 
 
 def otp_due(role, site_required):
@@ -109,10 +109,10 @@ def event_for(e, role, me=None):
 
 
 def scope_of(rec):
-    """이 계정에 보이는 저장소. None 이면 전부다. admin 은 늘 전부 본다.
+    """이 계정에 보이는 저장소. None 이면 전부다. admin 은 항상 전부 본다.
 
     기록의 repos 는 "소유자/저장소" 목록이다. 나중에 저장소마다 다른 권한을 주게 되면 같은 자리에
-    {"소유자/저장소": 권한} 꼴로 넓힌다(목록은 "보인다"로 읽는다).
+    {"소유자/저장소": 권한} 형식으로 넓힌다(목록은 "보인다"로 읽는다).
     """
     if role_of(rec) == "admin" or not isinstance(rec, dict):
         return None
@@ -133,7 +133,7 @@ SECRET_RE = re.compile(r"^[A-Z2-7]{16,64}\Z")
 
 
 def valid_pw_record(rec):
-    """앱이 계산해 넘긴 비밀번호 해시(서명이 비밀번호에 묶이는 요청)를 받아도 되는지. 창구가 감당할 크기만 받는다."""
+    """앱이 계산해 넘긴 비밀번호 해시(서명이 비밀번호에 묶이는 요청)를 받아도 되는지. API 서버가 감당할 크기만 받는다."""
     try:
         return (isinstance(rec, dict) and rec["n"] in (2 ** 14, 2 ** 15, 2 ** 16)       # 2^17 은 MAXMEM 을 넘어 로그인할 수 없다
                 and rec["r"] == 8 and rec["p"] == 1
@@ -234,10 +234,10 @@ def otp_uri(name, secret, issuer="signet"):
 
 
 def settings(etc="/etc/signet"):
-    """계정에 관한 사이트 설정. 지금은 OTP 필수 여부뿐이다(앱의 설정 탭에서 고르고 root 부품이 settings.json 에 쓴다).
+    """계정에 관한 사이트 설정. 지금은 OTP 필수 여부뿐이다(앱의 설정 탭에서 고르고 root 프로세스가 settings.json 에 쓴다).
 
     새 서명 키는 첫 키를 빼고 전부 이미 허용된 키의 서명 승인으로 들어간다(0.13). 예전의
-    [accounts] signer_requires = "otp"(OTP 만으로 바로 허락)와 관리 화면의 계정 요청(web_requests,
+    [accounts] signer_requires = "otp"(OTP 만으로 바로 허용)와 관리 화면의 계정 요청(web_requests,
     default_role, web_roles)은 더 읽지 않는다.
     """
     return {"require_otp": site_settings(etc).get("require_otp")}
@@ -246,7 +246,7 @@ def settings(etc="/etc/signet"):
 def require_otp(etc="/etc/signet", ops_value=None):
     """서버 전체가 OTP 필수인가. settings.json 에 고른 값이 있으면 그것, 없으면 [ops] web_require_otp.
 
-    창구와 root 부품이 둘 다 이것으로 본다. ops_value: 이미 읽어 둔 [ops] web_require_otp 값(창구는 시작할 때
+    API 서버와 root 프로세스가 둘 다 이것으로 본다. ops_value: 이미 읽어 둔 [ops] web_require_otp 값(API 서버는 시작할 때
     읽은 값을 넘긴다). None 이면 etc/projects.toml 에서 읽는다. 그 파일이 없으면 꺼짐, 있는데 읽지 못하면 켜짐으로 본다.
     """
     v = site_settings(etc).get("require_otp")
@@ -266,7 +266,7 @@ def require_otp(etc="/etc/signet", ops_value=None):
 
 
 def site_settings(etc="/etc/signet"):
-    """웹 설정 탭에서 고른 값(root 부품이 settings.json 에 쓴다). 아는 키와 값만 읽는다."""
+    """웹 설정 탭에서 고른 값(root 프로세스가 settings.json 에 쓴다). 아는 키와 값만 읽는다."""
     try:
         with open(f"{etc}/settings.json", encoding="utf-8") as f:
             d = json.load(f)

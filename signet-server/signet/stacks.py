@@ -1,19 +1,19 @@
-"""스택 추가·제외: 창구가 계정을 확인하고 넘긴 요청을 root 가 다시 검사해 반영한다.
+"""스택 추가·제외: API 서버가 계정을 확인하고 넘긴 요청을 root 가 다시 검사해 반영한다.
 
-등록(enroll) 부품이 부른다. 요청은 신뢰하지 않는다 — 여기서 정한 범위 밖은 전부 거부한다.
+등록(enroll) 프로세스가 부른다. 요청은 신뢰하지 않는다 — 여기서 정한 범위 밖은 전부 거부한다.
 
-  - 저장소 소유자는 gh-token 의 주인과 같아야 한다(남의 저장소는 추가할 수 없다)
+  - 저장소 소유자는 gh-token 의 소유자와 같아야 한다(남의 저장소는 추가할 수 없다)
   - 배포 폴더는 [remote_stacks] deploy_root 아래 <스택 이름> 으로 서버가 정한다.
-    첫 배포는 그 폴더가 없거나 비어 있을 때만 된다(deploy 부품이 확인)
+    첫 배포는 그 폴더가 없거나 비어 있을 때만 된다(deploy 프로세스가 확인)
   - 배포 절차는 정해진 것(template)만 고른다. 명령을 받지 않는다
-  - 로그인한 세션의 요청만 받는다. OTP 는 켠 계정에만 묻는다(창구가 확인한다)
+  - 로그인한 세션의 요청만 받는다. OTP 는 켠 계정에만 묻는다(API 서버가 확인한다)
   - 제외는 원격으로 추가한 스택만. 서버 설정에 적은 스택은 서버에서 뺀다
     ([remote_stacks] manage_all = true 를 적은 서버는 전부)
 
 제외는 설정에서 빼서 감시·배포를 멈춘다. 요청이 고르면(cleanup) 컨테이너를 내리거나 배포 폴더까지 지운다.
-그 일은 docker 와 배포 폴더를 다루는 배포 부품이 한다(여기서는 맡기는 쪽지만 남긴다). GitHub 저장소는 그대로다.
+그 일은 docker 와 배포 폴더를 다루는 배포 프로세스가 한다(여기서는 맡기는 요청 파일만 남긴다). GitHub 저장소는 그대로다.
 
-추가와 제외는 이 PC 의 서명 키로 서명한 승인이 있어야 한다(0.16, enroll.check_approval). 창구가 뚫려도
+추가와 제외는 이 PC 의 서명 키로 서명한 승인이 있어야 한다(0.16, enroll.check_approval). API 서버가 뚫려도
 서비스를 올리거나 내리지 못하게 하려는 것이다.
 """
 import os
@@ -26,7 +26,7 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
 REPO_RE = re.compile(r"^([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100})\Z")
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 TEMPLATES = ("compose",)
-CLEANUPS = ("none", "containers", "all")       # 제외하면서 치울 것: 없음, 컨테이너, 컨테이너와 배포 폴더
+CLEANUPS = ("none", "containers", "all")       # 제외하면서 정리할 것: 없음, 컨테이너, 컨테이너와 배포 폴더
 # 스택마다 남겨 두는 한 번짜리 요청. 제외한 뒤에 남으면 같은 이름으로 되살릴 때 옛 요청이 실행된다
 ONE_SHOT = (".rollback", ".retry", ".approval.json", ".history")
 IP_RE = re.compile(r"^[0-9A-Fa-f:.]{2,45}\Z")
@@ -41,14 +41,14 @@ def _ip(req):
 
 
 def _who(req):
-    """요청한 계정. 사건에 싣는다. 창구가 적어 넘긴 값이다."""
+    """요청한 계정. 이벤트에 싣는다. API 서버가 적어 넘긴 값이다."""
     from . import accounts
     w = req.get("account")
     return w if isinstance(w, str) and accounts.NAME_RE.match(w) else None
 
 
 def _by(req):
-    """알림 문장의 주어. 요청한 주소는 사건의 ip 칸에만 싣는다."""
+    """알림 문장의 주어. 요청한 주소는 이벤트의 ip 칸에만 싣는다."""
     return c.actor(_who(req))
 
 
@@ -81,7 +81,7 @@ def add_target(req):
 
 
 def remove_target(req):
-    """제외 승인이 가리키는 대상. 무엇을 치울지도 서명에 들어간다: 창구가 '그대로 두기'를 '지우기'로 바꾸지 못한다(명세 6.4)."""
+    """제외 승인이 가리키는 대상. 무엇을 정리할지도 서명에 들어간다: API 서버가 '그대로 두기'를 '지우기'로 바꾸지 못한다(명세 6.4)."""
     name, cleanup = req.get("name"), req.get("cleanup") or "none"
     if not isinstance(name, str) or cleanup not in CLEANUPS:
         raise Rejected("요청 형식이 올바르지 않습니다.")
@@ -89,7 +89,7 @@ def remove_target(req):
 
 
 def gone_path(name):
-    """배포 부품이 그 스택의 컨테이너·폴더·기록을 모두 지웠다는 표시."""
+    """배포 프로세스가 그 스택의 컨테이너·폴더·기록을 모두 지웠다는 표시."""
     return f"{c.STATE}/deploy/{name}.gone"
 
 
@@ -98,10 +98,10 @@ def teardown_path(name):
 
 
 def request_cleanup(name, st, cleanup, by, account=None):
-    """제외한 스택의 한 번짜리 요청을 치우고, 고른 정리를 배포 부품에 맡긴다.
+    """제외한 스택의 한 번짜리 요청을 정리하고, 고른 정리를 배포 프로세스에 맡긴다.
 
     배포 폴더와 프로젝트는 지금 설정에서 읽어 적어 둔다. 서버 명령으로 뺀 스택은 설정에서 사라져서,
-    배포 부품이 나중에 찾을 수 없다.
+    배포 프로세스가 나중에 찾을 수 없다.
     """
     os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
     for ext in ONE_SHOT:
@@ -117,7 +117,7 @@ def cleanup_words(cleanup):
 
 
 def forget_gone():
-    """모두 지운 스택(.gone)의 정의와 제외 표시를 치운다. 남길 폴더도 컨테이너도 없으니 그 이름을 묶어 둘 까닭이 없다.
+    """모두 지운 스택(.gone)의 정의와 제외 표시를 정리한다. 남길 폴더도 컨테이너도 없으니 그 이름을 묶어 둘 이유가 없다.
 
     앱에서 추가한 스택만이다. 서버 설정에 적은 스택은 제외 표시를 지우면 되살아나므로 그대로 둔다.
     """
@@ -131,11 +131,12 @@ def forget_gone():
         elif os.path.exists(f"{c.STACKS_D}/{name}.json") and not os.path.exists(teardown_path(name)):
             c.discard(f"{c.STACKS_D}/{name}.json")
             c.discard(f"{c.STACKS_D}/{name}.removed")
+            c.discard(c.app_allow_path(name))
             c.discard(f"{folder}/{fn}")
 
 
 def clear_removed(name):
-    """설정에 없는 스택의 제외 표시를 지운다. 남아 있으면 같은 이름으로 새로 추가한 스택이 말없이 빠진다."""
+    """설정에 없는 스택의 제외 표시를 지운다. 남아 있으면 같은 이름으로 새로 추가한 스택이 아무 알림 없이 빠진다."""
     try:
         os.unlink(f"{c.STACKS_D}/{name}.removed")
     except FileNotFoundError:
@@ -160,7 +161,7 @@ def add(req):
     root = (cfg.get("remote_stacks") or {}).get("deploy_root")
     if not (isinstance(root, str) and root.startswith("/") and ".." not in root.split("/")):
         raise Rejected("이 서버는 원격 스택 추가가 꺼져 있습니다.")
-    allowed = c.owners(cfg)          # gh-token 의 주인과 [remote_stacks] owners
+    allowed = c.owners(cfg)          # gh-token 의 소유자와 [remote_stacks] owners
     if not allowed:
         raise Rejected("GitHub 토큰이 없거나 아직 조회하지 못해서 저장소 소유자를 확인할 수 없습니다.")
     owner = next((o for o in allowed if o.lower() == m.group(1).lower()), None)
@@ -199,6 +200,7 @@ def add(req):
     st = {"repo": repo, "branch": branch, "deploy_dir": dd, "mode": "enforce",
           "template": template, "added_at": c.now(), "added_from": _ip(req)}
     clear_removed(name)
+    c.discard(c.app_allow_path(name))          # 새 스택은 허용한 것 없이 시작한다
     c.write_json(f"{c.STACKS_D}/{name}.json", st, 0o644)
     c.emit("stack_added", "critical", f"{name} 스택 추가",
            f"{_by(req)} {repo}의 {branch} 브랜치를 추가했습니다.", stack=name, repo=repo, ip=_ip(req),
@@ -210,7 +212,7 @@ def remove(req):
     if not (isinstance(name, str) and c.NAME_RE.match(name)):
         raise Rejected("스택 이름 형식이 올바르지 않습니다.")
     if cleanup not in CLEANUPS:
-        raise Rejected("무엇을 치울지 알 수 없는 요청입니다.")
+        raise Rejected("무엇을 정리할지 알 수 없는 요청입니다.")
     cfg = c.load_config()
     st = cfg["stacks"].get(name)
     if not st:
@@ -261,7 +263,7 @@ def resume(req, by=None):
 def approve(req, by=None):
     """기다리는 배포를 승인하거나 거부한다. 승인만으로는 배포되지 않는다(그 커밋은 서명·이력·CI 를 이미 지난 것이다).
 
-    req: {"name", "commit"(없으면 지금의 끝 커밋), "decision": "approve"|"reject", "account", "via"}
+    req: {"name", "commit"(없으면 지금의 마지막 커밋), "decision": "approve"|"reject", "account", "via"}
     by: 서버에서 명령으로 했을 때의 표시(이때는 계정을 보지 않는다)
     """
     from . import accounts
@@ -282,7 +284,7 @@ def approve(req, by=None):
     tip = (c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}).get("tip")
     commit = req.get("commit") or tip
     if not (isinstance(commit, str) and c.SHA_RE.match(commit)) or commit != tip:
-        raise Rejected("이미 지나간 커밋이라 승인할 수 없습니다.")        # 승인은 지금의 끝 커밋 하나에 대한 것이다
+        raise Rejected("이미 지나간 커밋이라 승인할 수 없습니다.")        # 승인은 지금의 마지막 커밋 하나에 대한 것이다
     os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
     c.write_json(c.approval_path(name), {"commit": commit, "decision": decision, "by": who,
                                          "via": "server" if by else (req.get("via") or "session"), "at": c.now()})
@@ -295,7 +297,7 @@ def approve(req, by=None):
 
 
 def rollback(req, by=None):
-    """이전 배포본으로 되돌려 달라는 요청을 적어 둔다. 조건 확인과 실행은 배포 부품이 한다."""
+    """이전 배포본으로 되돌려 달라는 요청을 적어 둔다. 조건 확인과 실행은 배포 프로세스가 한다."""
     name, commit = req.get("name"), req.get("commit")
     cfg = c.load_config()
     if not (isinstance(name, str) and c.NAME_RE.match(name)) or name not in cfg["stacks"]:
@@ -314,7 +316,7 @@ def rollback(req, by=None):
 
 
 def redeploy(req):
-    """실패하거나 건너뛴 끝 커밋을 한 번 더 시도하게 한다. 배포 부품이 조건을 다시 확인한다."""
+    """실패하거나 건너뛴 마지막 커밋을 한 번 더 시도하게 한다. 배포 프로세스가 조건을 다시 확인한다."""
     name = req.get("name")
     if not (isinstance(name, str) and c.NAME_RE.match(name)) or name not in c.load_config()["stacks"]:
         raise Rejected(f"{str(name)[:40]} 스택이 없습니다.")
@@ -325,14 +327,14 @@ def redeploy(req):
            account=_who(req))
 
 
-HISTORY_HOURS = 24                      # 이력 이어 받기 승인은 하루 안에 배포 부품이 써야 한다
+HISTORY_HOURS = 24                      # 이력 이어 받기 승인은 하루 안에 배포 프로세스가 써야 한다
 
 
 def accept_history(req, approve):
-    """강제 푸시로 이력이 바뀌어 거부된 끝 커밋 하나를 새 기준으로 받기로 한다(명세 6.15).
+    """강제 푸시로 이력이 바뀌어 거부된 마지막 커밋 하나를 새 기준으로 받기로 한다(명세 6.15).
 
     approve(target): 요청에 붙은 서명한 승인을 확인하고 서명한 키의 이름을 돌려준다(enroll.check_approval).
-    대상은 "<스택>:<커밋>" 이다. 서명 판정과 배포는 배포 부품이 다음 주기에 다시 한다.
+    대상은 "<스택>:<커밋>" 이다. 서명 판정과 배포는 배포 프로세스가 다음 주기에 다시 한다.
     """
     import time
     name, commit = req.get("name"), req.get("commit")
@@ -343,11 +345,11 @@ def accept_history(req, approve):
         raise Rejected("커밋 형식이 올바르지 않습니다.")
     tip = (c.read_json(f"{c.STATE}/stacks/{name}.json", {}) or {}).get("tip")
     if commit != tip:
-        raise Rejected(f"{commit[:7]}은 지금 끝 커밋이 아닙니다.")
+        raise Rejected(f"{commit[:7]}은 지금 마지막 커밋이 아닙니다.")
     who = approve(f"{name}:{commit}")
     allowed = st.get("signers")
     if allowed is not None and who not in allowed:
-        raise Rejected(f"{who} 키는 이 스택에 허락되지 않은 서명자입니다.")
+        raise Rejected(f"{who} 키는 이 스택에 허용되지 않은 서명자입니다.")
     os.makedirs(f"{c.STATE}/deploy", mode=0o2750, exist_ok=True)
     expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + HISTORY_HOURS * 3600))
     c.write_json(f"{c.STATE}/deploy/{name}.history", {"commit": commit, "by": who, "account": _who(req),

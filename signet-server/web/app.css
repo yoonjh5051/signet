@@ -49,7 +49,7 @@ h2 { font-size: 13px; margin: 32px 0 10px; color: var(--text-2); font-weight: 60
 .sub { color: var(--text-3); margin: 0 0 20px; font-size: 13px; }
 .head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 
-/* 단추 */
+/* 버튼 */
 .btn { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 6px; padding: 5px 11px; cursor: pointer; font-weight: 500; font-size: 13px; white-space: nowrap; }
 .btn:hover { background: var(--sunken); }
 .btn:disabled { opacity: 0.55; cursor: default; }

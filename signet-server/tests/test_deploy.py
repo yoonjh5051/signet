@@ -1,4 +1,4 @@
-"""배포 시험: 임시 저장소·임시 배포 폴더에서 판정과 파일 반영을 실제로 돌려 본다."""
+"""배포 테스트: 임시 저장소·임시 배포 폴더에서 판정과 파일 반영을 실제로 돌려 본다."""
 import json
 import os
 import shutil
@@ -25,7 +25,7 @@ PRECHECK = deploy.precheck              # DeployTest 는 이 함수를 바꿔 �
 
 
 class PrecheckTest(unittest.TestCase):
-    """배포하기 전의 확인: 배포 폴더, 필요한 파일, 배포 스크립트의 주인과 권한."""
+    """배포하기 전의 확인: 배포 폴더, 필요한 파일, 배포 스크립트의 소유자와 권한."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -81,7 +81,7 @@ class DeployTest(unittest.TestCase):
         c.EVENTS = f"{d}/state/events.jsonl"
         deploy.STAGE, deploy.SCRIPTS, deploy.HOME = f"{d}/stage", f"{d}/etc/deploy", f"{d}/home"
         verify.ALLOWED = f"{d}/allowed"
-        deploy.precheck = lambda name, st, first=False: None      # 경로 규칙(/home/services)은 시험 밖
+        deploy.precheck = lambda name, st, first=False: None      # 경로 규칙(/home/services)은 테스트 밖
         sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/k")
         sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{d}/other")
         t, k = open(f"{d}/k.pub").read().split()[:2]
@@ -144,7 +144,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(open(f"{dest}/ran.txt").read(), "2")         # 절차가 새 파일을 봤다
         self.assertFalse(os.path.exists(f"{dest}/old.txt"))           # 저장소에서 지운 파일은 지워짐
         self.assertEqual(open(f"{dest}/.env").read(), "SECRET=1\n")   # 보호 파일은 덮어쓰지 않음
-        self.assertEqual(open(f"{dest}/media/big").read(), "keep")    # 저장소 밖 자료는 그대로
+        self.assertEqual(open(f"{dest}/media/big").read(), "keep")    # 저장소 밖 데이터는 그대로
         self.assertFalse(os.path.exists(f"{dest}/.git"))
         rec = [json.loads(l) for l in open(f"{c.STATE}/deploys.jsonl")][-1]
         self.assertEqual([s["name"] for s in rec["steps"]], ["체크아웃", "파일 동기화", "하나", "둘"])
@@ -218,7 +218,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((open(f"{dest}/conf/new").read(), open(f"{dest}/sub").read()), ("n", "file"))
 
     def test_directory_with_other_files_is_not_wiped(self):
-        """파일로 바뀐 폴더에 저장소에 없는 자료가 있으면 지우지 않고 실패한다."""
+        """파일로 바뀐 폴더에 저장소에 없는 데이터가 있으면 지우지 않고 실패한다."""
         a = self.commit({"a.txt": "1", "sub/y": "y"})
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
         self.put({"a.txt": "1", "sub/y": "y", "sub/data": "keep"})
@@ -396,7 +396,7 @@ class DeployTest(unittest.TestCase):
         self.assertIsNone(deploy.compose_config("s", self.st)[0])
 
     def test_rollback_evicts_containers_in_the_way(self):
-        """지금 컨테이너가 옛 설정의 경로를 쓰기로 물고 있으면 되돌리기는 그것을 지우고 다시 본다. 평소 배포는 막는다."""
+        """지금 컨테이너가 옛 설정의 경로를 쓰기로 마운트하고 있으면 되돌리기는 그것을 지우고 다시 본다. 평소 배포는 막는다."""
         self.addCleanup(setattr, c, "run", c.run)
         log = types.SimpleNamespace(w=lambda *_: None)
         self.st["template"] = "compose"
@@ -424,7 +424,7 @@ class DeployTest(unittest.TestCase):
         c.run = fake
         self.assertIsNotNone(deploy.policy_check("s", self.st, log))
         self.assertEqual(gone, [])
-        svc["privileged"] = True                        # 되돌릴 설정 자체가 허락되지 않으면 돌던 것을 건드리지 않는다
+        svc["privileged"] = True                        # 되돌릴 설정 자체가 허용되지 않으면 돌던 것을 건드리지 않는다
         self.assertIsNotNone(deploy.policy_check("s", self.st, log, back=True))
         self.assertEqual(gone, [])
         del svc["privileged"]
@@ -434,13 +434,13 @@ class DeployTest(unittest.TestCase):
         dp = {"before": [{"service": "none", "run": "x"}], "after": []}
         self.assertIsNotNone(deploy.policy_check("s", self.st, log, dp, back=True))
         self.assertIsNotNone(deploy.policy_check("s", self.st, log, back=True, hold=lambda p: []))
-        self.assertEqual(gone, [])                      # 어차피 막힐 것이거나 붙잡아 두지 못했으면 지우지 않는다
+        self.assertEqual(gone, [])                      # 어차피 막힐 것이거나 보관해 두지 못했으면 지우지 않는다
         held = []
         self.assertIsNone(deploy.policy_check("s", self.st, log, back=True, hold=lambda p: held.append((p, list(gone))) or [1]))
-        self.assertEqual((held, gone), ([("s", [])], ["web"]))      # 붙잡아 둔 다음에 지운다
+        self.assertEqual((held, gone), ([("s", [])], ["web"]))      # 보관해 둔 다음에 지운다
 
     def test_snapshot_without_a_checked_config(self):
-        """정책 검사에서 막힌 뒤에는 검사한 설정이 없다. 그래도 지금 컨테이너의 이미지를 붙잡아 둔다."""
+        """정책 검사에서 막힌 뒤에는 검사한 설정이 없다. 그래도 지금 컨테이너의 이미지를 보관해 둔다."""
         self.addCleanup(setattr, c, "run", c.run)
         self.assertFalse(os.path.exists(deploy.checked_path("s")))
         c.run = lambda cmd, **kw: (0, "c1\n" if cmd[1] == "ps" else "app:1\tsha256:aa\n" if cmd[1] == "inspect" else "", "")
@@ -506,7 +506,7 @@ class DeployTest(unittest.TestCase):
             rc, theirs, err = c.run(["docker", "compose", "config", "--format", "json"], cwd=dd, env=deploy.compose_env())
             self.assertEqual((rc, json.loads(theirs or "{}").get("services")), (0, mine), err)
             os.unlink(f"{dd}/{fn}"), os.unlink(f"{dd}/{deploy.DEFAULT_OVERRIDES[deploy.DEFAULT_FILES.index(fn)]}")
-        # 서버에만 있는 override 도 같다: 배포 폴더를 쓰기로 물린 컨테이너가 만들 수 있다
+        # 서버에만 있는 override 도 같다: 배포 폴더를 쓰기로 마운트한 컨테이너가 만들 수 있다
         put(f"{dd}/compose.yaml", s)
         put(f"{dd}/compose.override.yaml", "include: [{path: j.yaml, env_file: ../other-stack/.env}]\n")
         cfg, err = deploy.compose_config("s", self.st)
@@ -590,18 +590,18 @@ class DeployTest(unittest.TestCase):
     def test_require_all_signed(self):
         a = self.commit({"a.txt": "1"})
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
-        mid = self.commit({"a.txt": "2"}, key=None)                    # 가운데 커밋에 서명이 없다
+        mid = self.commit({"a.txt": "2"}, key=None)                    # 중 커밋에 서명이 없다
         self.commit({"a.txt": "3"})
         self.st["require_signed"] = "all"
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
         self.assertIn(mid[:7], d["reason"])
-        self.st.pop("require_signed")                                  # 기본은 끝 커밋만 본다
+        self.st.pop("require_signed")                                  # 기본은 마지막 커밋만 본다
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
         self.assertEqual(self.tick()["result"], "succeeded")
 
     def test_stack_signers(self):
-        """스택에 signers 를 적으면 그 이름의 키로 서명한 커밋만 배포한다. 허용된 다른 키는 그 스택에서 통하지 않는다."""
+        """스택에 signers 를 적으면 그 이름의 키로 서명한 커밋만 배포한다. 허용된 다른 키는 그 스택에서 쓸 수 없다."""
         t, k = open(f"{self.d}/other.pub").read().split()[:2]
         open(verify.ALLOWED, "a").write(f'bob namespaces="git" {t} {k}\n')
         a = self.commit({"a.txt": "1"})
@@ -610,7 +610,7 @@ class DeployTest(unittest.TestCase):
         tip = self.commit({"a.txt": "2"}, key="other")                 # bob 의 키: 서버에는 허용돼 있지만 이 스택에는 아니다
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
-        self.assertIn("허락되지 않은 서명자", d["reason"])
+        self.assertIn("허용되지 않은 서명자", d["reason"])
         sig = verify.stack_signature(self.repo, tip, self.st)
         self.assertEqual((sig["status"], sig["principal"]), ("untrusted", "bob"))     # 누가 서명했는지는 남는다
         self.assertEqual(verify.stack_signature(self.repo, tip, {})["status"], "valid")
@@ -618,7 +618,7 @@ class DeployTest(unittest.TestCase):
         self.st["require_signed"] = "all"                              # 사이에 낀 bob 의 커밋 때문에 거부
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
-        self.st["signers"] = ["me", "bob"]                             # 둘 다 허락하면 같은 이력이 통과한다
+        self.st["signers"] = ["me", "bob"]                             # 둘 다 허용하면 같은 이력이 통과한다
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
         self.assertEqual(self.tick()["result"], "succeeded")
 
@@ -640,7 +640,7 @@ class DeployTest(unittest.TestCase):
         self.assertFalse(os.path.exists(f"{self.d}/dest/a.txt"))
         stacks.resume({"name": "s", "account": "alice", "ip": "1.2.3.4"})
         d = self.tick()
-        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", tip))     # 재개하면 그때의 끝 커밋
+        self.assertEqual((d["result"], d["deployed_commit"]), ("succeeded", tip))     # 재개하면 그때의 마지막 커밋
         with self.assertRaises(stacks.Rejected):
             stacks.resume({"name": "s"})
         types = [json.loads(line)["type"] for line in open(c.EVENTS)]
@@ -749,11 +749,11 @@ class DeployTest(unittest.TestCase):
         rec = [json.loads(line) for line in open(f"{c.STATE}/deploys.jsonl")][-1]
         self.assertEqual((rec["rollback"], rec["manual"], rec["commit"]), (True, False, b))
         self.assertIn("되돌림", c.paused("s")["reason"])                # 같이 일시정지한다
-        self.assertEqual(self.tick()["deployed_commit"], b)             # 끝 커밋이 다시 올라가지 않는다
+        self.assertEqual(self.tick()["deployed_commit"], b)             # 마지막 커밋이 다시 올라가지 않는다
         types = [json.loads(line)["type"] for line in open(c.EVENTS)]
         self.assertIn("deploy_rollback", types)
         stacks.resume({"name": "s", "account": "alice"})
-        self.assertEqual(self.tick()["deployed_commit"], tip)           # 재개하면 끝 커밋으로 돌아간다
+        self.assertEqual(self.tick()["deployed_commit"], tip)           # 재개하면 마지막 커밋으로 돌아간다
 
         # 서명한 키를 그 뒤에 뺐으면 되돌리지 못한다
         stacks.rollback(req)
@@ -764,7 +764,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("rollback_rejected", [json.loads(line)["type"] for line in open(c.EVENTS)])
         self.assertIsNone(c.paused("s"))
         open(verify.ALLOWED, "w").write(keep)
-        # 요청 파일을 직접 꾸며도(창구·요청 부품을 건너뛰어도) 배포 부품이 조건을 다시 본다
+        # 요청 파일을 직접 꾸며도(API 서버·요청 프로세스를 건너뛰어도) 배포 프로세스가 조건을 다시 본다
         c.write_json(f"{c.STATE}/deploy/s.rollback", {"commit": a, "by": "x"})
         self.assertEqual(self.tick()["deployed_commit"], tip)
         self.cfg["ops"] = {}
@@ -807,7 +807,7 @@ class DeployTest(unittest.TestCase):
         if nologin:
             os.chown(dd, nologin.pw_uid, -1)
             self.assertIsNone(deploy.perm_problem(st))
-            os.chown(f"{dd}/.env", login.pw_uid if login else 12345, -1)       # 서버 전용 파일의 주인이 제3자
+            os.chown(f"{dd}/.env", login.pw_uid if login else 12345, -1)       # 서버 전용 파일의 소유자가 제3자
             self.assertIn(".env", deploy.perm_problem(st))
 
     def test_prune(self):
@@ -845,7 +845,7 @@ class DeployTest(unittest.TestCase):
         b = self.commit({"a.txt": "2"})
         self.st["ci_workflow"] = "ci.yml"
         state = ["pending"]
-        self.addCleanup(setattr, c, "ci_workflow_state", c.ci_workflow_state)      # 되돌리지 않으면 다른 파일의 시험이 이것을 부른다
+        self.addCleanup(setattr, c, "ci_workflow_state", c.ci_workflow_state)      # 되돌리지 않으면 다른 파일의 테스트가 이것을 부른다
         c.ci_workflow_state = lambda repo, wf, sha: state[0]
         d = self.tick()
         self.assertEqual((d.get("result"), d["waiting"]["ci"]), (None, "pending"))
@@ -873,7 +873,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("gh-token", d["reason"])
 
     def test_interrupted_deploy(self):
-        """배포 도중 꺼진 스택: 실패로 남고, 저절로 다시 돌지 않고, 재배포 요청은 통한다."""
+        """배포 도중 꺼진 스택: 실패로 남고, 자동으로 다시 돌지 않고, 재배포 요청은 유효하다."""
         a = self.commit({"a.txt": "1"})
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
         b = self.commit({"a.txt": "2"})
@@ -891,7 +891,7 @@ class DeployTest(unittest.TestCase):
                          ("1700000000-s", e, "failed", "2026-01-01T00:00:00Z"))
         self.assertEqual(self.events()[-1], "deploy_failed")
         self.assertIn("멈췄습니다", open(f"{c.STATE}/deploy-logs/1700000000-s.log").read())
-        self.tick()                                                   # 저절로 다시 돌리지 않는다
+        self.tick()                                                   # 자동으로 다시 돌리지 않는다
         self.assertEqual(len(open(f"{c.STATE}/deploys.jsonl").readlines()), len(recs))
         open(f"{c.STATE}/deploy/s.retry", "w").close()                # 앱의 재배포 요청
         d = self.tick()
@@ -918,14 +918,14 @@ class DeployTest(unittest.TestCase):
     # ── 스택별 잠금, 함께 돌리기 ──
 
     def use_cfg(self):
-        """deploy.main 이 이 시험의 설정을 읽게 한다."""
+        """deploy.main 이 이 테스트의 설정을 읽게 한다."""
         orig = c.load_config
         c.load_config = lambda *a, **k: self.cfg
         self.addCleanup(setattr, c, "load_config", orig)
         self.addCleanup(deploy.OPTS.update, {"parallel": 1})
 
     def two_stacks(self):
-        """스택 t 를 하나 더 둔다(같은 저장소, 다른 배포 폴더). 둘 다 a 가 배포본이고 b 가 끝 커밋이다."""
+        """스택 t 를 하나 더 둔다(같은 저장소, 다른 배포 폴더). 둘 다 a 가 배포본이고 b 가 마지막 커밋이다."""
         os.makedirs(f"{self.d}/dest2")
         self.cfg["stacks"]["t"] = dict(self.st, deploy_dir=f"{self.d}/dest2")
         a = self.commit({"a.txt": "1"})
@@ -946,7 +946,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(deploy.OPTS["parallel"], 1)
 
     def test_default_is_one_at_a_time(self):
-        """설정에 적지 않으면 전처럼 차례로 하나씩 돈다. 두 스택 다 배포되고 일꾼 프로세스는 띄우지 않는다."""
+        """설정에 적지 않으면 전처럼 차례로 하나씩 돈다. 두 스택 다 배포되고 작업 프로세스는 띄우지 않는다."""
         a, b = self.two_stacks()
         self.script("echo ok")
         self.script("echo ok", "t")
@@ -1008,7 +1008,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(os.path.exists(f"{self.d}/dest/docker-compose.yml"))
 
     def test_unfinished_link_is_not_followed(self):
-        """끝나지 못한 배포가 폴더를 서버의 자료 폴더로 가는 링크로 바꿔 두었다. 다음 배포는 그 너머를 지우지 않는다."""
+        """끝나지 못한 배포가 폴더를 서버의 데이터 폴더로 가는 링크로 바꿔 두었다. 다음 배포는 그 너머를 지우지 않는다."""
         live = f"{self.d}/live"
         os.makedirs(f"{live}/sub")
         with open(f"{live}/app.db", "w") as f:
@@ -1099,7 +1099,7 @@ class DeployTest(unittest.TestCase):
         os.makedirs(m)
         c.write_json(f"{c.STATE}/stacks/t.json", {"tip": a, "tip_subject": "c"})     # t 는 아직 할 일이 없다
         c.write_json(f"{m}/t.next", {"tip": b, "tip_subject": "c"})
-        # s 의 절차: 도는 중에 t 의 새 끝 커밋이 올라온다. 그 커밋이 배포될 때까지 끝나지 않는다.
+        # s 의 절차: 도는 중에 t 의 새 마지막 커밋이 올라온다. 그 커밋이 배포될 때까지 끝나지 않는다.
         self.script(f"mv {m}/t.next {c.STATE}/stacks/t.json; "
                     f"for i in $(seq 150); do [ -e {m}/t.done ] && exit 0; sleep 0.1; done; exit 1")
         self.script(f"touch {m}/t.done", "t")
@@ -1130,7 +1130,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((d["result"], d["failed_step"], d.get("running")), ("failed", "중단", None))
 
     def docker_calls(self):
-        """`docker image prune` 를 부르지 않고 적어 둔다. 그 밖의 명령은 그대로 돈다(일꾼 프로세스에도 물려준다)."""
+        """`docker image prune` 를 부르지 않고 적어 둔다. 그 밖의 명령은 그대로 돈다(작업 프로세스에도 물려준다)."""
         calls = []
         orig = c.run
 
@@ -1159,13 +1159,13 @@ class DeployTest(unittest.TestCase):
         self.assertFalse(deploy.prune_images(self.cfg))
 
     def test_parallel_cycle_prunes_once_at_the_end(self):
-        """함께 배포한 주기는 일꾼이 모두 끝난 뒤에 정리한다. 하나씩 도는 서버는 표시를 보지 않는다(정리는 절차가 한다)."""
+        """함께 배포한 주기는 작업 프로세스가 모두 끝난 뒤에 정리한다. 하나씩 도는 서버는 표시를 보지 않는다(정리는 절차가 한다)."""
         a, b = self.two_stacks()
         calls = self.docker_calls()
         self.script("true")
         self.script("true", "t")
         os.makedirs(deploy.STAGE, exist_ok=True)
-        deploy.want_prune()                       # 정해진 절차(compose)를 돌린 일꾼이 남기는 표시
+        deploy.want_prune()                       # 정해진 절차(compose)를 돌린 작업 프로세스가 남기는 표시
         self.assertEqual(deploy.main([]), 0)
         self.assertEqual(calls, [])               # parallel = 1
         self.cfg["deploy"] = {"parallel": 2}
@@ -1248,7 +1248,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
     def test_step_marks_are_capped(self):
-        """단계 표시 줄은 정해 둔 수까지만 단계로 받는다. 컨테이너 안에서 나온 글이 이 줄을 쏟아 내도 기록이 그만큼 커지지 않는다."""
+        """단계 표시 줄은 정해 둔 수까지만 단계로 받는다. 컨테이너 안에서 나온 텍스트가 이 줄을 쏟아 내도 기록이 그만큼 커지지 않는다."""
         a = self.commit({"a.txt": "1"})
         c.write_json(deploy.dstate_path("s"), {"deployed_commit": a})
         self.commit({"a.txt": "2"})
@@ -1283,7 +1283,7 @@ class DeployTest(unittest.TestCase):
         self.ran, left = [], {"rows": list(rows)}
         for obj, name in ((c, "run"), (c, "load_config"), (c, "VAR")):
             self.addCleanup(setattr, obj, name, getattr(obj, name))
-        c.VAR = f"{self.d}/var"                 # 시험의 배포 폴더가 signet 의 폴더 안이 되지 않게
+        c.VAR = f"{self.d}/var"                 # 테스트의 배포 폴더가 signet 의 폴더 안이 되지 않게
         c.load_config = lambda include_removed=False: self.cfg
 
         def run(cmd, **kw):
@@ -1317,14 +1317,14 @@ class DeployTest(unittest.TestCase):
         self.assertEqual((d["down"], d.get("attempt"), d["deployed_commit"]), (True, None, "1" * 40))
         with self.assertRaises(RuntimeError):
             deploy.teardown("s", {"cleanup": "everything", "deploy_dir": dd}, {"stacks": {}})
-        # 쪽지에 적힌 폴더가 설정의 것과 다르면 아무것도 하지 않는다
+        # 요청 파일에 적힌 폴더가 설정의 것과 다르면 아무것도 하지 않는다
         self.ran.clear()
         with self.assertRaises(RuntimeError):
             deploy.teardown("s", {"cleanup": "all", "deploy_dir": f"{self.d}/work"}, {"stacks": {"s": self.st}})
         self.assertEqual((self.ran, os.path.isdir(f"{self.d}/work")), ([], True))
 
     def test_teardown_can_wipe_the_folder(self):
-        """폴더까지 지우기로 했으면 배포 폴더와 그 스택에 대해 남겨 둔 것을 치우고, 다 지웠다는 표시를 남긴다."""
+        """폴더까지 지우기로 했으면 배포 폴더와 그 스택에 대해 남겨 둔 것을 정리하고, 다 지웠다는 표시를 남긴다."""
         dd = f"{self.d}/dest"
         self.fake_docker([("c1", "s", deploy.checked_path("s"), "/x")])
         kept = (deploy.dstate_path("s"), f"{c.STATE}/stacks/s.json", deploy.checked_path("s"), deploy.checked_env_path("s"),
@@ -1363,7 +1363,7 @@ class DeployTest(unittest.TestCase):
         self.assertIn("signet", no(d))                                  # signet 의 폴더를 품은 폴더
 
     def test_teardown_requests_run_once(self):
-        """정리 요청은 한 번만 한다. 실패해도 치우고 사건으로 알린다. 그 사이에 되살린 스택은 건드리지 않는다."""
+        """정리 요청은 한 번만 한다. 실패해도 정리하고 이벤트로 알린다. 그 사이에 되살린 스택은 건드리지 않는다."""
         dd = f"{self.d}/dest"
         self.fake_docker([("c1", "s", deploy.checked_path("s"), "/x")])
         c.write_json(f"{c.STATE}/deploy/s.teardown", {"cleanup": "all", "deploy_dir": dd})              # 그 사이에 되살렸다(설정에 있다)
@@ -1531,7 +1531,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(deploy.stale_images({"services": img}), [("a", "ghcr.io/o/a:latest"), ("b", "localhost:5000/b")])
 
     def test_held_writes(self):
-        """이 스택의 컨테이너가 쓰기로 물고 있는 호스트 폴더만 모은다. 모르면 통과시키지 않는다."""
+        """이 스택의 컨테이너가 쓰기로 마운트한 호스트 폴더만 모은다. 모르면 통과시키지 않는다."""
         self.addCleanup(setattr, c, "run", c.run)
         dd, mine = self.st["deploy_dir"], deploy.checked_path("s")
         mounts = [{"Type": "bind", "RW": True, "Source": f"{dd}/data"}, {"Type": "bind", "RW": False, "Source": f"{dd}/ro"},
@@ -1625,7 +1625,7 @@ class HistoryAndMergeTest(unittest.TestCase):
             d = self.tick()
             self.assertEqual((d["result"], d["deployed_commit"]), ("rejected", x))
             self.assertFalse(os.path.exists(deploy.history_path("s")))
-        u = self.commit({"a.txt": "4"}, key=None)                         # 서명 없는 끝 커밋은 승인이 있어도 거부
+        u = self.commit({"a.txt": "4"}, key=None)                         # 서명 없는 마지막 커밋은 승인이 있어도 거부
         self.accept(u)
         d = self.tick()
         self.assertEqual((d["result"], d["failed_step"]), ("rejected", "서명"))
@@ -1675,7 +1675,7 @@ class HistoryAndMergeTest(unittest.TestCase):
         self.st["approval"] = "merges"
         cfg = {"mode": "enforce", "stacks": {"s": self.st}}
 
-        def seen(tip, subject):                                           # 검증 부품이 남기는 판정을 그대로 둔다
+        def seen(tip, subject):                                           # 검증 프로세스가 남기는 판정을 그대로 둔다
             base = (c.read_json(deploy.dstate_path("s"), {}) or {}).get("deployed_commit")
             sig = verify.stack_signature(self.repo, tip, self.st, base)
             c.write_json(f"{c.STATE}/stacks/s.json", {"tip": tip, "tip_subject": subject, "signature": sig})
